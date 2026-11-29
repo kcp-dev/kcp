@@ -125,19 +125,11 @@ func TestBoundAPICrossWorkspace(t *testing.T) {
 		_, err := kcpClusterClient.Cluster(userPath).ApisV1alpha2().APIBindings().Create(t.Context(), binding, metav1.CreateOptions{})
 		require.NoError(t, err, "error creating APIBinding")
 
-		// TODO use WaitForAPIReady
-
 		kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 			return kcpClusterClient.Cluster(userPath).ApisV1alpha2().APIBindings().Get(t.Context(), binding.Name, metav1.GetOptions{})
 		}, kcptestinghelpers.Is(apisv1alpha2.InitialBindingCompleted))
 
-		kcptestinghelpers.Eventually(t, func() (bool, string) {
-			_, err := wildwestClusterClient.Cluster(userPath).WildwestV1alpha1().Cowboys("").List(t.Context(), metav1.ListOptions{})
-			if err != nil {
-				return false, fmt.Sprintf("Failed to list cowboys: %v", err)
-			}
-			return true, ""
-		}, wait.ForeverTestTimeout, time.Millisecond*100)
+		kcptesting.WaitForAPIReady(t, kcpClusterClient.Cluster(userPath).Discovery(), wildwestv1alpha1.SchemeGroupVersion)
 	}
 
 	t.Logf("Creating owner cowboy in user-1")
