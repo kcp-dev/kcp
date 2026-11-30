@@ -133,12 +133,19 @@ func TestAnnotationReservation(t *testing.T) {
 		{key: apisv1alpha2.StatusPermissionClaimsV1Alpha1Annotation, reservation: unreserved},
 		{key: apisv1alpha2.StatusAppliedClaimsV1Alpha1Annotation, reservation: unreserved},
 
-		// api-syncagent keys, set by the agent or by users of synced objects
+		// Allow for syncagent subdomain
 		{key: "syncagent.kcp.io/agent-name", reservation: unreserved},
 		{key: "syncagent.kcp.io/source-generation", reservation: unreserved},
-		{key: "related-resources.syncagent.kcp.io/kubeconfig-secret.0", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-namespace", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-name", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-workspace-path", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-primary-namespace", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-primary-name", reservation: unreserved},
 		{key: "syncagent.kcp.io/deletion-propagation-policy", reservation: unreserved},
-		{key: "syncagent.kcp.io/some-future-annotation", reservation: systemReserved},
+		{key: "related-resources.syncagent.kcp.io/kubeconfig-secret.0", reservation: unreserved},
+		{key: "syncagent.kcp.io/some-future-annotation", reservation: unreserved},
+		{key: "future.subdomain.syncagent.kcp.io/key", reservation: unreserved},
+		{key: "syncagent.kcp.io", reservation: unreserved},
 
 		// non kcp.io domains are always unreserved
 		{key: v1.LastAppliedConfigAnnotation, reservation: unreserved},
@@ -180,6 +187,18 @@ func TestLabelReservation(t *testing.T) {
 		{key: "foo.kcp.io/bar", reservation: systemReserved},
 		{key: "kcp.io/some-future-label", reservation: systemReserved},
 		{key: "kcp.io", reservation: systemReserved},
+
+		// Allow for syncagent subdomain
+		{key: "syncagent.kcp.io/agent-name", reservation: unreserved},
+		{key: "syncagent.kcp.io/source-generation", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-cluster", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-namespace-hash", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-name-hash", reservation: unreserved},
+		{key: "syncagent.kcp.io/object-state", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-owner", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-identifier", reservation: unreserved},
+		{key: "syncagent.kcp.io/some-future-label", reservation: unreserved},
+		{key: "future.subdomain.syncagent.kcp.io/key", reservation: unreserved},
 
 		// Labels we use in e2e tests
 		{key: "internal.kcp.io/e2e-test", reservation: unreserved},
