@@ -293,6 +293,17 @@ func scopeWarrants(warrants []string, scope, clusterName string) ([]string, erro
 	return out, nil
 }
 
+// groupPrivilege returns the impersonation privilege level of a group.
+func groupPrivilege(g string) privilege {
+	if p, ok := specialGroups[g]; ok {
+		return p
+	}
+	if authorizationbootstrap.HasReservedGroupPrefix(g) {
+		return privileged
+	}
+	return unprivileged
+}
+
 // validImpersonation checks if a user can impersonate all requested groups.
 func validImpersonation(existingGroups, requestedGroups []string) bool {
 	for _, g := range existingGroups {
@@ -303,7 +314,7 @@ func validImpersonation(existingGroups, requestedGroups []string) bool {
 
 	existing := sets.New(existingGroups...)
 	for _, g := range requestedGroups {
-		if specialGroups[g] != unprivileged && !existing.Has(g) {
+		if groupPrivilege(g) != unprivileged && !existing.Has(g) {
 			return false // only impersonate non-unprivileged groups the user already has.
 		}
 	}

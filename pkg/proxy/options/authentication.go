@@ -68,21 +68,25 @@ func NewAuthentication() *Authentication {
 		// SystemLogicalClusterAdmin is privileged and only for internal traffic,
 		// SystemExternalLogicalClusterAdmin must be used for all logical-cluster-admin
 		// requests via the proxy, so we drop SystemLogicalClusterAdmin here.
-		//
-		// system:kcp:initializer:* and system:kcp:terminator:* are synthetic groups
-		// that lifecycle VW content proxies inject after they have evaluated the
-		// request against the WorkspaceType's initializer/terminator permissions.
-		// Stripping them on ingress prevents clients from self-asserting them and
-		// bypassing the in-process RBAC evaluation.
-		DropGroups: []string{
+		DropGroups: append([]string{
 			user.SystemPrivilegedGroup,
 			bootstrap.SystemLogicalClusterAdmin,
-			bootstrap.SystemKcpInitializerGroupPrefix + "*",
-			bootstrap.SystemKcpTerminatorGroupPrefix + "*",
-		},
+		}, reservedGroupDropPatterns()...),
 	}
 	auth.BuiltInOptions.ServiceAccounts.Issuers = []string{"https://kcp.default.svc"}
 	return auth
+}
+
+// reservedGroupDropPatterns returns a "<prefix>*" --authentication-drop-groups
+// pattern for every bootstrap.ReservedGroupPrefixes entry. ApplyTo turns a
+// trailing "*" into a prefix match, so these drop every synthetic group under a
+// reserved prefix on ingress.
+func reservedGroupDropPatterns() []string {
+	patterns := make([]string, 0, len(bootstrap.ReservedGroupPrefixes))
+	for _, prefix := range bootstrap.ReservedGroupPrefixes {
+		patterns = append(patterns, prefix+"*")
+	}
+	return patterns
 }
 
 // When configured to enable auth other than ClientCert, this returns true.

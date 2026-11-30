@@ -17,6 +17,8 @@ limitations under the License.
 package bootstrap
 
 import (
+	"strings"
+
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -75,6 +77,28 @@ const (
 	// Users should not be added to this group.
 	SystemMastersGroup = user.SystemPrivilegedGroup
 )
+
+// ReservedGroupPrefixes are group-name prefixes reserved for synthetic groups
+// that only trusted kcp infrastructure may assert — today the lifecycle groups
+// (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix) injected by
+// the initializing and terminating virtual-workspace content proxies after they
+// have evaluated a request against a WorkspaceType's initializer/terminator
+// permissions.
+var ReservedGroupPrefixes = []string{
+	SystemKcpInitializerGroupPrefix,
+	SystemKcpTerminatorGroupPrefix,
+}
+
+// HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,
+// i.e. it is a synthetic group that only trusted infrastructure may assert.
+func HasReservedGroupPrefix(group string) bool {
+	for _, prefix := range ReservedGroupPrefixes {
+		if strings.HasPrefix(group, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // ClusterRoleBindings return default rolebindings to the default roles.
 func clusterRoleBindings() []rbacv1.ClusterRoleBinding {
