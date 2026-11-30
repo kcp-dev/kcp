@@ -154,16 +154,8 @@ var (
 		// workspace scheduling
 		exact(adminReserved, corev1alpha1.ShardUnschedulableAnnotationKey),
 
-		// annotation used by api-syncagent
-		exact(unreserved, "syncagent.kcp.io/agent-name"),
-		exact(unreserved, "syncagent.kcp.io/source-generation"),
-		// api-syncagent records synced related resources (for example a
-		// kubeconfig Secret) on the consumer object; the suffix names the
-		// related resource, hence the prefix match
-		prefix(unreserved, "related-resources.syncagent.kcp.io/"),
-		// set by workspace users on a synced object to choose how api-syncagent
-		// deletes its copy in the service cluster
-		exact(unreserved, "syncagent.kcp.io/deletion-propagation-policy"),
+		// syncagent subdomain is allowed
+		domain(unreserved, "syncagent.kcp.io"),
 	}
 
 	labelRules = []rule{
@@ -186,9 +178,8 @@ var (
 		// for Kubeconfig objects
 		prefix(adminReserved, "operator.kcp.io/"),
 
-		// labels used by api-syncagent
-		exact(unreserved, "syncagent.kcp.io/agent-name"),
-		exact(unreserved, "syncagent.kcp.io/source-generation"),
+		// syncagent subdomain is allowed
+		domain(unreserved, "syncagent.kcp.io"),
 	}
 )
 
