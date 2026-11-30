@@ -123,6 +123,30 @@ func TestValidImpersonation(t *testing.T) {
 			requestedGroups: []string{user.AllAuthenticated},
 			expectedResult:  true,
 		},
+		{
+			name:            "non-masters cannot impersonate a synthetic initializer group",
+			userGroups:      []string{"team-a-users", user.AllAuthenticated},
+			requestedGroups: []string{authorizationbootstrap.SystemKcpInitializerGroupPrefix + "root:team-a:rogue"},
+			expectedResult:  false,
+		},
+		{
+			name:            "non-masters cannot impersonate a synthetic terminator group",
+			userGroups:      []string{"team-a-users", user.AllAuthenticated},
+			requestedGroups: []string{authorizationbootstrap.SystemKcpTerminatorGroupPrefix + "root:team-a:rogue"},
+			expectedResult:  false,
+		},
+		{
+			name:            "masters can impersonate a synthetic initializer group (lifecycle VW proxy path)",
+			userGroups:      []string{authorizationbootstrap.SystemMastersGroup},
+			requestedGroups: []string{authorizationbootstrap.SystemKcpInitializerGroupPrefix + "root:team-a:rogue"},
+			expectedResult:  true,
+		},
+		{
+			name:            "a user already holding a lifecycle group may re-assert it",
+			userGroups:      []string{authorizationbootstrap.SystemKcpInitializerGroupPrefix + "root:team-a:rogue", user.AllAuthenticated},
+			requestedGroups: []string{authorizationbootstrap.SystemKcpInitializerGroupPrefix + "root:team-a:rogue"},
+			expectedResult:  true,
+		},
 	}
 
 	for _, tt := range tests {
