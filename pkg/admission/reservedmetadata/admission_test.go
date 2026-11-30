@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	v1 "k8s.io/api/core/v1"
 	apiextensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -194,6 +196,41 @@ func TestLabelReservation(t *testing.T) {
 			if got := reservationOf(tc.key, labelRules); got != tc.reservation {
 				t.Errorf("label %q was %s, should be %s", tc.key, got, tc.reservation)
 			}
+		})
+	}
+}
+
+func TestIsDomain(t *testing.T) {
+	t.Parallel()
+
+	const domain = "sub.example.com"
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{name: "exact domain", key: "sub.example.com/key", want: true},
+		{name: "subdomain", key: "a.sub.example.com/key", want: true},
+		{name: "nested subdomain", key: "a.b.sub.example.com/key", want: true},
+		{name: "unrelated domain", key: "other.com/key", want: false},
+		{name: "parent domain", key: "example.com/key", want: false},
+
+		// the domain only matches on label boundaries and at the end
+		{name: "domain as suffix of another label", key: "notsub.example.com/key", want: false},
+		{name: "domain as parent labels of another domain", key: "sub.example.com.other.com/key", want: false},
+
+		// only the part before the "/" is considered
+		{name: "unrelated domain with the domain as name", key: "other.com/sub.example.com", want: false},
+
+		// catching any non path urls
+		{name: "key without prefix equal to the domain", key: "sub.example.com", want: true},
+		{name: "key without prefix equal to a subdomain", key: "a.sub.example.com", want: true},
+		{name: "key without prefix", key: "key", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, isDomain(tc.key, domain), "isDomain(%q, %q)", tc.key, domain)
 		})
 	}
 }
