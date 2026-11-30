@@ -97,6 +97,15 @@ func prefix(r reservation, keyPrefix string) rule {
 	}
 }
 
+// domain returns a rule classifying all keys whose domain is the given domain
+// or a subdomain of it.
+func domain(r reservation, d string) rule {
+	return rule{
+		matches:     func(k string) bool { return isDomain(k, d) },
+		reservation: r,
+	}
+}
+
 var (
 	annotationRules = []rule{
 		// storage layer annotations. Unfortunately these are also being written by
@@ -145,16 +154,8 @@ var (
 		// workspace scheduling
 		exact(adminReserved, corev1alpha1.ShardUnschedulableAnnotationKey),
 
-		// annotation used by api-syncagent
-		exact(unreserved, "syncagent.kcp.io/agent-name"),
-		exact(unreserved, "syncagent.kcp.io/source-generation"),
-		// api-syncagent records synced related resources (for example a
-		// kubeconfig Secret) on the consumer object; the suffix names the
-		// related resource, hence the prefix match
-		prefix(unreserved, "related-resources.syncagent.kcp.io/"),
-		// set by workspace users on a synced object to choose how api-syncagent
-		// deletes its copy in the service cluster
-		exact(unreserved, "syncagent.kcp.io/deletion-propagation-policy"),
+		// syncagent subdomain is allowed
+		domain(unreserved, "syncagent.kcp.io"),
 	}
 
 	labelRules = []rule{
@@ -177,9 +178,8 @@ var (
 		// for Kubeconfig objects
 		prefix(adminReserved, "operator.kcp.io/"),
 
-		// labels used by api-syncagent
-		exact(unreserved, "syncagent.kcp.io/agent-name"),
-		exact(unreserved, "syncagent.kcp.io/source-generation"),
+		// syncagent subdomain is allowed
+		domain(unreserved, "syncagent.kcp.io"),
 	}
 )
 
@@ -275,8 +275,7 @@ func reservationOf(key string, rules []rule) reservation {
 	// exit early if the key is not kcp.io or a subdomain of it.
 	// Doing this first saves us running through all the Regexes
 	// for non reserved keys.
-	domain, _, _ := strings.Cut(key, "/")
-	if domain != "kcp.io" && !strings.HasSuffix(domain, ".kcp.io") {
+	if !isDomain(key, "kcp.io") {
 		return unreserved
 	}
 
@@ -287,6 +286,12 @@ func reservationOf(key string, rules []rule) reservation {
 	}
 
 	return systemReserved
+}
+
+// isDomain checks whether key matches the domain or is a subdomain of it.
+func isDomain(key, d string) bool {
+	keyDomain, _, _ := strings.Cut(key, "/")
+	return keyDomain == d || strings.HasSuffix(keyDomain, "."+d)
 }
 
 // userClearance returns the highest reservation tier the user is allowed to modify.
