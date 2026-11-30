@@ -29,6 +29,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -262,6 +263,101 @@ func TestAdmit(t *testing.T) {
 			} else {
 				require.Equal(t, tc.expectedObject, tc.attr.GetObject())
 			}
+		})
+	}
+}
+
+// TestAdmitKeepsSchemaDefaults guards against Admit dropping the fields that
+// are empty, but defaulted by the schema: an object without them differs from
+// the stored one, and every update would increase metadata.generation.
+func TestAdmitKeepsSchemaDefaults(t *testing.T) {
+	t.Parallel()
+
+	binding := func(claims ...map[string]interface{}) *unstructured.Unstructured {
+		permissionClaims := make([]interface{}, 0, len(claims))
+		for _, claim := range claims {
+			permissionClaims = append(permissionClaims, claim)
+		}
+		return &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": apisv1alpha2.SchemeGroupVersion.String(),
+			"kind":       "APIBinding",
+			"metadata": map[string]interface{}{
+				"name":        "test",
+				"annotations": map[string]interface{}{logicalcluster.AnnotationKey: "root:org:ws"},
+				"labels": map[string]interface{}{
+					apisv1alpha1.InternalAPIBindingExportLabelKey: toSha224Base62("root-org-ws:someExport"),
+				},
+			},
+			"spec": map[string]interface{}{
+				"reference": map[string]interface{}{
+					"export": map[string]interface{}{"path": "root:org:ws", "name": "someExport"},
+				},
+				"permissionClaims": permissionClaims,
+			},
+		}}
+	}
+	claim := func(resource string, selector map[string]interface{}) map[string]interface{} {
+		c := map[string]interface{}{
+			// both are what the schema defaults a core resource to.
+			"group":        "",
+			"identityHash": "",
+			"resource":     resource,
+			"verbs":        []interface{}{"*"},
+			"state":        "Accepted",
+		}
+		if selector != nil {
+			c["selector"] = selector
+		}
+		return c
+	}
+	matchAll := map[string]interface{}{"matchAll": true}
+
+	tests := []struct {
+		name     string
+		obj      *unstructured.Unstructured
+		expected *unstructured.Unstructured
+	}{
+		{
+			name:     "unchanged object is not touched",
+			obj:      binding(claim("secrets", matchAll)),
+			expected: binding(claim("secrets", matchAll)),
+		},
+		{
+			name:     "subresource claim gets matchAll, defaults stay",
+			obj:      binding(claim("secrets", matchAll), claim("pods/status", nil)),
+			expected: binding(claim("secrets", matchAll), claim("pods/status", matchAll)),
+		},
+		{
+			name: "subresource claim keeps the rest of its selector",
+			obj:  binding(claim("pods/status", map[string]interface{}{"matchLabels": map[string]interface{}{"a": "b"}})),
+			expected: binding(claim("pods/status", map[string]interface{}{
+				"matchAll":    true,
+				"matchLabels": map[string]interface{}{"a": "b"},
+			})),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			attr := admission.NewAttributesRecord(
+				tc.obj,
+				tc.obj.DeepCopy(),
+				apisv1alpha2.Kind("APIBinding").WithVersion("v1alpha2"),
+				"",
+				tc.obj.GetName(),
+				apisv1alpha2.Resource("apibindings").WithVersion("v1alpha2"),
+				"",
+				admission.Update,
+				&metav1.UpdateOptions{},
+				false,
+				&user.DefaultInfo{},
+			)
+			o := &apiBindingAdmission{Handler: admission.NewHandler(admission.Create, admission.Update)}
+			ctx := request.WithCluster(context.Background(), request.Cluster{Name: "root:org:ws"})
+
+			require.NoError(t, o.Admit(ctx, attr, nil))
+			require.Equal(t, tc.expected, attr.GetObject())
 		})
 	}
 }
