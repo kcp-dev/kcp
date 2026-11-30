@@ -854,7 +854,7 @@ func TestAPIBindingPermissionClaimsSelectors(t *testing.T) {
 	require.Len(t, configmaps.Items, 2, "expected 2 configmaps inside %q", consumerPath) // kube default + 1 test configmap without label
 }
 
-func TestAPIBindingPermissionClaimsSelectorUpdate(t *testing.T) {
+func TestAPIBindingPermissionClaimsSelectorImmutable(t *testing.T) {
 	t.Parallel()
 	framework.Suite(t, framework.ParallelSuite)
 
@@ -893,7 +893,7 @@ func TestAPIBindingPermissionClaimsSelectorUpdate(t *testing.T) {
 	t.Logf("set up service provider with permission claims")
 	setUpServiceProvider(t, dynamicClusterClient, kcpClusterClient, false, providerPath, cfg, permissionClaims)
 
-	t.Logf("Set up binding with MatchAll selector initially")
+	t.Logf("Set up binding with MatchAll selector")
 	bindConsumerToProvider(t, consumerPath, providerPath, kcpClusterClient, cfg, permissionClaimsToAcceptable(permissionClaims)...)
 
 	t.Logf("Validate that the permission claims are valid")
@@ -906,52 +906,29 @@ func TestAPIBindingPermissionClaimsSelectorUpdate(t *testing.T) {
 		return kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.PermissionClaimsApplied), "unable to see claims applied")
 
-	t.Logf("Create test resources in the consumer workspace")
-	configMapWithTestLabel := testConfigMapWithLabels(1, map[string]string{"foo": "bar", "env": "dev"})
-	_, err = kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Create(t.Context(), configMapWithTestLabel, metav1.CreateOptions{})
-	require.NoError(t, err, "error creating configmap with foo label")
+	t.Logf("Create a test resource in the consumer workspace")
+	configMap := testConfigMapWithLabels(1, map[string]string{"env": "prod"})
+	_, err = kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Create(t.Context(), configMap, metav1.CreateOptions{})
+	require.NoError(t, err, "error creating configmap")
 
-	configMapWithEnvLabel := testConfigMapWithLabels(2, map[string]string{"env": "prod"})
-	_, err = kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Create(t.Context(), configMapWithEnvLabel, metav1.CreateOptions{})
-	require.NoError(t, err, "error creating configmap with env label")
-
-	t.Logf("Wait for permission claim labels to be applied on resources with MatchAll selector")
+	t.Logf("Wait for the permission claim label to be applied with the MatchAll selector")
 	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
-		cm, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithTestLabel.Name, metav1.GetOptions{})
+		cm, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMap.Name, metav1.GetOptions{})
 		if err != nil {
 			return false, err.Error()
 		}
-		for key := range cm.Labels {
-			if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-				return true, ""
-			}
+		if hasPermissionClaimLabel(cm.Labels) {
+			return true, ""
 		}
 		return false, "permission claim label not found"
 	}, wait.ForeverTestTimeout, 100*time.Millisecond, "waiting for permission claim label on configmap with MatchAll")
 
-	cmWithTest, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithTestLabel.Name, metav1.GetOptions{})
-	require.NoError(t, err)
-	hasClaimLabel := false
-	for key := range cmWithTest.Labels {
-		if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-			hasClaimLabel = true
-			break
-		}
-	}
-	require.True(t, hasClaimLabel, "expected configmap to have permission claim label with MatchAll")
-
-	cmWithEnv, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithEnvLabel.Name, metav1.GetOptions{})
-	require.NoError(t, err)
-	hasClaimLabel = false
-	for key := range cmWithEnv.Labels {
-		if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-			hasClaimLabel = true
-			break
-		}
-	}
-	require.True(t, hasClaimLabel, "expected configmap to have permission claim label with MatchAll")
-
-	t.Logf("Update permission claim selector from MatchAll to match foo: bar")
+	// The configmaps claim has an empty group and identity hash. These are
+	// list map keys of spec.permissionClaims, and the selector immutability
+	// is a CEL transition rule that is only evaluated when the new claim can
+	// be correlated with the old one by these keys. This checks that the
+	// server keeps the keys through admission so that the rule applies.
+	t.Logf("Try to change the permission claim selector from MatchAll to match foo: bar")
 	newAPCModifiers := []func([]apisv1alpha2.AcceptablePermissionClaim){
 		selectorForResource("", "configmaps", "", apisv1alpha2.PermissionClaimSelector{
 			LabelSelector: metav1.LabelSelector{
@@ -964,68 +941,43 @@ func TestAPIBindingPermissionClaimsSelectorUpdate(t *testing.T) {
 
 	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
 		binding, err := kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
-		require.NoError(t, err)
+		if err != nil {
+			return false, err.Error()
+		}
 		binding.Spec.PermissionClaims = permissionClaimsToAcceptable(permissionClaims, newAPCModifiers...)
 		_, err = kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Update(t.Context(), binding, metav1.UpdateOptions{})
-		if err != nil {
+		if err == nil {
+			return false, "expected update of permission claim selector to be rejected, but it succeeded"
+		}
+		if kerrors.IsConflict(err) {
 			return false, err.Error()
 		}
+		require.Truef(t, kerrors.IsInvalid(err), "expected Invalid error, got: %v", err)
+		require.ErrorContains(t, err, "Permission claim selector is immutable")
 		return true, ""
-	}, wait.ForeverTestTimeout, 100*time.Millisecond, "error updating APIBinding with new selector")
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "permission claim selector update was not rejected")
 
-	t.Logf("Wait for permission claims to be reapplied after selector change")
-	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
-		return kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
-	}, kcptestinghelpers.Is(apisv1alpha2.PermissionClaimsApplied), "unable to see claims reapplied after selector change")
-
-	t.Logf("Verify permission claim labels were updated after selector change from MatchAll to foo:bar")
-	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
-		cmWithTest, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithTestLabel.Name, metav1.GetOptions{})
-		if err != nil {
-			return false, err.Error()
-		}
-		for key := range cmWithTest.Labels {
-			if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-				return true, ""
-			}
-		}
-		return false, "permission claim label not found on configmap with foo:bar"
-	}, wait.ForeverTestTimeout, 100*time.Millisecond, "waiting for permission claim label on configmap with foo:bar")
-
-	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
-		cmWithEnv, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithEnvLabel.Name, metav1.GetOptions{})
-		if err != nil {
-			return false, err.Error()
-		}
-		for key := range cmWithEnv.Labels {
-			if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-				return false, "permission claim label still exists on configmap without foo:bar"
-			}
-		}
-		return true, ""
-	}, wait.ForeverTestTimeout, 100*time.Millisecond, "waiting for permission claim label to be removed from configmap without foo:bar")
-
-	cmWithTest, err = kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithTestLabel.Name, metav1.GetOptions{})
+	t.Logf("Verify the selector and the permission claim label are unchanged")
+	binding, err := kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
 	require.NoError(t, err)
-	hasClaimLabel = false
-	for key := range cmWithTest.Labels {
-		if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-			hasClaimLabel = true
-			break
+	for _, pc := range binding.Spec.PermissionClaims {
+		if pc.GroupResource.Group == "" && pc.GroupResource.Resource == "configmaps" {
+			require.True(t, pc.Selector.MatchAll, "expected configmaps claim selector to still be MatchAll")
 		}
 	}
-	require.True(t, hasClaimLabel, "expected configmap with foo:bar label to have permission claim label after selector change")
 
-	cmWithEnv, err = kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapWithEnvLabel.Name, metav1.GetOptions{})
+	cm, err := kubeClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMap.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	hasClaimLabel = false
-	for key := range cmWithEnv.Labels {
+	require.True(t, hasPermissionClaimLabel(cm.Labels), "expected configmap to keep its permission claim label")
+}
+
+func hasPermissionClaimLabel(labels map[string]string) bool {
+	for key := range labels {
 		if strings.HasPrefix(key, apisv1alpha2.APIExportPermissionClaimLabelPrefix) {
-			hasClaimLabel = true
-			break
+			return true
 		}
 	}
-	require.False(t, hasClaimLabel, "expected configmap without foo:bar label to not have permission claim label after selector change")
+	return false
 }
 
 func readonlyVerbsForResource(group, resource, identityHash string) func([]apisv1alpha2.PermissionClaim) {
