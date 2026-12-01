@@ -196,6 +196,7 @@ func StartStandaloneCacheServer(ctx context.Context, t *testing.T, dataDir strin
 	return cacheKubeconfigPath
 }
 
+// TODO(gman0): this doesn't support an external shared cache.
 // CreateCacheClientConfigForEnvironment is a helper function
 // for creating a rest config for the cache server depending on
 // the underlying test environment.
