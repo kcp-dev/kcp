@@ -18,6 +18,7 @@ package index
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -934,4 +935,161 @@ func TestLookupURLRoutesMountsToParentShard(t *testing.T) {
 	if r.Cluster != "" {
 		t.Fatalf("unexpected cluster = %v for a mount", r.Cluster)
 	}
+}
+
+func TestAncestors(t *testing.T) {
+	t.Parallel()
+	scenarios := []struct {
+		name     string
+		build    func(target *State)
+		cluster  logicalcluster.Name
+		expected []logicalcluster.Name
+	}{
+		{
+			name:     "three levels below root on one shard: parent, grandparent, root",
+			build:    upsertTreeOnOneShard,
+			cluster:  "three",
+			expected: []logicalcluster.Name{"two", "one", "root"},
+		},
+		{
+			name:    "root has no ancestors",
+			build:   upsertTreeOnOneShard,
+			cluster: "root",
+		},
+		{
+			name:    "a cluster the index does not know has no ancestors",
+			build:   upsertTreeOnOneShard,
+			cluster: "unknown",
+		},
+		{
+			name:     "parents on other shards are found, workspace events first",
+			build:    upsertTreeAcrossShardsWorkspacesFirst,
+			cluster:  "three",
+			expected: []logicalcluster.Name{"two", "one", "root"},
+		},
+		{
+			name:     "parents on other shards are found, logical cluster events first",
+			build:    upsertTreeAcrossShardsLogicalClustersFirst,
+			cluster:  "three",
+			expected: []logicalcluster.Name{"two", "one", "root"},
+		},
+		{
+			name: "a grandparent whose logical cluster is not known yet ends the walk at the parent",
+			build: func(target *State) {
+				target.UpsertWorkspace("root", newWorkspace("org", "root", "one"))
+				target.UpsertWorkspace("root", newWorkspace("team", "one", "two"))
+				target.UpsertWorkspace("root", newWorkspace("project", "two", "three"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("root"))
+				target.UpsertLogicalCluster("root", newLogicalClusterOwnedBy("two", "one", "team"))
+				target.UpsertLogicalCluster("root", newLogicalClusterOwnedBy("three", "two", "project"))
+			},
+			cluster:  "three",
+			expected: []logicalcluster.Name{"two"},
+		},
+		{
+			name: "a child whose parent's logical cluster was deleted has no ancestors",
+			build: func(target *State) {
+				upsertTreeAcrossShardsWorkspacesFirst(target)
+				target.DeleteLogicalCluster("root", newLogicalClusterOwnedBy("two", "one", "team"))
+			},
+			cluster: "three",
+		},
+		{
+			name: "a deleted logical cluster with its parent on another shard has no ancestors",
+			build: func(target *State) {
+				upsertTreeAcrossShardsWorkspacesFirst(target)
+				target.DeleteLogicalCluster("root", newLogicalClusterOwnedBy("two", "one", "team"))
+			},
+			cluster: "two",
+		},
+		{
+			name: "a child whose workspace was deleted has no ancestors",
+			build: func(target *State) {
+				upsertTreeAcrossShardsWorkspacesFirst(target)
+				target.DeleteWorkspace("root", newWorkspace("project", "two", "three"))
+			},
+			cluster: "three",
+		},
+		{
+			name: "two workspaces on different shards claiming the same cluster give it no parent",
+			build: func(target *State) {
+				target.UpsertWorkspace("root", newWorkspace("org", "root", "one"))
+				target.UpsertWorkspace("beta", newWorkspace("org", "other", "one"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("root"))
+				target.UpsertLogicalCluster("beta", newLogicalCluster("other"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("one"))
+			},
+			cluster: "one",
+		},
+		{
+			name: "a cycle above the cluster ends the walk with no ancestors",
+			build: func(target *State) {
+				target.UpsertWorkspace("root", newWorkspace("team", "one", "two"))
+				target.UpsertWorkspace("root", newWorkspace("project", "two", "three"))
+				target.UpsertWorkspace("root", newWorkspace("loop", "two", "one"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("one"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("two"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("three"))
+			},
+			cluster: "three",
+		},
+	}
+
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			target := New(nil)
+			scenario.build(target)
+
+			ancestors := target.Ancestors(scenario.cluster)
+
+			if !slices.Equal(ancestors, scenario.expected) {
+				t.Errorf("unexpected ancestors of %q = %v, expected = %v", scenario.cluster, ancestors, scenario.expected)
+			}
+		})
+	}
+}
+
+func upsertTreeOnOneShard(target *State) {
+	target.UpsertWorkspace("root", newWorkspace("org", "root", "one"))
+	target.UpsertWorkspace("root", newWorkspace("team", "one", "two"))
+	target.UpsertWorkspace("root", newWorkspace("project", "two", "three"))
+	target.UpsertLogicalCluster("root", newLogicalCluster("root"))
+	target.UpsertLogicalCluster("root", newLogicalClusterOwnedBy("one", "root", "org"))
+	target.UpsertLogicalCluster("root", newLogicalClusterOwnedBy("two", "one", "team"))
+	target.UpsertLogicalCluster("root", newLogicalClusterOwnedBy("three", "two", "project"))
+}
+
+func upsertTreeAcrossShardsWorkspacesFirst(target *State) {
+	upsertWorkspacesAcrossShards(target)
+	upsertLogicalClustersAcrossShards(target)
+}
+
+func upsertTreeAcrossShardsLogicalClustersFirst(target *State) {
+	upsertLogicalClustersAcrossShards(target)
+	upsertWorkspacesAcrossShards(target)
+}
+
+func upsertWorkspacesAcrossShards(target *State) {
+	target.UpsertWorkspace("root", newWorkspace("org", "root", "one"))
+	target.UpsertWorkspace("beta", newWorkspace("team", "one", "two"))
+	target.UpsertWorkspace("root", newWorkspace("project", "two", "three"))
+}
+
+func upsertLogicalClustersAcrossShards(target *State) {
+	target.UpsertLogicalCluster("root", newLogicalCluster("root"))
+	target.UpsertLogicalCluster("beta", newLogicalClusterOwnedBy("one", "root", "org"))
+	target.UpsertLogicalCluster("root", newLogicalClusterOwnedBy("two", "one", "team"))
+	target.UpsertLogicalCluster("beta", newLogicalClusterOwnedBy("three", "two", "project"))
+}
+
+func newLogicalClusterOwnedBy(cluster, ownerCluster, ownerWorkspace string) *corev1alpha1.LogicalCluster {
+	lc := newLogicalCluster(cluster)
+	lc.Spec.Owner = &corev1alpha1.LogicalClusterOwner{
+		APIVersion: "tenancy.kcp.io/v1alpha1",
+		Resource:   "workspaces",
+		Name:       ownerWorkspace,
+		Cluster:    ownerCluster,
+	}
+	return lc
 }

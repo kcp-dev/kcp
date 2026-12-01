@@ -23,14 +23,17 @@ import (
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/group"
 
+	"github.com/kcp-dev/logicalcluster/v3"
+
 	"github.com/kcp-dev/kcp/pkg/server/proxy"
 )
 
 // WithWorkspaceAuthResolver looks up the target cluster in the given auth index
 // to populate a possible workspace authenticator in the request's context. This
 // is used to let other middlewares know about the existence of additional auth
-// options.
-func WithWorkspaceAuthResolver(handler http.Handler, authIndex AuthenticatorIndex) http.Handler {
+// options. ancestors, which may be nil, answers the ancestor IDs of the target
+// cluster put into the user's extra.
+func WithWorkspaceAuthResolver(handler http.Handler, authIndex AuthenticatorIndex, ancestors func(logicalcluster.Name) []logicalcluster.Name) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		wsType := proxy.WorkspaceTypeFrom(req.Context())
 		if wsType.Empty() {
@@ -47,7 +50,7 @@ func WithWorkspaceAuthResolver(handler http.Handler, authIndex AuthenticatorInde
 		authn = group.NewAuthenticatedGroupAdder(authn)
 
 		// make the authenticator always add the target cluster to the user scopes
-		authn = withClusterScope(authn)
+		authn = withClusterScope(authn, ancestors)
 
 		req = req.WithContext(WithWorkspaceAuthenticator(req.Context(), authn))
 		handler.ServeHTTP(w, req)

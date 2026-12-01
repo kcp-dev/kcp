@@ -25,11 +25,14 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/klog/v2"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
+
+	"github.com/kcp-dev/logicalcluster/v3"
 
 	"github.com/kcp-dev/kcp/pkg/index"
 )
 
-func NewStandaloneWorkspaceAuthenticator(clusterIndex *index.State, authIndex AuthenticatorIndex) authenticator.Request {
+func NewStandaloneWorkspaceAuthenticator(clusterIndex *index.State, authIndex AuthenticatorIndex, ancestors func(logicalcluster.Name) []logicalcluster.Name) authenticator.Request {
 	return authenticator.RequestFunc(func(req *http.Request) (*authenticator.Response, bool, error) {
 		clusterName, err := request.ClusterNameFrom(req.Context())
 		if err != nil {
@@ -55,7 +58,7 @@ func NewStandaloneWorkspaceAuthenticator(clusterIndex *index.State, authIndex Au
 		reqAuthenticator = group.NewAuthenticatedGroupAdder(reqAuthenticator)
 
 		// make the authenticator always add the target cluster to the user scopes
-		reqAuthenticator = withClusterScope(reqAuthenticator)
+		reqAuthenticator = withClusterScope(reqAuthenticator, ancestors)
 
 		return reqAuthenticator.AuthenticateRequest(req)
 	})
@@ -72,7 +75,7 @@ func NewWorkspaceAuthenticator() authenticator.Request {
 	})
 }
 
-func withClusterScope(delegate authenticator.Request) authenticator.Request {
+func withClusterScope(delegate authenticator.Request, ancestors func(logicalcluster.Name) []logicalcluster.Name) authenticator.Request {
 	return authenticator.RequestFunc(func(req *http.Request) (*authenticator.Response, bool, error) {
 		response, authenticated, ok := delegate.AuthenticateRequest(req)
 		if !authenticated {
@@ -91,6 +94,14 @@ func withClusterScope(delegate authenticator.Request) authenticator.Request {
 		}
 		extra["authentication.kcp.io/scopes"] = append(extra["authentication.kcp.io/scopes"], fmt.Sprintf("cluster:%s", cluster))
 		extra["authentication.kcp.io/cluster-name"] = []string{cluster.String()}
+
+		// Only the index may say where the cluster sits in the tree, never the delegate.
+		delete(extra, rbacregistryvalidation.ClusterAncestorsExtraKey)
+		if ancestors != nil {
+			for _, ancestor := range ancestors(cluster) {
+				extra[rbacregistryvalidation.ClusterAncestorsExtraKey] = append(extra[rbacregistryvalidation.ClusterAncestorsExtraKey], ancestor.String())
+			}
+		}
 
 		response.User = &user.DefaultInfo{
 			Name:   response.User.GetName(),

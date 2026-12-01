@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -617,6 +618,49 @@ func (c *State) LookupURL(path logicalcluster.Path) (Result, bool) {
 		Type:    result.Type,
 		URL:     strings.TrimSuffix(baseURL, "/") + result.Cluster.Path().RequestPath(),
 	}, true
+}
+
+// Ancestors returns the logical clusters above cluster, parent first and the top of the tree last.
+// It only walks through logical clusters the index knows, so a missing or deleted link ends the
+// walk early. A cycle returns nothing.
+func (c *State) Ancestors(cluster logicalcluster.Name) []logicalcluster.Name {
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+
+	if _, found := c.clusterShards[cluster]; !found {
+		return nil
+	}
+
+	var ancestors []logicalcluster.Name
+	for current := cluster; ; {
+		parent, found := c.parentOf(current)
+		if !found {
+			return ancestors
+		}
+		if slices.Contains(ancestors, parent) {
+			return nil
+		}
+		ancestors = append(ancestors, parent)
+		current = parent
+	}
+}
+
+// parentOf tries every shard because the edge is stored under the parent's shard, which is
+// unknown until the parent is. It must be called with the lock held.
+func (c *State) parentOf(cluster logicalcluster.Name) (logicalcluster.Name, bool) {
+	var parent logicalcluster.Name
+	for shard, parents := range c.shardClusterParentCluster {
+		candidate, found := parents[cluster]
+		// An edge left under a shard its parent is no longer on does not count.
+		if !found || c.clusterShards[candidate] != shard {
+			continue
+		}
+		if parent != "" && parent != candidate {
+			return "", false
+		}
+		parent = candidate
+	}
+	return parent, parent != ""
 }
 
 // RecentlyMigrated returns true if the given cluster was recently migrated.
