@@ -20,6 +20,8 @@ github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
+github.com/brsmnv/kubernetes v0.0.0-20261201084625-15606413310b h1:86eEYdK0mjM6DmPmVCwQHGO9bUYRnIs4sDa+VWxT1As=
+github.com/brsmnv/kubernetes v0.0.0-20261201084625-15606413310b/go.mod h1:tDJAeq2qu3LSKW8HT3F+sgx6Hk421hwhE6TUjz+sW9U=
 github.com/cenkalti/backoff/v5 v5.0.3 h1:ZN+IMa753KfX5hd8vVaMixjnqRZ3y8CuJKRKj1xcsSM=
 github.com/cenkalti/backoff/v5 v5.0.3/go.mod h1:rkhZdG3JZukswDf7f0cwqPNk4K0sa+F97BxZthm/crw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
@@ -136,8 +138,6 @@ github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnr
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
 github.com/kcp-dev/embeddedetcd v1.2.0 h1:39pkb9PnWNmAPcVMRNRDRQ/XvL7/Tng9JihenKMBU8U=
 github.com/kcp-dev/embeddedetcd v1.2.0/go.mod h1:VuLY+f7f0N/3/n5kPHNQ42vXrBvz1DU/tm6sSgrhM2Q=
-github.com/kcp-dev/kubernetes v1.38.0-alpha.0.0.20261030071914-98714686dd41 h1:wM1PNiIVwzHTixeLP1Q3LX0f20/c1f2d8vyHYbMD74E=
-github.com/kcp-dev/kubernetes v1.38.0-alpha.0.0.20261030071914-98714686dd41/go.mod h1:tDJAeq2qu3LSKW8HT3F+sgx6Hk421hwhE6TUjz+sW9U=
 github.com/kcp-dev/kubernetes/staging/src/k8s.io/api v0.0.0-20261030071914-98714686dd41 h1:NadL8E+/JmhSSSG6d4QZjKmm3+6w3xkNTZLzeRn4t3c=
 github.com/kcp-dev/kubernetes/staging/src/k8s.io/api v0.0.0-20261030071914-98714686dd41/go.mod h1:bmaIjNmJ6Cs8xONPccVPdtYXdAPzH+sKQ0N8TH6D89M=
 github.com/kcp-dev/kubernetes/staging/src/k8s.io/apiextensions-apiserver v0.0.0-20261030071914-98714686dd41 h1:2EUjs+Y24PGq2bgvHFfpLgjg+N9oeWfs8PbErYQPxAM=
