@@ -166,8 +166,8 @@ func (o *apiBindingAdmission) Admit(ctx context.Context, a admission.Attributes,
 			exportClusterName = logicalcluster.From(export)
 		}
 
-		// set labels
-		lbls := ab.Labels()
+		// set labels. Only the label is written back, see below at matchAllSubresourceClaims.
+		lbls := u.GetLabels()
 		if lbls == nil {
 			lbls = map[string]string{}
 		}
@@ -175,26 +175,59 @@ func (o *apiBindingAdmission) Admit(ctx context.Context, a admission.Attributes,
 			exportClusterName,
 			exportName,
 		)
-		ab.SetLabels(lbls)
+		u.SetLabels(lbls)
 	}
 
 	// subresource claims have no selector, set a matchAll so users
 	// don't have to repeat it for every subresource
-	if v2, ok := ab.(*apiBindingV1alpha2); ok {
-		for i := range v2.binding.Spec.PermissionClaims {
-			pc := &v2.binding.Spec.PermissionClaims[i]
-			if strings.Contains(pc.Resource, "/") {
-				pc.Selector.MatchAll = true
-			}
+	if a.GetResource().Version == apisv1alpha2.SchemeGroupVersion.Version {
+		if err := matchAllSubresourceClaims(u); err != nil {
+			return err
 		}
 	}
 
-	// write back
-	raw, err := ab.ToUnstructured()
+	return nil
+}
+
+// matchAllSubresourceClaims sets selector.matchAll on the permission claims of
+// u that claim a subresource.
+//
+// It changes u in place instead of writing back the typed APIBinding: the
+// typed round trip drops the fields that are empty and omitempty, but
+// defaulted by the schema (the group and the identityHash of a permission
+// claim). The object would then differ from the stored one, which gets these
+// defaults when it is read, and every update, even one changing nothing,
+// would increase metadata.generation.
+func matchAllSubresourceClaims(u *unstructured.Unstructured) error {
+	// u is the admitted object and owned by this plugin, no need to copy.
+	field, found, err := unstructured.NestedFieldNoCopy(u.Object, "spec", "permissionClaims")
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read spec.permissionClaims: %w", err)
 	}
-	u.Object = raw
+	if !found {
+		return nil
+	}
+	claims, ok := field.([]interface{})
+	if !ok {
+		return fmt.Errorf("failed to read spec.permissionClaims: expected a list, got %T", field)
+	}
+
+	for i := range claims {
+		claim, ok := claims[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		resource, _, _ := unstructured.NestedString(claim, "resource")
+		if !strings.Contains(resource, "/") {
+			continue
+		}
+		if matchAll, _, _ := unstructured.NestedBool(claim, "selector", "matchAll"); matchAll {
+			continue
+		}
+		if err := unstructured.SetNestedField(claim, true, "selector", "matchAll"); err != nil {
+			return fmt.Errorf("failed to set spec.permissionClaims[%d].selector.matchAll: %w", i, err)
+		}
+	}
 
 	return nil
 }
