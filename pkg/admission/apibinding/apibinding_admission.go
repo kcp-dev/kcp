@@ -166,7 +166,7 @@ func (o *apiBindingAdmission) Admit(ctx context.Context, a admission.Attributes,
 			exportClusterName = logicalcluster.From(export)
 		}
 
-		// set labels. Only the label is written back, see below.
+		// set labels. Only the label is written back, see below at matchAllSubresourceClaims.
 		lbls := u.GetLabels()
 		if lbls == nil {
 			lbls = map[string]string{}
@@ -199,15 +199,19 @@ func (o *apiBindingAdmission) Admit(ctx context.Context, a admission.Attributes,
 // defaults when it is read, and every update, even one changing nothing,
 // would increase metadata.generation.
 func matchAllSubresourceClaims(u *unstructured.Unstructured) error {
-	claims, found, err := unstructured.NestedSlice(u.Object, "spec", "permissionClaims")
+	// u is the admitted object and owned by this plugin, no need to copy.
+	field, found, err := unstructured.NestedFieldNoCopy(u.Object, "spec", "permissionClaims")
 	if err != nil {
 		return fmt.Errorf("failed to read spec.permissionClaims: %w", err)
 	}
 	if !found {
 		return nil
 	}
+	claims, ok := field.([]interface{})
+	if !ok {
+		return fmt.Errorf("failed to read spec.permissionClaims: expected a list, got %T", field)
+	}
 
-	changed := false
 	for i := range claims {
 		claim, ok := claims[i].(map[string]interface{})
 		if !ok {
@@ -223,13 +227,9 @@ func matchAllSubresourceClaims(u *unstructured.Unstructured) error {
 		if err := unstructured.SetNestedField(claim, true, "selector", "matchAll"); err != nil {
 			return fmt.Errorf("failed to set spec.permissionClaims[%d].selector.matchAll: %w", i, err)
 		}
-		changed = true
-	}
-	if !changed {
-		return nil
 	}
 
-	return unstructured.SetNestedSlice(u.Object, claims, "spec", "permissionClaims")
+	return nil
 }
 
 // Validate validates the creation and updating of APIBinding resources. It also performs a SubjectAccessReview
