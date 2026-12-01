@@ -39,6 +39,7 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	"github.com/kcp-dev/sdk/apis/core"
+	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
 	kcpinitializers "github.com/kcp-dev/kcp/pkg/admission/initializers"
@@ -69,6 +70,10 @@ type apiBindingAdmission struct {
 	*admission.Handler
 
 	getAPIExport func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error)
+
+	// getLogicalCluster reads the LogicalCluster of the given cluster, the source of
+	// the workspace path the binding groups are derived from.
+	getLogicalCluster func(clusterName logicalcluster.Name) (*corev1alpha1.LogicalCluster, error)
 
 	apiExportIndexer      cache.Indexer
 	cacheAPIExportIndexer cache.Indexer
@@ -279,7 +284,17 @@ func (o *apiBindingAdmission) Validate(ctx context.Context, a admission.Attribut
 
 		// Access check
 		if err := o.checkAPIExportAccess(ctx, a.GetUserInfo(), exportClusterName, exportName); err != nil {
-			return forbidden
+			// The binding groups are checked as a user of their own, never mixed into the requester.
+			groupsUser, ok, lookupErr := o.bindingGroupsUserOf(clusterName)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if !ok {
+				return forbidden
+			}
+			if err := o.checkAPIExportAccess(ctx, groupsUser, exportClusterName, exportName); err != nil {
+				return forbidden
+			}
 		}
 
 		// Verify the labels
@@ -293,6 +308,23 @@ func (o *apiBindingAdmission) Validate(ctx context.Context, a admission.Attribut
 	}
 
 	return nil
+}
+
+// bindingGroupsUserOf returns the user holding only the binding groups of the
+// workspace in clusterName, or false when there is no path to derive them from.
+func (o *apiBindingAdmission) bindingGroupsUserOf(clusterName logicalcluster.Name) (user.Info, bool, error) {
+	logicalCluster, err := o.getLogicalCluster(clusterName)
+	if apierrors.IsNotFound(err) {
+		// Racy during workspace bootstrap, so not an error: the requester's refusal stands.
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, apierrors.NewInternalError(fmt.Errorf("reading the LogicalCluster of %q: %w", clusterName, err))
+	}
+
+	// No fallback to the cluster name: binding groups come only from the canonical path.
+	groupsUser, ok := bindingGroupsUser(logicalcluster.NewPath(logicalCluster.Annotations[core.LogicalClusterPathAnnotationKey]))
+	return groupsUser, ok, nil
 }
 
 func (o *apiBindingAdmission) checkAPIExportAccess(ctx context.Context, user user.Info, apiExportClusterName logicalcluster.Name, apiExportName string) error {
@@ -318,6 +350,9 @@ func (o *apiBindingAdmission) ValidateInitialization() error {
 	if o.cacheAPIExportIndexer == nil {
 		return fmt.Errorf(PluginName + " plugin needs a cache APIExport indexer")
 	}
+	if o.getLogicalCluster == nil {
+		return fmt.Errorf(PluginName + " plugin needs a LogicalCluster lister")
+	}
 	return nil
 }
 
@@ -330,11 +365,17 @@ func (o *apiBindingAdmission) SetDeepSARClient(client kcpkubernetesclientset.Clu
 func (o *apiBindingAdmission) SetKcpInformers(local, global kcpinformers.SharedInformerFactory) {
 	apiExportsReady := local.Apis().V1alpha2().APIExports().Informer().HasSynced
 	cacheAPIExportsReady := local.Apis().V1alpha2().APIExports().Informer().HasSynced
+	logicalClustersReady := local.Core().V1alpha1().LogicalClusters().Informer().HasSynced
 	o.SetReadyFunc(func() bool {
-		return apiExportsReady() && cacheAPIExportsReady()
+		return apiExportsReady() && cacheAPIExportsReady() && logicalClustersReady()
 	})
 	o.apiExportIndexer = local.Apis().V1alpha2().APIExports().Informer().GetIndexer()
 	o.cacheAPIExportIndexer = global.Apis().V1alpha2().APIExports().Informer().GetIndexer()
+
+	logicalClusterLister := local.Core().V1alpha1().LogicalClusters().Lister()
+	o.getLogicalCluster = func(clusterName logicalcluster.Name) (*corev1alpha1.LogicalCluster, error) {
+		return logicalClusterLister.Cluster(clusterName).Get(corev1alpha1.LogicalClusterName)
+	}
 
 	indexers.AddIfNotPresentOrDie(local.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer(), cache.Indexers{
 		indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
