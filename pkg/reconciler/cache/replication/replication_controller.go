@@ -36,6 +36,7 @@ import (
 	kcpcache "github.com/kcp-dev/apimachinery/v2/pkg/cache"
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	kcpkubernetesinformers "github.com/kcp-dev/client-go/informers"
+	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	cachev1alpha1 "github.com/kcp-dev/sdk/apis/cache/v1alpha1"
@@ -129,6 +130,21 @@ func (c *controller) enqueueCacheObject(obj interface{}, gvr schema.GroupVersion
 
 	gvrKey := fmt.Sprintf("%s.%s.%s::%s", gvr.Version, gvr.Resource, gvr.Group, key)
 	c.queue.Add(gvrKey)
+}
+
+// EnqueueCluster enqueues all cached objects replicated by this shard for cluster.
+func (c *controller) EnqueueCluster(cluster logicalcluster.Name) {
+	indexKey := ShardAndLogicalClusterKey(c.shardName, cluster)
+	for gvr, info := range c.Gvrs {
+		objs, err := info.Global.GetIndexer().ByIndex(ByShardAndLogicalCluster, indexKey)
+		if err != nil {
+			utilruntime.HandleError(fmt.Errorf("failed to look up replicated %s objects for cluster %s: %w", gvr, cluster, err))
+			continue
+		}
+		for _, obj := range objs {
+			c.enqueueCacheObject(obj, gvr)
+		}
+	}
 }
 
 // Start starts the controller, which stops when ctx.Done() is closed.
@@ -374,6 +390,7 @@ func InstallIndexers(
 			info.Global.GetIndexer(),
 			cache.Indexers{
 				ByShardAndLogicalClusterAndNamespaceAndName: IndexByShardAndLogicalClusterAndNamespace,
+				ByShardAndLogicalCluster:                    IndexByShardAndLogicalCluster,
 			},
 		)
 	}

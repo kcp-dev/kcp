@@ -19,10 +19,15 @@ package cache
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/kcp-dev/logicalcluster/v3"
 )
+
+// ClusterListFunc lists objects scoped to a single logical cluster.
+type ClusterListFunc func(ctx context.Context, cluster logicalcluster.Name, options metav1.ListOptions) (runtime.Object, error)
 
 // ScopeableSharedIndexInformer is an informer that knows how to scope itself down to one cluster,
 // or act as an informer across clusters.
@@ -30,6 +35,10 @@ type ScopeableSharedIndexInformer interface {
 	Cluster(clusterName logicalcluster.Name) cache.SharedIndexInformer
 	ClusterWithContext(ctx context.Context, clusterName logicalcluster.Name) cache.SharedIndexInformer
 	SetIgnoreFunc(fn func(interface{}) bool) error
+	SetClusterListFunc(fn ClusterListFunc) error
+	PurgeCluster(cluster logicalcluster.Name)
+	SyncCluster(ctx context.Context, cluster logicalcluster.Name) error
+	SyncClusterStore(ctx context.Context, cluster logicalcluster.Name) (notify func(), err error)
 	ForceRelist()
 	cache.SharedIndexInformer
 }

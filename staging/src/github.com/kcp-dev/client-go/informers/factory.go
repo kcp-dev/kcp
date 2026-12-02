@@ -19,6 +19,8 @@ limitations under the License.
 package informers
 
 import (
+	context "context"
+	errors "errors"
 	reflect "reflect"
 	sync "sync"
 	time "time"
@@ -63,6 +65,7 @@ type SharedInformerOptions struct {
 	customResync     map[reflect.Type]time.Duration
 	tweakListOptions kcpinternalinterfaces.TweakListOptionsFunc
 	transform        cache.TransformFunc
+	ignoreFunc       func(interface{}) bool
 	namespace        string
 }
 
@@ -73,6 +76,7 @@ type sharedInformerFactory struct {
 	defaultResync    time.Duration
 	customResync     map[reflect.Type]time.Duration
 	transform        cache.TransformFunc
+	ignoreFunc       func(interface{}) bool
 
 	informers map[reflect.Type]kcpcache.ScopeableSharedIndexInformer
 	// startedInformers is used for tracking which informers have been started.
@@ -107,6 +111,14 @@ func WithTweakListOptions(tweakListOptions kcpinternalinterfaces.TweakListOption
 func WithTransform(transform cache.TransformFunc) SharedInformerOption {
 	return func(opts *SharedInformerOptions) *SharedInformerOptions {
 		opts.transform = transform
+		return opts
+	}
+}
+
+// WithIgnoreFunc sets an ignore function on all informers created by this factory.
+func WithIgnoreFunc(ignoreFunc func(interface{}) bool) SharedInformerOption {
+	return func(opts *SharedInformerOptions) *SharedInformerOptions {
+		opts.ignoreFunc = ignoreFunc
 		return opts
 	}
 }
@@ -148,6 +160,7 @@ func NewSharedInformerFactoryWithOptions(client kcpkubernetes.ClusterInterface, 
 	factory.customResync = opts.customResync
 	factory.tweakListOptions = opts.tweakListOptions
 	factory.transform = opts.transform
+	factory.ignoreFunc = opts.ignoreFunc
 
 	return factory
 }
@@ -225,9 +238,88 @@ func (f *sharedInformerFactory) InformerFor(obj runtime.Object, newFunc kcpinter
 
 	informer = newFunc(f.client, resyncPeriod)
 	informer.SetTransform(f.transform)
+	if f.ignoreFunc != nil {
+		_ = informer.SetIgnoreFunc(f.ignoreFunc)
+	}
 	f.informers[informerType] = informer
 
 	return informer
+}
+
+// SetIgnoreFunc configures an ignore function on all informers created by this
+// factory, including any already-registered informers that have not yet started.
+func (f *sharedInformerFactory) SetIgnoreFunc(fn func(interface{}) bool) error {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+
+	f.ignoreFunc = fn
+	var errs []error
+	for _, informer := range f.informers {
+		if err := informer.SetIgnoreFunc(fn); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// PurgeCluster removes all objects belonging to cluster from all informers in
+// this factory without notifying event handlers.
+func (f *sharedInformerFactory) PurgeCluster(cluster logicalcluster.Name) {
+	f.lock.Lock()
+	informers := make([]kcpcache.ScopeableSharedIndexInformer, 0, len(f.informers))
+	for _, informer := range f.informers {
+		informers = append(informers, informer)
+	}
+	f.lock.Unlock()
+
+	for _, informer := range informers {
+		informer.PurgeCluster(cluster)
+	}
+}
+
+// SyncCluster lists and merges objects for a single cluster across all started
+// informers in this factory without triggering a full wildcard relist.
+func (f *sharedInformerFactory) SyncCluster(ctx context.Context, cluster logicalcluster.Name) error {
+	notify, err := f.SyncClusterStore(ctx, cluster)
+	if notify != nil {
+		notify()
+	}
+	return err
+}
+
+// SyncClusterStore populates all started informer stores in this factory for
+// cluster and returns a callback that dispatches their collected Add/Update
+// notifications once invoked.
+func (f *sharedInformerFactory) SyncClusterStore(ctx context.Context, cluster logicalcluster.Name) (func(), error) {
+	f.lock.Lock()
+	informers := make([]kcpcache.ScopeableSharedIndexInformer, 0, len(f.informers))
+	for informerType, informer := range f.informers {
+		if f.startedInformers[informerType] {
+			informers = append(informers, informer)
+		}
+	}
+	f.lock.Unlock()
+
+	var notifies []func()
+	var errs []error
+	for _, informer := range informers {
+		notify, err := informer.SyncClusterStore(ctx, cluster)
+		if notify != nil {
+			notifies = append(notifies, notify)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	var notifyAll func()
+	if len(notifies) > 0 {
+		notifyAll = func() {
+			for _, fn := range notifies {
+				fn()
+			}
+		}
+	}
+	return notifyAll, errors.Join(errs...)
 }
 
 type ScopedDynamicSharedInformerFactory interface {
@@ -295,6 +387,22 @@ type SharedInformerFactory interface {
 	// InformerFor returns the SharedIndexInformer for obj using an internal
 	// client.
 	InformerFor(obj runtime.Object, newFunc kcpinternalinterfaces.NewInformerFunc) kcpcache.ScopeableSharedIndexInformer
+
+	// SetIgnoreFunc configures an ignore function on all informers in this factory.
+	SetIgnoreFunc(fn func(interface{}) bool) error
+
+	// PurgeCluster removes all objects belonging to cluster from all informers in
+	// this factory without notifying event handlers.
+	PurgeCluster(cluster logicalcluster.Name)
+
+	// SyncCluster lists and merges objects for a single cluster across all started
+	// informers in this factory without triggering a full wildcard relist.
+	SyncCluster(ctx context.Context, cluster logicalcluster.Name) error
+
+	// SyncClusterStore populates all started informer stores in this factory for
+	// cluster and returns a callback that dispatches their collected Add/Update
+	// notifications once invoked.
+	SyncClusterStore(ctx context.Context, cluster logicalcluster.Name) (func(), error)
 
 	Admissionregistration() kcpadmissionregistration.ClusterInterface
 	Internal() kcpapiserverinternal.ClusterInterface
