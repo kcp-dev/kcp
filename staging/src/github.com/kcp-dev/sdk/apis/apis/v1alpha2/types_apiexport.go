@@ -251,7 +251,7 @@ type PermissionClaim struct {
 	//
 	// +kubebuilder:default:=""
 	// +optional
-	IdentityHash string `json:"identityHash,omitempty"`
+	IdentityHash string `json:"identityHash"`
 
 	// defaultSelector is the default selector to use when creating APIBindings
 	// via WorkspaceType's defaultAPIBindings. If not set, the APIBinding will
@@ -318,7 +318,7 @@ type GroupResource struct {
 	// +kubebuilder:validation:Pattern=`^(|[a-z0-9]([-a-z0-9]*[a-z0-9](\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?)$`
 	// +kubebuilder:default:=""
 	// +optional
-	Group string `json:"group,omitempty"`
+	Group string `json:"group"`
 
 	// resource is the name of the resource.
 	// A subresource may be claimed as "resource/subresource",

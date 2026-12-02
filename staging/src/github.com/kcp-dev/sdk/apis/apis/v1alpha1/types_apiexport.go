@@ -285,7 +285,7 @@ type GroupResource struct {
 	//
 	// +kubebuilder:validation:Pattern=`^(|[a-z0-9]([-a-z0-9]*[a-z0-9](\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?)$`
 	// +optional
-	Group string `json:"group,omitempty"`
+	Group string `json:"group"`
 
 	// resource is the name of the resource.
 	// A subresource may be claimed as "resource/subresource",

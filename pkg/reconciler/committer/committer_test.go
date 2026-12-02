@@ -86,7 +86,7 @@ func TestGeneratePatchAndSubResources(t *testing.T) {
 				new: &Resource[corev1alpha1.LogicalClusterSpec, corev1alpha1.LogicalClusterStatus]{
 					Spec: corev1alpha1.LogicalClusterSpec{DirectlyDeletable: false},
 				},
-				expectedPatch: `{"spec":{"directlyDeletable":null}}`,
+				expectedPatch: `{"spec":{"directlyDeletable":false}}`,
 				// for spec changes, we expect no subresources
 				expectedSubResources: nil,
 			},
@@ -230,7 +230,7 @@ func TestGenerateSSAPatchAndSubResources(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"},
 					Status:     corev1alpha1.LogicalClusterStatus{Phase: "new"},
 				},
-				expectedPatch:        `{"apiVersion":"core.kcp.io/v1alpha1","kind":"LogicalCluster","metadata":{"name":"test-cluster"},"spec":{},"status":{"phase":"new"}}`,
+				expectedPatch:        `{"apiVersion":"core.kcp.io/v1alpha1","kind":"LogicalCluster","metadata":{"name":"test-cluster"},"spec":{"directlyDeletable":false},"status":{"phase":"new"}}`,
 				expectedSubResources: []string{"status"},
 			},
 			{
@@ -245,7 +245,7 @@ func TestGenerateSSAPatchAndSubResources(t *testing.T) {
 					Kind:       "LogicalCluster",
 					ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Finalizers: []string{"changed"}},
 				},
-				expectedPatch:        `{"apiVersion":"core.kcp.io/v1alpha1","kind":"LogicalCluster","metadata":{"name":"test-cluster","finalizers":["changed"]},"spec":{},"status":{}}`,
+				expectedPatch:        `{"apiVersion":"core.kcp.io/v1alpha1","kind":"LogicalCluster","metadata":{"name":"test-cluster","finalizers":["changed"]},"spec":{"directlyDeletable":false},"status":{}}`,
 				expectedSubResources: nil,
 			},
 			{
@@ -285,7 +285,7 @@ func TestGenerateSSAPatchAndSubResources(t *testing.T) {
 						},
 					},
 				},
-				expectedPatch:        `{"apiVersion":"core.kcp.io/v1alpha1","kind":"LogicalCluster","metadata":{"name":"test-cluster"},"spec":{},"status":{"phase":"Ready","initializers":["kcp.io/apibinder","kcp.io/workspaces"]}}`,
+				expectedPatch:        `{"apiVersion":"core.kcp.io/v1alpha1","kind":"LogicalCluster","metadata":{"name":"test-cluster"},"spec":{"directlyDeletable":false},"status":{"phase":"Ready","initializers":["kcp.io/apibinder","kcp.io/workspaces"]}}`,
 				expectedSubResources: []string{"status"},
 			},
 		}

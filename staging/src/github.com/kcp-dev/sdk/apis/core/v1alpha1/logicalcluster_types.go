@@ -132,7 +132,7 @@ type LogicalClusterSpec struct {
 	//
 	// +optional
 	// +kubebuilder:default=false
-	DirectlyDeletable bool `json:"directlyDeletable,omitempty"`
+	DirectlyDeletable bool `json:"directlyDeletable"`
 
 	// owner is a reference to a resource controlling the life-cycle of this logical cluster.
 	// On deletion of the LogicalCluster, the finalizer core.kcp.io/logicalcluster is

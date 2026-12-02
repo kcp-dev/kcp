@@ -53,12 +53,7 @@ import (
 // knownDefaultDrops are fields that fail this check today. Tracked in
 // https://github.com/kcp-dev/kcp/issues/4588, remove an entry once its
 // omitempty is gone. Keyed by <package>.<Struct>.<Field> of the declaring struct.
-var knownDefaultDrops = map[string]bool{
-	"v1alpha1.GroupResource.Group":                  true,
-	"v1alpha2.GroupResource.Group":                  true,
-	"v1alpha2.PermissionClaim.IdentityHash":         true,
-	"v1alpha1.LogicalClusterSpec.DirectlyDeletable": true,
-}
+var knownDefaultDrops = map[string]bool{}
 
 func TestSchemaDefaultsSurviveTypedRoundTrip(t *testing.T) {
 	t.Parallel()
