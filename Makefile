@@ -462,7 +462,9 @@ test-run-sharded-server:
 # Verifies the upgrade path: starts the previous kcp release, seeds it with
 # data, restarts the same root directory with the current tree's binary and
 # asserts the data survived and the server is functional. Set
-# UPGRADE_FROM_VERSION to test a specific release (default: latest), and
+# UPGRADE_FROM_VERSION to test a specific release (default on release-0.33:
+# the newest v0.32.x patch, since "latest" would be a newer minor and thus a
+# downgrade), and
 # KCP_UPGRADE_E2E_PACKAGES to additionally run e2e packages against the
 # upgraded server, e.g. KCP_UPGRADE_E2E_PACKAGES="./test/e2e/apibinding/...".
 .PHONY: test-upgrade
@@ -470,7 +472,7 @@ ifdef USE_GOTESTSUM
 test-upgrade: $(GOTESTSUM)
 endif
 test-upgrade: TEST_ARGS ?=
-test-upgrade: UPGRADE_FROM_VERSION ?= latest
+test-upgrade: UPGRADE_FROM_VERSION ?= v0.32.5
 test-upgrade: WHAT ?= ./test/upgrade/...
 test-upgrade: build ## Run upgrade tests (previous release -> current tree)
 	hack/download-kcp-release.sh $(UPGRADE_FROM_VERSION) bin/upgrade-from

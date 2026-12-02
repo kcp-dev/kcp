@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	v1 "k8s.io/api/core/v1"
 	apiextensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -130,6 +132,20 @@ func TestAnnotationReservation(t *testing.T) {
 		{key: apisv1alpha2.StatusPermissionClaimsV1Alpha1Annotation, reservation: unreserved},
 		{key: apisv1alpha2.StatusAppliedClaimsV1Alpha1Annotation, reservation: unreserved},
 
+		// Allow for syncagent subdomain
+		{key: "syncagent.kcp.io/agent-name", reservation: unreserved},
+		{key: "syncagent.kcp.io/source-generation", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-namespace", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-name", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-workspace-path", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-primary-namespace", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-primary-name", reservation: unreserved},
+		{key: "syncagent.kcp.io/deletion-propagation-policy", reservation: unreserved},
+		{key: "related-resources.syncagent.kcp.io/kubeconfig-secret.0", reservation: unreserved},
+		{key: "syncagent.kcp.io/some-future-annotation", reservation: unreserved},
+		{key: "future.subdomain.syncagent.kcp.io/key", reservation: unreserved},
+		{key: "syncagent.kcp.io", reservation: unreserved},
+
 		// non kcp.io domains are always unreserved
 		{key: v1.LastAppliedConfigAnnotation, reservation: unreserved},
 		{key: "example.com/foo", reservation: unreserved},
@@ -171,6 +187,18 @@ func TestLabelReservation(t *testing.T) {
 		{key: "kcp.io/some-future-label", reservation: systemReserved},
 		{key: "kcp.io", reservation: systemReserved},
 
+		// Allow for syncagent subdomain
+		{key: "syncagent.kcp.io/agent-name", reservation: unreserved},
+		{key: "syncagent.kcp.io/source-generation", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-cluster", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-namespace-hash", reservation: unreserved},
+		{key: "syncagent.kcp.io/remote-object-name-hash", reservation: unreserved},
+		{key: "syncagent.kcp.io/object-state", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-owner", reservation: unreserved},
+		{key: "syncagent.kcp.io/related-identifier", reservation: unreserved},
+		{key: "syncagent.kcp.io/some-future-label", reservation: unreserved},
+		{key: "future.subdomain.syncagent.kcp.io/key", reservation: unreserved},
+
 		// Labels we use in e2e tests
 		{key: "internal.kcp.io/e2e-test", reservation: unreserved},
 		{key: "internal.kcp.io/test-initializer", reservation: unreserved},
@@ -186,6 +214,41 @@ func TestLabelReservation(t *testing.T) {
 			if got := reservationOf(tc.key, labelRules); got != tc.reservation {
 				t.Errorf("label %q was %s, should be %s", tc.key, got, tc.reservation)
 			}
+		})
+	}
+}
+
+func TestIsDomain(t *testing.T) {
+	t.Parallel()
+
+	const domain = "sub.example.com"
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{name: "exact domain", key: "sub.example.com/key", want: true},
+		{name: "subdomain", key: "a.sub.example.com/key", want: true},
+		{name: "nested subdomain", key: "a.b.sub.example.com/key", want: true},
+		{name: "unrelated domain", key: "other.com/key", want: false},
+		{name: "parent domain", key: "example.com/key", want: false},
+
+		// the domain only matches on label boundaries and at the end
+		{name: "domain as suffix of another label", key: "notsub.example.com/key", want: false},
+		{name: "domain as parent labels of another domain", key: "sub.example.com.other.com/key", want: false},
+
+		// only the part before the "/" is considered
+		{name: "unrelated domain with the domain as name", key: "other.com/sub.example.com", want: false},
+
+		// catching any non path urls
+		{name: "key without prefix equal to the domain", key: "sub.example.com", want: true},
+		{name: "key without prefix equal to a subdomain", key: "a.sub.example.com", want: true},
+		{name: "key without prefix", key: "key", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, isDomain(tc.key, domain), "isDomain(%q, %q)", tc.key, domain)
 		})
 	}
 }
