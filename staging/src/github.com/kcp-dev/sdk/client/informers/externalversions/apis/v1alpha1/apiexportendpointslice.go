@@ -62,7 +62,7 @@ func NewAPIExportEndpointSliceClusterInformer(client kcpcluster.ClusterInterface
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewFilteredAPIExportEndpointSliceClusterInformer(client kcpcluster.ClusterInterface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions kcpinternalinterfaces.TweakListOptionsFunc) kcpcache.ScopeableSharedIndexInformer {
-	return kcpinformers.NewSharedIndexInformer(
+	informer := kcpinformers.NewSharedIndexInformer(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -81,6 +81,13 @@ func NewFilteredAPIExportEndpointSliceClusterInformer(client kcpcluster.ClusterI
 		resyncPeriod,
 		indexers,
 	)
+	_ = informer.SetClusterListFunc(func(ctx context.Context, cluster logicalcluster.Name, options v1.ListOptions) (runtime.Object, error) {
+		if tweakListOptions != nil {
+			tweakListOptions(&options)
+		}
+		return client.Cluster(cluster.Path()).ApisV1alpha1().APIExportEndpointSlices().List(ctx, options)
+	})
+	return informer
 }
 
 func (i *aPIExportEndpointSliceClusterInformer) defaultInformer(client kcpcluster.ClusterInterface, resyncPeriod time.Duration) kcpcache.ScopeableSharedIndexInformer {

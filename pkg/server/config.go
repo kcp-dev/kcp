@@ -151,6 +151,7 @@ type ExtraConfig struct {
 	quotaAdmissionStopCh     chan struct{}
 	ClusterContextManager    *contextmanager.Manager[logicalcluster.Path]
 	MigratingLogicalClusters *logicalclustermigration.MigratingLogicalClusters
+	ClusterInformers         *ClusterInformerRegistry
 	MigrationDumpHandler     *migrationdump.Handler
 	openAPIv3Controller      *openapiv3.Controller
 	openAPIv3ServiceCache    *openapiv3.ServiceCache
@@ -233,7 +234,12 @@ const KcpBootstrapperUserName = "system:kcp:bootstrapper"
 func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Config, error) {
 	c := &Config{
 		Options: opts,
+		ExtraConfig: ExtraConfig{
+			MigratingLogicalClusters: logicalclustermigration.NewMigratingLogicalClusters(),
+			ClusterInformers:         NewClusterInformerRegistry(),
+		},
 	}
+	ignoreMigrating := isFromMigratingLogicalCluster(c.MigratingLogicalClusters)
 
 	if opts.Extra.ProfilerAddress != "" {
 		//nolint:errcheck,gosec
@@ -283,6 +289,9 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	)
 	if err != nil {
 		return nil, err
+	}
+	if err := c.KubeSharedInformerFactory.SetIgnoreFunc(ignoreMigrating); err != nil {
+		return nil, fmt.Errorf("failed to set ignore func on kube shared informer factory: %w", err)
 	}
 
 	// break connections on the tcp layer. Setting the client timeout would
@@ -353,6 +362,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	c.KcpSharedInformerFactory = kcpinformers.NewSharedInformerFactoryWithOptions(
 		informerKcpClient,
 		resyncPeriod,
+		kcpinformers.WithIgnoreFunc(ignoreMigrating),
 	)
 	c.DeepSARClient, err = kcpkubernetesclientset.NewForConfig(authorization.WithDeepSARConfig(rest.CopyConfig(c.GenericConfig.LoopbackClientConfig)))
 	if err != nil {
@@ -387,6 +397,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		kcpkubernetesinformers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fields.OneTermEqualSelector("type", string(corev1.SecretTypeServiceAccountToken)).String()
 		}),
+		kcpkubernetesinformers.WithIgnoreFunc(ignoreMigrating),
 	)
 	opts.Extra.ServiceAccountCache.SetSecretInformers(c.KubeServiceAccountTokenInformerFactory)
 
@@ -399,7 +410,18 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		c.ApiExtensionsClusterClient,
 		resyncPeriod,
 		kcpapiextensionsinformers.WithTransform(informer.StripManagedFields),
+		kcpapiextensionsinformers.WithIgnoreFunc(ignoreMigrating),
 	)
+
+	// Sync request-serving prerequisites before the full factories so single-cluster
+	// lists for bound and custom CRDs resolve instead of returning 404.
+	c.ClusterInformers.Register("kcp-logicalclusters", c.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters().Informer())
+	c.ClusterInformers.Register("kcp-apibindings", c.KcpSharedInformerFactory.Apis().V1alpha2().APIBindings().Informer())
+	c.ClusterInformers.Register("kcp-apiexports", c.KcpSharedInformerFactory.Apis().V1alpha2().APIExports().Informer())
+	c.ClusterInformers.Register("apiextensions", c.ApiExtensionsSharedInformerFactory)
+	c.ClusterInformers.Register("kube", c.KubeSharedInformerFactory)
+	c.ClusterInformers.Register("kcp", c.KcpSharedInformerFactory)
+	c.ClusterInformers.Register("kube-sa-tokens", c.KubeServiceAccountTokenInformerFactory)
 
 	c.CacheApiExtensionsClusterClient, err = kcpapiextensionsclientset.NewForConfig(cacheClientConfig)
 	if err != nil {
@@ -689,7 +711,6 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	quotaConfiguration := generic.NewConfiguration(nil, quotainstall.DefaultIgnoredResources())
 
 	c.ExtraConfig.quotaAdmissionStopCh = make(chan struct{})
-	c.ExtraConfig.MigratingLogicalClusters = logicalclustermigration.NewMigratingLogicalClusters()
 	c.ExtraConfig.ObjectCountRegistry = objectcount.NewRegistry(opts.Extra.LogicalClusterTotalObjectLimit)
 
 	// DynamicRESTMapper is initialized here, but it starts to be populated only once its controller starts.
@@ -748,6 +769,8 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		return c.ShardBaseURL()
 	}
 
+	c.GenericConfig.RESTOptionsGetter = wrapRESTOptionsGetterForMigration(c.GenericConfig.RESTOptionsGetter, c.MigratingLogicalClusters)
+
 	serviceResolver := webhook.NewDefaultServiceResolver()
 	kubeControlPlane, kubePluginInitializer, err := controlplaneapiserver.CreateConfig(
 		opts.GenericControlPlane,
@@ -781,6 +804,8 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	if err != nil {
 		return nil, fmt.Errorf("error configuring api extensions: %w", err)
 	}
+	c.ApiExtensions.GenericConfig.RESTOptionsGetter = wrapRESTOptionsGetterForMigration(c.ApiExtensions.GenericConfig.RESTOptionsGetter, c.MigratingLogicalClusters)
+	c.ApiExtensions.ExtraConfig.CRDRESTOptionsGetter = wrapRESTOptionsGetterForMigration(c.ApiExtensions.ExtraConfig.CRDRESTOptionsGetter, c.MigratingLogicalClusters)
 
 	// make sure the informer gets started, otherwise conversions will not work!
 	_ = c.KcpSharedInformerFactory.Apis().V1alpha1().APIConversions().Informer()

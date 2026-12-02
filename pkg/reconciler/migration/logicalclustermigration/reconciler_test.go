@@ -27,25 +27,30 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	kcpcache "github.com/kcp-dev/apimachinery/v2/pkg/cache"
-	kcpinformers "github.com/kcp-dev/client-go/informers"
 	"github.com/kcp-dev/logicalcluster/v3"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	migrationv1alpha1 "github.com/kcp-dev/sdk/apis/migration/v1alpha1"
 	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	corev1alpha1listers "github.com/kcp-dev/sdk/client/listers/core/v1alpha1"
-
-	"github.com/kcp-dev/kcp/pkg/informer"
 )
 
-// An empty factory is enough to exercise the reconciler's PurgeCluster calls.
-func newEmptyDDSIF() *informer.DiscoveringDynamicSharedInformerFactory {
-	return &informer.DiscoveringDynamicSharedInformerFactory{
-		GenericDiscoveringDynamicSharedInformerFactory: &informer.GenericDiscoveringDynamicSharedInformerFactory[kcpcache.ScopeableSharedIndexInformer, kcpcache.GenericClusterLister, kcpinformers.GenericClusterInformer]{},
-	}
+type fakeClusterInformerSyncer struct {
+	purged  []logicalcluster.Name
+	synced  []logicalcluster.Name
+	syncErr error
 }
 
-func TestPreparingDisconnectsWildcardWatches(t *testing.T) {
+func (f *fakeClusterInformerSyncer) PurgeCluster(cluster logicalcluster.Name) {
+	f.purged = append(f.purged, cluster)
+}
+
+func (f *fakeClusterInformerSyncer) SyncCluster(_ context.Context, cluster logicalcluster.Name) error {
+	f.synced = append(f.synced, cluster)
+	return f.syncErr
+}
+
+func TestPreparingPurgesClusterWithoutDisconnectingWildcardWatches(t *testing.T) {
 	t.Parallel()
 	lcName := logicalcluster.Name("consumer")
 	migration := &migrationv1alpha1.LogicalClusterMigration{
@@ -59,10 +64,11 @@ func TestPreparingDisconnectsWildcardWatches(t *testing.T) {
 		Annotations: map[string]string{logicalcluster.AnnotationKey: lcName.String(), MigratingAnnotationKey: "org:move"},
 	}}))
 	var cancelled, deleted []logicalcluster.Path
+	syncer := &fakeClusterInformerSyncer{}
 	c := &Controller{
 		logicalClusterLister:     corev1alpha1listers.NewLogicalClusterClusterLister(indexer),
 		migratingLogicalClusters: NewMigratingLogicalClusters(),
-		ddsif:                    newEmptyDDSIF(),
+		clusterInformers:         syncer,
 		cancelLogicalClusterConnections: func(path logicalcluster.Path, reason error) {
 			cancelled = append(cancelled, path)
 		},
@@ -73,21 +79,24 @@ func TestPreparingDisconnectsWildcardWatches(t *testing.T) {
 	_, err := c.reconcilePreparing(t.Context(), migration)
 	require.NoError(t, err)
 	require.Equal(t, []logicalcluster.Path{lcName.Path()}, cancelled, "only the migrating workspace stays blocked")
-	require.Equal(t, []logicalcluster.Path{logicalcluster.Wildcard}, deleted, "wildcard watches must disconnect without blocking new requests")
+	require.Empty(t, deleted, "wildcard watches must stay open during migration")
+	require.Equal(t, []logicalcluster.Name{lcName}, syncer.purged, "all local informers must purge the migrating cluster")
 	require.Equal(t, migrationv1alpha1.LogicalClusterMigrationPhaseMigrating, migration.Status.Phase)
 }
 
-func TestMigratingDisconnectsWildcardWatchesBeforeCopy(t *testing.T) {
+func TestMigratingPurgesClusterBeforeCopyWithoutDisconnectingWildcardWatches(t *testing.T) {
 	t.Parallel()
+	lcName := logicalcluster.Name("consumer")
 	migration := &migrationv1alpha1.LogicalClusterMigration{
 		ObjectMeta: metav1.ObjectMeta{Name: "move", Annotations: map[string]string{logicalcluster.AnnotationKey: "org"}},
-		Spec:       migrationv1alpha1.LogicalClusterMigrationSpec{LogicalCluster: "consumer"},
+		Spec:       migrationv1alpha1.LogicalClusterMigrationSpec{LogicalCluster: lcName.String()},
 	}
 	var cancelled, deleted []logicalcluster.Path
+	syncer := &fakeClusterInformerSyncer{}
 	copyError := errors.New("copy failed")
 	c := &Controller{
 		migratingLogicalClusters: NewMigratingLogicalClusters(),
-		ddsif:                    newEmptyDDSIF(),
+		clusterInformers:         syncer,
 		cancelLogicalClusterConnections: func(path logicalcluster.Path, reason error) {
 			cancelled = append(cancelled, path)
 		},
@@ -95,17 +104,19 @@ func TestMigratingDisconnectsWildcardWatchesBeforeCopy(t *testing.T) {
 			deleted = append(deleted, path)
 		},
 		copyPageFromOrigin: func(context.Context, logicalcluster.Name, string, string) (int64, string, error) {
-			require.Equal(t, []logicalcluster.Path{logicalcluster.NewPath("consumer")}, cancelled, "cancel cluster context before writing any copied data")
-			require.Equal(t, []logicalcluster.Path{logicalcluster.Wildcard}, deleted, "disconnect before writing any copied data")
+			require.Equal(t, []logicalcluster.Path{lcName.Path()}, cancelled, "cancel cluster context before writing any copied data")
+			require.Empty(t, deleted, "wildcard watches must stay open during migration")
+			require.Contains(t, syncer.purged, lcName, "purge local informers before writing any copied data")
 			return 0, "", copyError
 		},
 	}
 	_, err := c.reconcileMigrating(t.Context(), migration)
 	require.ErrorIs(t, err, copyError)
-	// Retrying a failed page must not repeatedly disconnect unrelated watchers.
+	// Retrying a failed page must not re-cancel already cancelled cluster contexts.
 	_, err = c.reconcileMigrating(t.Context(), migration)
 	require.ErrorIs(t, err, copyError)
-	require.Len(t, deleted, 1)
+	require.Len(t, cancelled, 1)
+	require.Empty(t, deleted)
 }
 
 func TestApplyDumpPageResult_requeuesWhileContinueTokenPresent(t *testing.T) {
@@ -214,7 +225,7 @@ func TestReconcileVerifying_paginatesAndTransitionsToOriginCleanup(t *testing.T)
 	c := &Controller{
 		shardName:                       "destination",
 		migratingLogicalClusters:        NewMigratingLogicalClusters(),
-		ddsif:                           newEmptyDDSIF(),
+		clusterInformers:                &fakeClusterInformerSyncer{},
 		cancelLogicalClusterConnections: func(logicalcluster.Path, error) {},
 		deleteLogicalClusterContext:     func(logicalcluster.Path, error) {},
 		verifyPageFromOrigin: func(_ context.Context, _ logicalcluster.Name, _, token string) (string, error) {
@@ -254,7 +265,7 @@ func TestReconcileVerifying_transientErrorMarksConditionAndRetries(t *testing.T)
 	c := &Controller{
 		shardName:                       "destination",
 		migratingLogicalClusters:        NewMigratingLogicalClusters(),
-		ddsif:                           newEmptyDDSIF(),
+		clusterInformers:                &fakeClusterInformerSyncer{},
 		cancelLogicalClusterConnections: func(logicalcluster.Path, error) {},
 		deleteLogicalClusterContext:     func(logicalcluster.Path, error) {},
 		verifyPageFromOrigin: func(context.Context, logicalcluster.Name, string, string) (string, error) {
@@ -284,7 +295,7 @@ func TestReconcileVerifying_mismatchCancelsMigration(t *testing.T) {
 	c := &Controller{
 		shardName:                       "destination",
 		migratingLogicalClusters:        NewMigratingLogicalClusters(),
-		ddsif:                           newEmptyDDSIF(),
+		clusterInformers:                &fakeClusterInformerSyncer{},
 		cancelLogicalClusterConnections: func(logicalcluster.Path, error) {},
 		deleteLogicalClusterContext:     func(logicalcluster.Path, error) {},
 		verifyPageFromOrigin: func(context.Context, logicalcluster.Name, string, string) (string, error) {

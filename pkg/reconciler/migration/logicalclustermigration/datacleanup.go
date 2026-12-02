@@ -30,8 +30,8 @@ import (
 	kcpetcd "github.com/kcp-dev/kcp/pkg/etcd"
 )
 
-// deleteOriginData removes all etcd data belonging to the given logical cluster.
-func (c *Controller) deleteOriginData(ctx context.Context, lcName logicalcluster.Name) error {
+// deleteOriginData removes all etcd data for lcName and returns the highest delete revision.
+func (c *Controller) deleteOriginData(ctx context.Context, lcName logicalcluster.Name) (int64, error) {
 	logger := klog.FromContext(ctx)
 	logger.V(2).Info("cleaning up origin data via etcd", "logicalCluster", lcName)
 
@@ -50,11 +50,17 @@ func (c *Controller) deleteOriginData(ctx context.Context, lcName logicalcluster
 		errCh <- scanEtcdKeys(ctx, c.etcdClient, prefix, lcName, kcpetcd.ScanPageSize, prefixes)
 	}()
 
+	var maxRev int64
 	var deleteErrors []error
 	for p := range prefixes {
 		logger.V(4).Info("deleting etcd prefix", "prefix", p)
-		if _, err := c.etcdClient.Delete(ctx, p, clientv3.WithPrefix()); err != nil {
+		resp, err := c.etcdClient.Delete(ctx, p, clientv3.WithPrefix())
+		if err != nil {
 			deleteErrors = append(deleteErrors, fmt.Errorf("failed to delete prefix %s: %w", p, err))
+			continue
+		}
+		if resp != nil && resp.Header != nil && resp.Header.Revision > maxRev {
+			maxRev = resp.Header.Revision
 		}
 	}
 
@@ -63,10 +69,21 @@ func (c *Controller) deleteOriginData(ctx context.Context, lcName logicalcluster
 	}
 
 	if len(deleteErrors) > 0 {
-		return fmt.Errorf("origin cleanup encountered %d errors: %v", len(deleteErrors), deleteErrors)
+		return maxRev, fmt.Errorf("origin cleanup encountered %d errors: %v", len(deleteErrors), deleteErrors)
 	}
 
-	return nil
+	return maxRev, nil
+}
+
+func (c *Controller) currentEtcdRevision(ctx context.Context) int64 {
+	if c.etcdClient == nil || c.etcdClient.KV == nil {
+		return 0
+	}
+	resp, err := c.etcdClient.Get(ctx, c.etcdStoragePrefix, clientv3.WithKeysOnly(), clientv3.WithLimit(1))
+	if err != nil || resp == nil || resp.Header == nil {
+		return 0
+	}
+	return resp.Header.Revision
 }
 
 // scanEtcdKeys scans etcd under prefix and emits one cluster-scoped prefix

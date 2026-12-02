@@ -51,7 +51,7 @@ func cancellationController(shard string) *Controller {
 	return &Controller{
 		shardName:                       shard,
 		migratingLogicalClusters:        NewMigratingLogicalClusters(),
-		ddsif:                           newEmptyDDSIF(),
+		clusterInformers:                &fakeClusterInformerSyncer{},
 		cancelLogicalClusterConnections: func(logicalcluster.Path, error) {},
 		deleteLogicalClusterContext:     func(logicalcluster.Path, error) {},
 	}

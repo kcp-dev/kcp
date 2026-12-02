@@ -42,12 +42,9 @@ import (
 	"github.com/kcp-dev/kcp/test/e2e/framework"
 )
 
-// TestMigrationDisconnectsWildcardWatches migrates the consumer holding the
-// data, not the APIExport provider. Existing watches on both shards must close
-// instead of reporting the copy and cleanup as object creations and deletions.
-//
-//nolint:paralleltest // Watch closure subtests must finish before the parent checks migration completion.
-func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
+// TestMigrationPreservesWildcardWatches verifies existing wildcard watches on
+// both shards stay open without leaking migration events.
+func TestMigrationPreservesWildcardWatches(t *testing.T) {
 	t.Parallel()
 	framework.Suite(t, framework.SerialSuite)
 
@@ -63,16 +60,15 @@ func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
 	kubeClient, err := kcpkubernetesclientset.NewForConfig(cfg)
 	require.NoError(t, err)
 
-	t.Log("Creating provider and consumer workspaces")
+	t.Log("Creating provider, migrating consumer, and stationary consumer workspaces")
 	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path())
 	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
 	consumerPath, consumer := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithShard(origin))
 
-	// A second binding keeps the export served on the destination even before
-	// the migrating consumer arrives, so its pre-migration watch is real.
-	stationaryPath, stationary := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithShard(destination))
+	originStationaryPath, originStationary := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithShard(origin))
+	destStationaryPath, destStationary := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithShard(destination))
 
-	t.Log("Exporting ConfigMaps and binding the export in both consumers")
+	t.Log("Exporting ConfigMaps and binding the export in all consumers")
 	claim := apisv1alpha2.PermissionClaim{
 		GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"},
 		Verbs:         []string{"get", "list", "watch"},
@@ -91,7 +87,8 @@ func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
 		State: apisv1alpha2.ClaimAccepted,
 	}}
 	bindExportForWildcardWatchTest(t, kcpClient, consumerPath, "cm-watcher", providerPath, claims)
-	bindExportForWildcardWatchTest(t, kcpClient, stationaryPath, "cm-watcher", providerPath, claims)
+	bindExportForWildcardWatchTest(t, kcpClient, originStationaryPath, "cm-watcher", providerPath, claims)
+	bindExportForWildcardWatchTest(t, kcpClient, destStationaryPath, "cm-watcher", providerPath, claims)
 	bindExportForWildcardWatchTest(t, kcpClient, orgPath, "migration.kcp.io", core.RootCluster.Path(), nil)
 
 	t.Log("Creating the ConfigMap to migrate")
@@ -110,27 +107,30 @@ func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
 
 	t.Log("Establishing a live wildcard watch on each shard")
 	watchCases := []struct {
-		shard         string
-		workspace     *tenancyv1alpha1.Workspace
-		path          logicalcluster.Path
-		initialCount  int
-		migratedCount int
-		client        kcpkubernetesclientset.ClusterInterface
-		watcher       watch.Interface
+		shard          string
+		workspace      *tenancyv1alpha1.Workspace
+		probePath      logicalcluster.Path
+		stationaryPath logicalcluster.Path
+		initialCount   int
+		migratedCount  int
+		client         kcpkubernetesclientset.ClusterInterface
+		watcher        watch.Interface
 	}{
 		{
-			shard:         origin,
-			workspace:     consumer,
-			path:          consumerPath,
-			initialCount:  1,
-			migratedCount: 0,
+			shard:          origin,
+			workspace:      originStationary,
+			probePath:      consumerPath,
+			stationaryPath: originStationaryPath,
+			initialCount:   1,
+			migratedCount:  0,
 		},
 		{
-			shard:         destination,
-			workspace:     stationary,
-			path:          stationaryPath,
-			initialCount:  0,
-			migratedCount: 2, // The migrating ConfigMap and its watch probe.
+			shard:          destination,
+			workspace:      destStationary,
+			probePath:      destStationaryPath,
+			stationaryPath: destStationaryPath,
+			initialCount:   0,
+			migratedCount:  2, // The migrating ConfigMap and its pre-migration watch probe.
 		},
 	}
 	for i := range watchCases {
@@ -164,7 +164,7 @@ func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
 		t.Cleanup(tc.watcher.Stop)
 
 		// An actual event proves the watch is established before migration.
-		createCM(tc.path, "watch-probe")
+		createCM(tc.probePath, "watch-probe")
 		select {
 		case event, ok := <-tc.watcher.ResultChan():
 			require.True(t, ok, "watch on %s closed before migration", tc.shard)
@@ -187,27 +187,6 @@ func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 
-	t.Log("Verifying both watches close without migration data events")
-	for _, tc := range watchCases {
-		t.Run(tc.shard, func(t *testing.T) {
-			deadline := time.NewTimer(wait.ForeverTestTimeout)
-			defer deadline.Stop()
-			for {
-				select {
-				case event, ok := <-tc.watcher.ResultChan():
-					if !ok {
-						return
-					}
-					// An error may precede closure. No data event should be
-					// produced by copying or cleaning up our selected objects.
-					require.Equal(t, watch.Error, event.Type, "migration leaked an event: %#v", event.Object)
-				case <-deadline.C:
-					t.Fatal("wildcard watch stayed open during migration")
-				}
-			}
-		})
-	}
-
 	t.Log("Waiting for migration to complete")
 	kcptestinghelpers.Eventually(t, func() (bool, string) {
 		migration, err := kcpClient.Cluster(orgPath).MigrationV1alpha1().LogicalClusterMigrations().Get(t.Context(), "wildcard-watch", metav1.GetOptions{})
@@ -217,7 +196,74 @@ func TestMigrationDisconnectsWildcardWatches(t *testing.T) {
 		return migration.Status.Phase == migrationv1alpha1.LogicalClusterMigrationPhaseCompleted, fmt.Sprintf("migration phase: %s", migration.Status.Phase)
 	}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
+	t.Log("Verifying both wildcard watches stayed open without leaking migration events")
+	for _, tc := range watchCases {
+		sentinelName := "post-migration-" + tc.shard
+		createCM(tc.stationaryPath, sentinelName)
+
+		deadline := time.NewTimer(wait.ForeverTestTimeout)
+		for {
+			select {
+			case event, ok := <-tc.watcher.ResultChan():
+				require.True(t, ok, "wildcard watch on %s closed during migration", tc.shard)
+				if event.Type == watch.Bookmark {
+					continue
+				}
+				require.Equal(t, watch.Added, event.Type, "unexpected event type on %s: %#v", tc.shard, event.Object)
+				cm, ok := event.Object.(*corev1.ConfigMap)
+				require.True(t, ok, "unexpected event object on %s: %T", tc.shard, event.Object)
+				require.NotEqual(t, consumer.Spec.Cluster, logicalcluster.From(cm).String(),
+					"migration leaked event for migrating cluster on %s: %s %s", tc.shard, event.Type, cm.Name)
+				if cm.Name == sentinelName {
+					deadline.Stop()
+					goto nextShard
+				}
+			case <-deadline.C:
+				deadline.Stop()
+				t.Fatalf("timed out waiting for post-migration event on %s watch", tc.shard)
+			}
+		}
+	nextShard:
+	}
+
+	t.Log("Verifying post-migration writes to the migrated workspace flow to the existing destination watch")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := kubeClient.Cluster(consumerPath).CoreV1().ConfigMaps("default").Create(t.Context(), &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "post-migration-migrated-cm",
+				Labels: map[string]string{"migration-watch-test": "true"},
+			},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return false, err.Error()
+		}
+		return true, ""
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	destWatch := watchCases[1].watcher
+	deadline := time.NewTimer(wait.ForeverTestTimeout)
+	t.Cleanup(func() { deadline.Stop() })
+	for {
+		select {
+		case event, ok := <-destWatch.ResultChan():
+			require.True(t, ok, "destination wildcard watch closed unexpectedly")
+			if event.Type == watch.Bookmark {
+				continue
+			}
+			cm, ok := event.Object.(*corev1.ConfigMap)
+			require.True(t, ok)
+			if cm.Name == "post-migration-migrated-cm" {
+				require.Equal(t, watch.Added, event.Type)
+				require.Equal(t, consumer.Spec.Cluster, logicalcluster.From(cm).String())
+				goto verifyLists
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for post-migration event from migrated consumer on destination watch")
+		}
+	}
+
+verifyLists:
 	t.Log("Verifying the migrated ConfigMaps are visible only on the destination")
+	watchCases[1].migratedCount++
 	for _, tc := range watchCases {
 		kcptestinghelpers.Eventually(t, func() (bool, string) {
 			list, err := tc.client.CoreV1().ConfigMaps().List(t.Context(), metav1.ListOptions{LabelSelector: selector})
