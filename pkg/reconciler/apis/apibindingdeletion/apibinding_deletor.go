@@ -108,8 +108,7 @@ func (c *Controller) deleteAllCRs(ctx context.Context, apibinding *apisv1alpha2.
 				continue
 			}
 
-			logger = logger.WithValues("gvr", gvr.String())
-			versionCtx := klog.NewContext(ctx, logger)
+			versionCtx := klog.NewContext(ctx, logger.WithValues("gvr", gvr.String()))
 			deletionMetadata, err := c.deleteAllCR(versionCtx, logicalcluster.From(apibinding), gvr)
 			if err != nil {
 				deleteContentErrs = append(deleteContentErrs, err)
