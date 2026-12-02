@@ -357,6 +357,10 @@ func (c *Controller) BaseURL(shardName string) (string, bool) {
 	return c.state.BaseURL(shardName)
 }
 
+func (c *Controller) Ancestors(cluster logicalcluster.Name) []logicalcluster.Name {
+	return c.state.Ancestors(cluster)
+}
+
 func (c *Controller) RecentlyMigrated(cluster logicalcluster.Name) bool {
 	return c.state.RecentlyMigrated(cluster)
 }
