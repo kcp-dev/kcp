@@ -183,17 +183,20 @@ func (c *DefaultAPIBindingController) reconcile(ctx context.Context, logicalClus
 					errors = append(errors, err)
 					continue
 				}
-				logger.V(2).Info("created APIBinding")
+				logger.V(4).Info("created APIBinding")
 			} else {
 				apiBinding := existingBinding.DeepCopy()
-				apiBinding.Spec = apiBindingSpec
+				// Only set the fields managed here; other fields, such as the
+				// server-defaulted deletionPolicy, keep their stored value.
+				apiBinding.Spec.Reference = apiBindingSpec.Reference
+				apiBinding.Spec.PermissionClaims = apiBindingSpec.PermissionClaims
 				oldResource := &apiBindingResource{ObjectMeta: existingBinding.ObjectMeta, Spec: &existingBinding.Spec, Status: &existingBinding.Status}
 				newResource := &apiBindingResource{ObjectMeta: apiBinding.ObjectMeta, Spec: &apiBinding.Spec, Status: &existingBinding.Status}
 				if err := c.commitApiBinding(ctx, oldResource, newResource); err != nil {
 					errors = append(errors, err)
 					continue
 				}
-				logger.V(2).Info("updated APIBinding")
+				logger.V(4).Info("updated APIBinding")
 			}
 		}
 	}

@@ -54,12 +54,27 @@ func TestReconcile(t *testing.T) {
 	exportName := "export"
 	bindingName := initialization.GenerateAPIBindingName(clusterName, exportPath, exportName)
 
-	// The APIExport has a permission claim the existing binding is missing.
-	outdatedSpec := &apisv1alpha2.APIBindingSpec{
-		Reference: apisv1alpha2.BindingReference{
-			Export: &apisv1alpha2.ExportBindingReference{Path: exportPath, Name: exportName},
-		},
+	upToDateSpec := func(policy apisv1alpha2.APIBindingDeletionPolicy) *apisv1alpha2.APIBindingSpec {
+		return &apisv1alpha2.APIBindingSpec{
+			Reference: apisv1alpha2.BindingReference{
+				Export: &apisv1alpha2.ExportBindingReference{Path: exportPath, Name: exportName},
+			},
+			PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{{
+				ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+					PermissionClaim: apisv1alpha2.PermissionClaim{
+						GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"},
+						Verbs:         []string{"get"},
+					},
+					Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true},
+				},
+				State: apisv1alpha2.ClaimAccepted,
+			}},
+			DeletionPolicy: policy,
+		}
 	}
+	// The APIExport has a permission claim the existing binding is missing.
+	outdatedSpec := upToDateSpec(apisv1alpha2.APIBindingDeletionPolicyDelete)
+	outdatedSpec.PermissionClaims = nil
 
 	tests := []struct {
 		name            string
@@ -70,8 +85,24 @@ func TestReconcile(t *testing.T) {
 		expectCondition bool
 	}{
 		{
-			name:            "not found is created",
+			name:            "not found is created with the CRD default policy",
 			expectCreates:   1,
+			expectCondition: true,
+		},
+		{
+			name:            "up to date with server-defaulted Delete policy",
+			existingSpec:    upToDateSpec(apisv1alpha2.APIBindingDeletionPolicyDelete),
+			expectCondition: true,
+		},
+		{
+			name:            "up to date with WaitForSuccessor policy",
+			existingSpec:    upToDateSpec(apisv1alpha2.APIBindingDeletionPolicyWaitForSuccessor),
+			expectCondition: true,
+		},
+		{
+			name:            "missing claim",
+			existingSpec:    outdatedSpec,
+			expectPatches:   1,
 			expectCondition: true,
 		},
 		{
@@ -171,7 +202,13 @@ func TestReconcile(t *testing.T) {
 				}
 			}
 			require.Len(t, created, tc.expectCreates)
+			for _, binding := range created {
+				require.Empty(t, binding.Spec.DeletionPolicy)
+			}
 			require.Len(t, patches, tc.expectPatches)
+			for _, patch := range patches {
+				require.NotContains(t, patch, "deletionPolicy")
+			}
 			require.Equal(t, tc.expectCondition, conditions.Has(logicalCluster, tenancyv1alpha1.WorkspaceAPIBindingsReconciled))
 		})
 	}
