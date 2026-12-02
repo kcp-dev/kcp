@@ -23,19 +23,19 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 
 	"github.com/kcp-dev/logicalcluster/v3"
-	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 
+	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 	"github.com/kcp-dev/kcp/pkg/reconciler/core/logicalclusterdeletion/deletion"
 )
 
@@ -270,14 +270,13 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 
 	gr := schema.GroupResource{Group: "example.dev", Resource: "widgets"}
 	now := metav1.Now()
-	apibinding := &apisv1alpha2.APIBinding{
+	binding := &apisv1alpha2.APIBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "test",
 			DeletionTimestamp: &now,
 			Finalizers:        []string{APIBindingFinalizer},
 		},
 		Status: apisv1alpha2.APIBindingStatus{
-			APIExportClusterName: "provider",
 			BoundResources: []apisv1alpha2.BoundAPIResource{{
 				Group:           gr.Group,
 				Resource:        gr.Resource,
@@ -286,16 +285,16 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 			}},
 		},
 	}
-	boundSchema := &apisv1alpha1.APIResourceSchema{
-		ObjectMeta: metav1.ObjectMeta{Name: "v2.widgets.example.dev", UID: "uid-v2"},
-		Spec: apisv1alpha1.APIResourceSchemaSpec{
-			Versions: []apisv1alpha1.APIResourceVersion{{Name: "v1alpha2", Served: true, Storage: true}},
+	boundCRD := &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "uid-v2"},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1alpha2", Served: true, Storage: true}},
 		},
 	}
 
 	tests := []struct {
 		name         string
-		schemaErr    error
+		crdErr       error
 		served       sets.Set[string]
 		expectListed []string
 		expectErr    bool
@@ -312,8 +311,8 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 			expectErr:    true,
 		},
 		{
-			name:         "unresolvable schema falls back to recorded storage versions",
-			schemaErr:    apierrors.NewNotFound(apisv1alpha1.Resource("apiresourceschemas"), boundSchema.Name),
+			name:         "missing bound CRD falls back to recorded storage versions",
+			crdErr:       apierrors.NewNotFound(apiextensionsv1.Resource("customresourcedefinitions"), boundCRD.Name),
 			served:       sets.New("v1alpha2"),
 			expectListed: []string{"v1alpha1", "v1alpha2"},
 			expectErr:    true,
@@ -325,7 +324,7 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 			t.Parallel()
 			// widget1 stands for an instance recorded under v1alpha1; the fake lister
 			// already returns it through v1alpha2 (the apiserver converts it, which
-			// requires the schema to still declare v1alpha1).
+			// requires the CRD to still declare v1alpha1).
 			stored := map[string]*metav1.PartialObjectMetadata{
 				"widget1": newPartialObject("example.dev/v1alpha2", "Widget", "widget1", "ns1", nil),
 			}
@@ -334,11 +333,14 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 				listAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
 					return nil, nil
 				},
-				getAPIResourceSchema: func(cluster logicalcluster.Name, name string) (*apisv1alpha1.APIResourceSchema, error) {
-					if cluster != "provider" || name != boundSchema.Name {
-						t.Errorf("unexpected schema lookup %s|%s", cluster, name)
+				getCRD: func(cluster logicalcluster.Name, name string) (*apiextensionsv1.CustomResourceDefinition, error) {
+					if cluster != apibinding.SystemBoundCRDsClusterName || name != boundCRD.Name {
+						t.Errorf("unexpected CRD lookup %s|%s", cluster, name)
 					}
-					return boundSchema, tt.schemaErr
+					if tt.crdErr != nil {
+						return nil, tt.crdErr
+					}
+					return boundCRD, nil
 				},
 				listResources: func(ctx context.Context, cluster logicalcluster.Path, gvr schema.GroupVersionResource) (*metav1.PartialObjectMetadataList, error) {
 					listed = append(listed, gvr.Version)
@@ -361,7 +363,7 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 				},
 			}
 
-			remaining, err := controller.deleteAllCRs(context.TODO(), apibinding.DeepCopy())
+			remaining, err := controller.deleteAllCRs(t.Context(), binding.DeepCopy())
 			if !reflect.DeepEqual(listed, tt.expectListed) {
 				t.Errorf("expected listed versions %v, got %v", tt.expectListed, listed)
 			}
@@ -381,7 +383,7 @@ func TestDeleteAllCRsUnservedStorageVersion(t *testing.T) {
 				t.Errorf("expected all instances to be deleted, %d left", len(stored))
 			}
 
-			remaining, err = controller.deleteAllCRs(context.TODO(), apibinding.DeepCopy())
+			remaining, err = controller.deleteAllCRs(t.Context(), binding.DeepCopy())
 			if err != nil {
 				t.Fatalf("unexpected error in the second pass: %v", err)
 			}
@@ -401,59 +403,53 @@ func TestDeletionVersions(t *testing.T) {
 		Schema:          apisv1alpha2.BoundAPIResourceSchema{Name: "v2.widgets.example.dev", UID: "uid-v2"},
 		StorageVersions: []string{"v1alpha1", "v1beta1"},
 	}
-	schemaWith := func(uid string, versions ...apisv1alpha1.APIResourceVersion) *apisv1alpha1.APIResourceSchema {
-		return &apisv1alpha1.APIResourceSchema{
-			ObjectMeta: metav1.ObjectMeta{Name: resource.Schema.Name, UID: types.UID(uid)},
-			Spec:       apisv1alpha1.APIResourceSchemaSpec{Versions: versions},
+	crdWith := func(versions ...apiextensionsv1.CustomResourceDefinitionVersion) *apiextensionsv1.CustomResourceDefinition {
+		return &apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: resource.Schema.UID},
+			Spec:       apiextensionsv1.CustomResourceDefinitionSpec{Versions: versions},
 		}
 	}
 
 	tests := []struct {
-		name          string
-		exportCluster string
-		schema        *apisv1alpha1.APIResourceSchema
-		schemaErr     error
-		expect        []string
+		name      string
+		schemaUID string
+		crd       *apiextensionsv1.CustomResourceDefinition
+		crdErr    error
+		expect    []string
 	}{
 		{
-			name:          "served storage version",
-			exportCluster: "provider",
-			schema: schemaWith("uid-v2",
-				apisv1alpha1.APIResourceVersion{Name: "v1alpha1", Served: true},
-				apisv1alpha1.APIResourceVersion{Name: "v1beta1", Served: true, Storage: true},
+			name:      "served storage version",
+			schemaUID: resource.Schema.UID,
+			crd: crdWith(
+				apiextensionsv1.CustomResourceDefinitionVersion{Name: "v1alpha1", Served: true},
+				apiextensionsv1.CustomResourceDefinitionVersion{Name: "v1beta1", Served: true, Storage: true},
 			),
 			expect: []string{"v1beta1"},
 		},
 		{
-			name:          "unserved storage version uses first served version",
-			exportCluster: "provider",
-			schema: schemaWith("uid-v2",
-				apisv1alpha1.APIResourceVersion{Name: "v1alpha1", Served: false},
-				apisv1alpha1.APIResourceVersion{Name: "v1beta1", Served: true},
-				apisv1alpha1.APIResourceVersion{Name: "v1", Served: false, Storage: true},
+			name:      "unserved storage version uses first served version",
+			schemaUID: resource.Schema.UID,
+			crd: crdWith(
+				apiextensionsv1.CustomResourceDefinitionVersion{Name: "v1alpha1", Served: false},
+				apiextensionsv1.CustomResourceDefinitionVersion{Name: "v1beta1", Served: true},
+				apiextensionsv1.CustomResourceDefinitionVersion{Name: "v1", Served: false, Storage: true},
 			),
 			expect: []string{"v1beta1"},
 		},
 		{
-			name:          "no served version falls back",
-			exportCluster: "provider",
-			schema:        schemaWith("uid-v2", apisv1alpha1.APIResourceVersion{Name: "v1beta1", Storage: true}),
-			expect:        resource.StorageVersions,
+			name:      "no served version falls back",
+			schemaUID: resource.Schema.UID,
+			crd:       crdWith(apiextensionsv1.CustomResourceDefinitionVersion{Name: "v1beta1", Storage: true}),
+			expect:    resource.StorageVersions,
 		},
 		{
-			name:          "UID mismatch falls back",
-			exportCluster: "provider",
-			schema:        schemaWith("other", apisv1alpha1.APIResourceVersion{Name: "v1beta1", Served: true, Storage: true}),
-			expect:        resource.StorageVersions,
+			name:      "bound CRD not found falls back",
+			schemaUID: resource.Schema.UID,
+			crdErr:    apierrors.NewNotFound(apiextensionsv1.Resource("customresourcedefinitions"), resource.Schema.UID),
+			expect:    resource.StorageVersions,
 		},
 		{
-			name:          "schema not found falls back",
-			exportCluster: "provider",
-			schemaErr:     apierrors.NewNotFound(apisv1alpha1.Resource("apiresourceschemas"), resource.Schema.Name),
-			expect:        resource.StorageVersions,
-		},
-		{
-			name:   "missing export cluster falls back",
+			name:   "missing schema UID falls back",
 			expect: resource.StorageVersions,
 		},
 	}
@@ -462,18 +458,22 @@ func TestDeletionVersions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c := &Controller{
-				getAPIResourceSchema: func(cluster logicalcluster.Name, name string) (*apisv1alpha1.APIResourceSchema, error) {
-					if tt.schemaErr != nil {
-						return nil, tt.schemaErr
+				getCRD: func(cluster logicalcluster.Name, name string) (*apiextensionsv1.CustomResourceDefinition, error) {
+					if cluster != apibinding.SystemBoundCRDsClusterName || name != resource.Schema.UID {
+						t.Errorf("unexpected CRD lookup %s|%s", cluster, name)
 					}
-					if tt.schema == nil {
-						t.Fatalf("unexpected schema lookup %s|%s", cluster, name)
+					if tt.crdErr != nil {
+						return nil, tt.crdErr
 					}
-					return tt.schema, nil
+					if tt.crd == nil {
+						t.Fatalf("unexpected CRD lookup %s|%s", cluster, name)
+					}
+					return tt.crd, nil
 				},
 			}
-			apibinding := &apisv1alpha2.APIBinding{Status: apisv1alpha2.APIBindingStatus{APIExportClusterName: tt.exportCluster}}
-			if got := c.deletionVersions(klog.Background(), apibinding, resource); !reflect.DeepEqual(got, tt.expect) {
+			r := resource
+			r.Schema.UID = tt.schemaUID
+			if got := c.deletionVersions(klog.Background(), r); !reflect.DeepEqual(got, tt.expect) {
 				t.Errorf("expected %v, got %v", tt.expect, got)
 			}
 		})
