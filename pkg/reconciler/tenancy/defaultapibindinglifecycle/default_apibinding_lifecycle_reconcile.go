@@ -183,7 +183,7 @@ func (c *DefaultAPIBindingController) reconcile(ctx context.Context, logicalClus
 					errors = append(errors, err)
 					continue
 				}
-				logger.V(2).Info("created APIBinding")
+				logger.V(4).Info("created APIBinding")
 			} else {
 				apiBinding := existingBinding.DeepCopy()
 				apiBinding.Spec = apiBindingSpec
@@ -196,7 +196,7 @@ func (c *DefaultAPIBindingController) reconcile(ctx context.Context, logicalClus
 					errors = append(errors, err)
 					continue
 				}
-				logger.V(2).Info("updated APIBinding")
+				logger.V(4).Info("updated APIBinding")
 			}
 		}
 	}
