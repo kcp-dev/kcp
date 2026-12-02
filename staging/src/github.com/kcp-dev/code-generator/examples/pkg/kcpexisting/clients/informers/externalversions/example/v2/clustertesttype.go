@@ -64,7 +64,7 @@ func NewClusterTestTypeClusterInformer(client versioned.ClusterInterface, resync
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewFilteredClusterTestTypeClusterInformer(client versioned.ClusterInterface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) kcpcache.ScopeableSharedIndexInformer {
-	return kcpinformers.NewSharedIndexInformer(
+	informer := kcpinformers.NewSharedIndexInformer(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -83,6 +83,13 @@ func NewFilteredClusterTestTypeClusterInformer(client versioned.ClusterInterface
 		resyncPeriod,
 		indexers,
 	)
+	_ = informer.SetClusterListFunc(func(ctx context.Context, cluster logicalcluster.Name, options v1.ListOptions) (runtime.Object, error) {
+		if tweakListOptions != nil {
+			tweakListOptions(&options)
+		}
+		return client.Cluster(cluster.Path()).ExampleV2().ClusterTestTypes().List(ctx, options)
+	})
+	return informer
 }
 
 func (i *clusterTestTypeClusterInformer) defaultInformer(client versioned.ClusterInterface, resyncPeriod time.Duration) kcpcache.ScopeableSharedIndexInformer {

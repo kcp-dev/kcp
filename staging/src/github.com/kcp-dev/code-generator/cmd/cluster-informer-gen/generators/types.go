@@ -36,6 +36,7 @@ var (
 	cacheToListWatcherWithWatchListSemanticsFunc = types.Name{Package: "k8s.io/client-go/tools/cache", Name: "ToListWatcherWithWatchListSemantics"}
 	contextContext                               = types.Name{Package: "context", Name: "Context"}
 	contextBackgroundFunc                        = types.Name{Package: "context", Name: "Background"}
+	errorsJoinFunc                               = types.Name{Package: "errors", Name: "Join"}
 	fmtErrorfFunc                                = types.Name{Package: "fmt", Name: "Errorf"}
 	reflectType                                  = types.Name{Package: "reflect", Name: "Type"}
 	reflectTypeOf                                = types.Name{Package: "reflect", Name: "TypeOf"}

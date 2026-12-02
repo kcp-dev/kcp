@@ -300,6 +300,7 @@ func (c *State) UpsertLogicalCluster(shard string, logicalCluster *corev1alpha1.
 	if got != "" {
 		c.migratedAt.Store(clusterName, c.now())
 		c.clusterContexts.Delete(clusterName, fmt.Errorf("logical cluster %s migrated from shard %s to shard %s", clusterName, got, shard))
+		c.moveClusterShardEntriesLocked(got, shard, clusterName)
 	}
 
 	c.clusterShards[clusterName] = shard
@@ -350,6 +351,63 @@ func (c *State) UpsertLogicalCluster(shard string, logicalCluster *corev1alpha1.
 		}
 		c.shardClusterParentCluster[parentShard][clusterName] = parentCluster
 	}
+}
+
+func setNestedMapEntry[K1, K2 comparable, V any](m map[K1]map[K2]V, k1 K1, k2 K2, val V) {
+	if _, exists := m[k1][k2]; exists {
+		return
+	}
+	if m[k1] == nil {
+		m[k1] = map[K2]V{}
+	}
+	m[k1][k2] = val
+}
+
+func deleteNestedMapEntry[K1, K2 comparable, V any](m map[K1]map[K2]V, k1 K1, k2 K2) {
+	delete(m[k1], k2)
+	if len(m[k1]) == 0 {
+		delete(m, k1)
+	}
+}
+
+func moveShardClusterWorkspaceMap[V any](m map[string]map[logicalcluster.Name]map[string]V, oldShard, newShard string, clusterName logicalcluster.Name) {
+	entries := m[oldShard][clusterName]
+	if len(entries) == 0 {
+		return
+	}
+	if m[newShard] == nil {
+		m[newShard] = map[logicalcluster.Name]map[string]V{}
+	}
+	if m[newShard][clusterName] == nil {
+		m[newShard][clusterName] = map[string]V{}
+	}
+	for wsName, val := range entries {
+		if _, exists := m[newShard][clusterName][wsName]; !exists {
+			m[newShard][clusterName][wsName] = val
+		}
+	}
+	deleteNestedMapEntry(m, oldShard, clusterName)
+}
+
+// moveClusterShardEntriesLocked transfers child-workspace edges owned by
+// clusterName from oldShard to newShard. Caller must hold c.lock.
+func (c *State) moveClusterShardEntriesLocked(oldShard, newShard string, clusterName logicalcluster.Name) {
+	deleteNestedMapEntry(c.shardClusterWorkspaceType, oldShard, clusterName)
+
+	if children := c.shardClusterWorkspaceNameCluster[oldShard][clusterName]; len(children) > 0 {
+		for wsName, childCluster := range children {
+			setNestedMapEntry(c.shardClusterWorkspaceName, newShard, childCluster, wsName)
+			setNestedMapEntry(c.shardClusterParentCluster, newShard, childCluster, clusterName)
+			deleteNestedMapEntry(c.shardClusterWorkspaceName, oldShard, childCluster)
+			deleteNestedMapEntry(c.shardClusterParentCluster, oldShard, childCluster)
+		}
+		moveShardClusterWorkspaceMap(c.shardClusterWorkspaceNameCluster, oldShard, newShard, clusterName)
+		clustersOnShard.WithLabelValues(oldShard).Set(float64(len(c.shardClusterWorkspaceName[oldShard])))
+		clustersOnShard.WithLabelValues(newShard).Set(float64(len(c.shardClusterWorkspaceName[newShard])))
+	}
+
+	moveShardClusterWorkspaceMap(c.shardClusterWorkspaceMount, oldShard, newShard, clusterName)
+	moveShardClusterWorkspaceMap(c.shardClusterWorkspaceNameErrorCode, oldShard, newShard, clusterName)
 }
 
 func (c *State) DeleteLogicalCluster(shard string, logicalCluster *corev1alpha1.LogicalCluster) {

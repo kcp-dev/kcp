@@ -28,7 +28,28 @@ import (
 const (
 	// ByShardAndLogicalClusterAndNamespaceAndName is the name for the index that indexes by an object's shard and logical cluster, namespace and name.
 	ByShardAndLogicalClusterAndNamespaceAndName = "kcp-byShardAndLogicalClusterAndNamespaceAndName"
+	// ByShardAndLogicalCluster is the name for the index that indexes by an object's shard and logical cluster.
+	ByShardAndLogicalCluster = "kcp-byShardAndLogicalCluster"
 )
+
+// IndexByShardAndLogicalCluster indexes objects by their cache shard annotation and logical cluster name.
+func IndexByShardAndLogicalCluster(obj interface{}) ([]string, error) {
+	a, err := meta.Accessor(obj)
+	if err != nil {
+		return nil, err
+	}
+	annotations := a.GetAnnotations()
+	var shardName string
+	if annotations != nil {
+		shardName = annotations[genericapirequest.ShardAnnotationKey]
+	}
+	return []string{ShardAndLogicalClusterKey(shardName, logicalcluster.From(a))}, nil
+}
+
+// ShardAndLogicalClusterKey creates an index key from shard name and logical cluster.
+func ShardAndLogicalClusterKey(shard string, cluster logicalcluster.Name) string {
+	return shard + "|" + cluster.String()
+}
 
 // IndexByShardAndLogicalClusterAndNamespace is an index function that indexes by an object's shard and logical cluster, namespace and name.
 func IndexByShardAndLogicalClusterAndNamespace(obj interface{}) ([]string, error) {
