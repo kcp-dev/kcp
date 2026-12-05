@@ -196,6 +196,8 @@ func TestTokenSubresourceWithSpecThroughVW(t *testing.T) {
 	}
 
 	t.Run("typed client", func(t *testing.T) {
+		t.Parallel()
+
 		trResponse, err := vwKubeClient.Cluster(consumerClusterName.Path()).CoreV1().ServiceAccounts("default").CreateToken(t.Context(), sa.Name, &authenticationv1.TokenRequest{
 			Spec: authenticationv1.TokenRequestSpec{
 				ExpirationSeconds: ptr.To[int64](3600),
@@ -206,6 +208,8 @@ func TestTokenSubresourceWithSpecThroughVW(t *testing.T) {
 	})
 
 	t.Run("typed client with protobuf content type", func(t *testing.T) {
+		t.Parallel()
+
 		// controller-runtime clients send built-in types as protobuf by default.
 		protoCfg := rest.CopyConfig(vwCfg)
 		protoCfg.ContentType = runtime.ContentTypeProtobuf
@@ -222,6 +226,8 @@ func TestTokenSubresourceWithSpecThroughVW(t *testing.T) {
 	})
 
 	t.Run("dynamic client", func(t *testing.T) {
+		t.Parallel()
+
 		tokenRequest := &unstructured.Unstructured{
 			Object: map[string]interface{}{
 				"apiVersion": "authentication.k8s.io/v1",
