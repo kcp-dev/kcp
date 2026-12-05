@@ -21,8 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,7 +37,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
-	"k8s.io/client-go/rest"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -495,7 +492,7 @@ func TestReplication(t *testing.T) {
 	kcpRootShardConfig := server.RootShardSystemMasterBaseConfig(t)
 	kcpShardDynamicClient, err := kcpdynamic.NewForConfig(kcpRootShardConfig)
 	require.NoError(t, err)
-	cacheClientConfig := createCacheClientConfigForEnvironment(t, kcpRootShardConfig)
+	cacheClientConfig := CreateCacheClientConfigForEnvironment(t, kcpRootShardConfig)
 	cacheClientRT := ClientRoundTrippersFor(cacheClientConfig)
 	cacheKcpClusterDynamicClient, err := kcpdynamic.NewForConfig(cacheClientRT)
 	require.NoError(t, err)
@@ -804,28 +801,4 @@ func toUnstructured(obj interface{}, kind string, gvr schema.GroupVersionResourc
 
 func withPseudoRandomSuffix(name string) string {
 	return fmt.Sprintf("%s-%d", name, rand.Int())
-}
-
-// createCacheClientConfigForEnvironment is a helper function
-// for creating a rest config for the cache server depending on
-// the underlying test environment.
-func createCacheClientConfigForEnvironment(t *testing.T, kcpRootShardConfig *rest.Config) *rest.Config {
-	// TODO: in the future we might associate a shard instance with a cache server
-	// via some field on Shard resources, in that case we could read the value of
-	// that field for creating a rest config.
-	t.Helper()
-	cacheServerKubeConfigPath := filepath.Join(filepath.Dir(kcptesting.KubeconfigPath()), "..", ".kcp-cache", "cache.kubeconfig")
-	if _, err := os.Stat(cacheServerKubeConfigPath); err != nil {
-		// No standalone cache server (single shard with embedded cache) —
-		// use the loopback bearer token which the embedded cache already
-		// trusts.
-		return kcpRootShardConfig
-	}
-
-	// multi-shard env created by the sharded-test-server
-	cacheServerKubeConfig, err := kcptestinghelpers.LoadKubeConfig(cacheServerKubeConfigPath, "cache")
-	require.NoError(t, err)
-	cacheServerRestConfig, err := cacheServerKubeConfig.ClientConfig()
-	require.NoError(t, err)
-	return cacheServerRestConfig
 }
