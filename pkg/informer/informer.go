@@ -18,6 +18,7 @@ package informer
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -366,22 +367,60 @@ func (d *DiscoveringDynamicSharedInformerFactory) ClusterWithContext(ctx context
 
 // PurgeCluster removes all objects belonging to the given logical cluster from all informer stores.
 func (d *DiscoveringDynamicSharedInformerFactory) PurgeCluster(cluster logicalcluster.Name) {
-	d.informersLock.RLock()
-	defer d.informersLock.RUnlock()
+	for _, inf := range d.uniqueInformers() {
+		inf.PurgeCluster(cluster)
+	}
+}
 
-	for _, inf := range d.informers {
-		store := inf.Informer().GetIndexer()
-		objs, err := store.ByIndex(kcpcache.ClusterIndexName, kcpcache.ClusterIndexKey(cluster))
-		if err != nil {
-			utilruntime.HandleError(fmt.Errorf("failed to list objects for cluster %v: %w", cluster, err))
-			continue
+// SyncCluster lists and merges objects for cluster across all running informers.
+func (d *DiscoveringDynamicSharedInformerFactory) SyncCluster(ctx context.Context, cluster logicalcluster.Name) error {
+	notify, err := d.SyncClusterStore(ctx, cluster)
+	if notify != nil {
+		notify()
+	}
+	return err
+}
+
+// SyncClusterStore populates all running informer stores for cluster and returns
+// a callback to dispatch their notifications.
+func (d *DiscoveringDynamicSharedInformerFactory) SyncClusterStore(ctx context.Context, cluster logicalcluster.Name) (func(), error) {
+	var notifies []func()
+	var errs []error
+	for _, inf := range d.uniqueInformers() {
+		notify, err := inf.SyncClusterStore(ctx, cluster)
+		if notify != nil {
+			notifies = append(notifies, notify)
 		}
-		for _, obj := range objs {
-			if err := store.Delete(obj); err != nil {
-				utilruntime.HandleError(fmt.Errorf("failed to delete object from store for cluster %v: %w", cluster, err))
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	var notifyAll func()
+	if len(notifies) > 0 {
+		notifyAll = func() {
+			for _, fn := range notifies {
+				fn()
 			}
 		}
 	}
+	return notifyAll, stderrors.Join(errs...)
+}
+
+func (d *DiscoveringDynamicSharedInformerFactory) uniqueInformers() []kcpcache.ScopeableSharedIndexInformer {
+	d.informersLock.RLock()
+	defer d.informersLock.RUnlock()
+
+	seen := make(map[kcpcache.ScopeableSharedIndexInformer]struct{}, len(d.informers))
+	result := make([]kcpcache.ScopeableSharedIndexInformer, 0, len(d.informers))
+	for _, inf := range d.informers {
+		s := inf.Informer()
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		result = append(result, s)
+	}
+	return result
 }
 
 // ForceRelist causes all informers to perform a full relist from the

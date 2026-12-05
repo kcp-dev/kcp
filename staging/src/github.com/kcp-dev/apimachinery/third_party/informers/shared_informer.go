@@ -33,11 +33,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -292,6 +295,8 @@ type sharedIndexInformer struct {
 	// ignoreFunc is called for each object to be processed. If it
 	// returns true the object is skipped entirely.
 	ignoreFunc func(interface{}) bool
+
+	clusterListFunc kcpcache.ClusterListFunc
 }
 
 func (s *sharedIndexInformer) Cluster(cluster logicalcluster.Name) cache.SharedIndexInformer {
@@ -387,6 +392,162 @@ func (s *sharedIndexInformer) SetIgnoreFunc(fn func(interface{}) bool) error {
 
 	s.ignoreFunc = fn
 	return nil
+}
+
+func (s *sharedIndexInformer) SetClusterListFunc(fn kcpcache.ClusterListFunc) error {
+	s.startedLock.Lock()
+	defer s.startedLock.Unlock()
+
+	if s.started {
+		return fmt.Errorf("informer has already started")
+	}
+
+	s.clusterListFunc = fn
+	return nil
+}
+
+// PurgeCluster removes all objects belonging to cluster from the store without notifying handlers.
+func (s *sharedIndexInformer) PurgeCluster(cluster logicalcluster.Name) {
+	s.blockDeltas.Lock()
+	defer s.blockDeltas.Unlock()
+
+	objs, err := s.indexer.ByIndex(kcpcache.ClusterIndexName, cluster.String())
+	if err != nil {
+		for _, obj := range s.indexer.List() {
+			if m, err := meta.Accessor(obj); err == nil && logicalcluster.From(m) == cluster {
+				_ = s.indexer.Delete(obj)
+			}
+		}
+		return
+	}
+
+	for _, obj := range objs {
+		_ = s.indexer.Delete(obj)
+	}
+}
+
+// SyncCluster lists objects for cluster and merges them into the store.
+func (s *sharedIndexInformer) SyncCluster(ctx context.Context, cluster logicalcluster.Name) error {
+	notify, err := s.SyncClusterStore(ctx, cluster)
+	if notify != nil {
+		notify()
+	}
+	return err
+}
+
+type pendingClusterNotification struct {
+	oldObj   interface{}
+	newObj   interface{}
+	isUpdate bool
+}
+
+// SyncClusterStore merges objects for cluster into the store and returns a
+// callback that dispatches the collected Add/Update notifications.
+func (s *sharedIndexInformer) SyncClusterStore(ctx context.Context, cluster logicalcluster.Name) (func(), error) {
+	s.startedLock.Lock()
+	started := s.started
+	stopped := s.stopped
+	listFunc := s.clusterListFunc
+	transform := s.transform
+	ignoreFunc := s.ignoreFunc
+	s.startedLock.Unlock()
+
+	if !started || stopped || listFunc == nil {
+		return nil, nil
+	}
+
+	listObj, err := listFunc(ctx, cluster, metav1.ListOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	items, err := meta.ExtractList(listObj)
+	if err != nil {
+		return nil, err
+	}
+
+	processed := make([]interface{}, 0, len(items))
+	for _, item := range items {
+		var obj interface{} = item
+		if transform != nil {
+			obj, err = transform(obj)
+			if err != nil {
+				return nil, err
+			}
+		}
+		processed = append(processed, obj)
+	}
+
+	var pending []pendingClusterNotification
+
+	s.blockDeltas.Lock()
+	for _, obj := range processed {
+		if ignoreFunc != nil && ignoreFunc(obj) {
+			continue
+		}
+
+		old, exists, err := s.indexer.Get(obj)
+		if err != nil {
+			s.blockDeltas.Unlock()
+			return nil, err
+		}
+		if exists {
+			if isResourceVersionNotNewer(old, obj) {
+				continue
+			}
+			if err := s.indexer.Update(obj); err != nil {
+				s.blockDeltas.Unlock()
+				return nil, err
+			}
+			pending = append(pending, pendingClusterNotification{oldObj: old, newObj: obj, isUpdate: true})
+		} else {
+			if err := s.indexer.Add(obj); err != nil {
+				s.blockDeltas.Unlock()
+				return nil, err
+			}
+			pending = append(pending, pendingClusterNotification{newObj: obj})
+		}
+	}
+	s.blockDeltas.Unlock()
+
+	if len(pending) == 0 {
+		return nil, nil
+	}
+
+	return func() {
+		s.blockDeltas.Lock()
+		defer s.blockDeltas.Unlock()
+		for _, n := range pending {
+			if n.isUpdate {
+				s.OnUpdate(n.oldObj, n.newObj)
+			} else {
+				s.OnAdd(n.newObj, false)
+			}
+		}
+	}, nil
+}
+
+func isResourceVersionNotNewer(oldObj, newObj interface{}) bool {
+	oldMeta, err := meta.Accessor(oldObj)
+	if err != nil {
+		return false
+	}
+	newMeta, err := meta.Accessor(newObj)
+	if err != nil {
+		return false
+	}
+	oldRV, err := strconv.ParseUint(oldMeta.GetResourceVersion(), 10, 64)
+	if err != nil {
+		return false
+	}
+	newRV, err := strconv.ParseUint(newMeta.GetResourceVersion(), 10, 64)
+	if err != nil {
+		return false
+	}
+	return newRV <= oldRV
 }
 
 // ForceRelist causes the underlying reflector to perform a full relist

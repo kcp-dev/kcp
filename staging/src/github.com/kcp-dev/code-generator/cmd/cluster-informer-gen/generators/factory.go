@@ -107,6 +107,8 @@ func (g *factoryGenerator) GenerateType(c *generator.Context, t *types.Type, w i
 		"clusterClientSetInterface":         c.Universe.Type(types.Name{Package: g.clientSetPackage, Name: "ClusterInterface"}),
 		"genericInformer":                   c.Universe.Type(types.Name{Package: genericInformerPkg, Name: "GenericInformer"}),
 		"cacheWaitForCacheSync":             c.Universe.Function(cacheWaitForCacheSync),
+		"contextContext":                    c.Universe.Type(contextContext),
+		"errorsJoin":                        c.Universe.Function(errorsJoinFunc),
 		"reflectType":                       c.Universe.Type(reflectType),
 		"reflectTypeOf":                     c.Universe.Type(reflectTypeOf),
 		"runtimeObject":                     c.Universe.Type(runtimeObject),
@@ -137,6 +139,7 @@ type SharedInformerOptions struct {
 	customResync     map[{{.reflectType|raw}}]{{.timeDuration|raw}}
 	tweakListOptions {{.interfacesTweakListOptionsFunc|raw}}
 	transform        {{.cacheTransformFunc|raw}}
+	ignoreFunc       func(interface{}) bool
 	namespace        string
 }
 
@@ -147,6 +150,7 @@ type sharedInformerFactory struct {
 	defaultResync    {{.timeDuration|raw}}
 	customResync     map[{{.reflectType|raw}}]{{.timeDuration|raw}}
 	transform        {{.cacheTransformFunc|raw}}
+	ignoreFunc       func(interface{}) bool
 
 	informers map[{{.reflectType|raw}}]{{.scopeableCacheSharedIndexInformer|raw}}
 	// startedInformers is used for tracking which informers have been started.
@@ -181,6 +185,14 @@ func WithTweakListOptions(tweakListOptions {{.interfacesTweakListOptionsFunc|raw
 func WithTransform(transform {{.cacheTransformFunc|raw}}) SharedInformerOption {
 	return func(opts *SharedInformerOptions) *SharedInformerOptions {
 		opts.transform = transform
+		return opts
+	}
+}
+
+// WithIgnoreFunc sets an ignore function on all informers created by this factory.
+func WithIgnoreFunc(ignoreFunc func(interface{}) bool) SharedInformerOption {
+	return func(opts *SharedInformerOptions) *SharedInformerOptions {
+		opts.ignoreFunc = ignoreFunc
 		return opts
 	}
 }
@@ -222,6 +234,7 @@ func NewSharedInformerFactoryWithOptions(client {{.clusterClientSetInterface|raw
 	factory.customResync = opts.customResync
 	factory.tweakListOptions = opts.tweakListOptions
 	factory.transform = opts.transform
+	factory.ignoreFunc = opts.ignoreFunc
 
 	return factory
 }
@@ -299,9 +312,88 @@ func (f *sharedInformerFactory) InformerFor(obj {{.runtimeObject|raw}}, newFunc 
 
 	informer = newFunc(f.client, resyncPeriod)
 	informer.SetTransform(f.transform)
+	if f.ignoreFunc != nil {
+		_ = informer.SetIgnoreFunc(f.ignoreFunc)
+	}
 	f.informers[informerType] = informer
 
 	return informer
+}
+
+// SetIgnoreFunc configures an ignore function on all informers created by this
+// factory, including any already-registered informers that have not yet started.
+func (f *sharedInformerFactory) SetIgnoreFunc(fn func(interface{}) bool) error {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+
+	f.ignoreFunc = fn
+	var errs []error
+	for _, informer := range f.informers {
+		if err := informer.SetIgnoreFunc(fn); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return {{.errorsJoin|raw}}(errs...)
+}
+
+// PurgeCluster removes all objects belonging to cluster from all informers in
+// this factory without notifying event handlers.
+func (f *sharedInformerFactory) PurgeCluster(cluster {{.logicalclusterName|raw}}) {
+	f.lock.Lock()
+	informers := make([]{{.scopeableCacheSharedIndexInformer|raw}}, 0, len(f.informers))
+	for _, informer := range f.informers {
+		informers = append(informers, informer)
+	}
+	f.lock.Unlock()
+
+	for _, informer := range informers {
+		informer.PurgeCluster(cluster)
+	}
+}
+
+// SyncCluster lists and merges objects for a single cluster across all started
+// informers in this factory without triggering a full wildcard relist.
+func (f *sharedInformerFactory) SyncCluster(ctx {{.contextContext|raw}}, cluster {{.logicalclusterName|raw}}) error {
+	notify, err := f.SyncClusterStore(ctx, cluster)
+	if notify != nil {
+		notify()
+	}
+	return err
+}
+
+// SyncClusterStore populates all started informer stores in this factory for
+// cluster and returns a callback that dispatches their collected Add/Update
+// notifications once invoked.
+func (f *sharedInformerFactory) SyncClusterStore(ctx {{.contextContext|raw}}, cluster {{.logicalclusterName|raw}}) (func(), error) {
+	f.lock.Lock()
+	informers := make([]{{.scopeableCacheSharedIndexInformer|raw}}, 0, len(f.informers))
+	for informerType, informer := range f.informers {
+		if f.startedInformers[informerType] {
+			informers = append(informers, informer)
+		}
+	}
+	f.lock.Unlock()
+
+	var notifies []func()
+	var errs []error
+	for _, informer := range informers {
+		notify, err := informer.SyncClusterStore(ctx, cluster)
+		if notify != nil {
+			notifies = append(notifies, notify)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	var notifyAll func()
+	if len(notifies) > 0 {
+		notifyAll = func() {
+			for _, fn := range notifies {
+				fn()
+			}
+		}
+	}
+	return notifyAll, {{.errorsJoin|raw}}(errs...)
 }
 `
 
@@ -371,6 +463,22 @@ type SharedInformerFactory interface {
 	// InformerFor returns the SharedIndexInformer for obj using an internal
 	// client.
 	InformerFor(obj {{.runtimeObject|raw}}, newFunc {{.interfacesNewInformerFunc|raw}}) {{.scopeableCacheSharedIndexInformer|raw}}
+
+	// SetIgnoreFunc configures an ignore function on all informers in this factory.
+	SetIgnoreFunc(fn func(interface{}) bool) error
+
+	// PurgeCluster removes all objects belonging to cluster from all informers in
+	// this factory without notifying event handlers.
+	PurgeCluster(cluster {{.logicalclusterName|raw}})
+
+	// SyncCluster lists and merges objects for a single cluster across all started
+	// informers in this factory without triggering a full wildcard relist.
+	SyncCluster(ctx {{.contextContext|raw}}, cluster {{.logicalclusterName|raw}}) error
+
+	// SyncClusterStore populates all started informer stores in this factory for
+	// cluster and returns a callback that dispatches their collected Add/Update
+	// notifications once invoked.
+	SyncClusterStore(ctx {{.contextContext|raw}}, cluster {{.logicalclusterName|raw}}) (func(), error)
 
 	{{range $groupName, $group := .groupVersions}}{{index $.gvGoNames $groupName}}() {{index $.gvClusterInterfaces $groupName|raw}}
 	{{end}}

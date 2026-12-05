@@ -300,6 +300,7 @@ func (c *State) UpsertLogicalCluster(shard string, logicalCluster *corev1alpha1.
 	if got != "" {
 		c.migratedAt.Store(clusterName, c.now())
 		c.clusterContexts.Delete(clusterName, fmt.Errorf("logical cluster %s migrated from shard %s to shard %s", clusterName, got, shard))
+		c.moveClusterShardEntriesLocked(got, shard, clusterName)
 	}
 
 	c.clusterShards[clusterName] = shard
@@ -349,6 +350,93 @@ func (c *State) UpsertLogicalCluster(shard string, logicalCluster *corev1alpha1.
 			c.shardClusterParentCluster[parentShard] = map[logicalcluster.Name]logicalcluster.Name{}
 		}
 		c.shardClusterParentCluster[parentShard][clusterName] = parentCluster
+	}
+}
+
+// moveClusterShardEntriesLocked transfers child-workspace edges owned by
+// clusterName from oldShard to newShard. Caller must hold c.lock.
+func (c *State) moveClusterShardEntriesLocked(oldShard, newShard string, clusterName logicalcluster.Name) {
+	delete(c.shardClusterWorkspaceType[oldShard], clusterName)
+	if len(c.shardClusterWorkspaceType[oldShard]) == 0 {
+		delete(c.shardClusterWorkspaceType, oldShard)
+	}
+
+	if children := c.shardClusterWorkspaceNameCluster[oldShard][clusterName]; len(children) > 0 {
+		if c.shardClusterWorkspaceNameCluster[newShard] == nil {
+			c.shardClusterWorkspaceNameCluster[newShard] = map[logicalcluster.Name]map[string]logicalcluster.Name{}
+		}
+		if c.shardClusterWorkspaceNameCluster[newShard][clusterName] == nil {
+			c.shardClusterWorkspaceNameCluster[newShard][clusterName] = map[string]logicalcluster.Name{}
+		}
+		if c.shardClusterWorkspaceName[newShard] == nil {
+			c.shardClusterWorkspaceName[newShard] = map[logicalcluster.Name]string{}
+		}
+		if c.shardClusterParentCluster[newShard] == nil {
+			c.shardClusterParentCluster[newShard] = map[logicalcluster.Name]logicalcluster.Name{}
+		}
+
+		for wsName, childCluster := range children {
+			if _, exists := c.shardClusterWorkspaceNameCluster[newShard][clusterName][wsName]; !exists {
+				c.shardClusterWorkspaceNameCluster[newShard][clusterName][wsName] = childCluster
+			}
+			if _, exists := c.shardClusterWorkspaceName[newShard][childCluster]; !exists {
+				c.shardClusterWorkspaceName[newShard][childCluster] = wsName
+			}
+			if _, exists := c.shardClusterParentCluster[newShard][childCluster]; !exists {
+				c.shardClusterParentCluster[newShard][childCluster] = clusterName
+			}
+			delete(c.shardClusterWorkspaceName[oldShard], childCluster)
+			delete(c.shardClusterParentCluster[oldShard], childCluster)
+		}
+
+		delete(c.shardClusterWorkspaceNameCluster[oldShard], clusterName)
+		if len(c.shardClusterWorkspaceNameCluster[oldShard]) == 0 {
+			delete(c.shardClusterWorkspaceNameCluster, oldShard)
+		}
+		if len(c.shardClusterWorkspaceName[oldShard]) == 0 {
+			delete(c.shardClusterWorkspaceName, oldShard)
+		}
+		if len(c.shardClusterParentCluster[oldShard]) == 0 {
+			delete(c.shardClusterParentCluster, oldShard)
+		}
+		clustersOnShard.WithLabelValues(oldShard).Set(float64(len(c.shardClusterWorkspaceName[oldShard])))
+		clustersOnShard.WithLabelValues(newShard).Set(float64(len(c.shardClusterWorkspaceName[newShard])))
+	}
+
+	if mounts := c.shardClusterWorkspaceMount[oldShard][clusterName]; len(mounts) > 0 {
+		if c.shardClusterWorkspaceMount[newShard] == nil {
+			c.shardClusterWorkspaceMount[newShard] = map[logicalcluster.Name]map[string]tenancyv1alpha1.WorkspaceSpec{}
+		}
+		if c.shardClusterWorkspaceMount[newShard][clusterName] == nil {
+			c.shardClusterWorkspaceMount[newShard][clusterName] = map[string]tenancyv1alpha1.WorkspaceSpec{}
+		}
+		for wsName, spec := range mounts {
+			if _, exists := c.shardClusterWorkspaceMount[newShard][clusterName][wsName]; !exists {
+				c.shardClusterWorkspaceMount[newShard][clusterName][wsName] = spec
+			}
+		}
+		delete(c.shardClusterWorkspaceMount[oldShard], clusterName)
+		if len(c.shardClusterWorkspaceMount[oldShard]) == 0 {
+			delete(c.shardClusterWorkspaceMount, oldShard)
+		}
+	}
+
+	if errCodes := c.shardClusterWorkspaceNameErrorCode[oldShard][clusterName]; len(errCodes) > 0 {
+		if c.shardClusterWorkspaceNameErrorCode[newShard] == nil {
+			c.shardClusterWorkspaceNameErrorCode[newShard] = map[logicalcluster.Name]map[string]int{}
+		}
+		if c.shardClusterWorkspaceNameErrorCode[newShard][clusterName] == nil {
+			c.shardClusterWorkspaceNameErrorCode[newShard][clusterName] = map[string]int{}
+		}
+		for wsName, code := range errCodes {
+			if _, exists := c.shardClusterWorkspaceNameErrorCode[newShard][clusterName][wsName]; !exists {
+				c.shardClusterWorkspaceNameErrorCode[newShard][clusterName][wsName] = code
+			}
+		}
+		delete(c.shardClusterWorkspaceNameErrorCode[oldShard], clusterName)
+		if len(c.shardClusterWorkspaceNameErrorCode[oldShard]) == 0 {
+			delete(c.shardClusterWorkspaceNameErrorCode, oldShard)
+		}
 	}
 }
 

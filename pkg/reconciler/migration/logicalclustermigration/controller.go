@@ -60,6 +60,12 @@ import (
 	"github.com/kcp-dev/kcp/pkg/reconciler/committer"
 )
 
+// ClusterInformerSyncer purges and syncs a single logical cluster across shard informers.
+type ClusterInformerSyncer interface {
+	PurgeCluster(cluster logicalcluster.Name)
+	SyncCluster(ctx context.Context, cluster logicalcluster.Name) error
+}
+
 const (
 	ControllerName = "kcp-logicalcluster-migration"
 
@@ -92,7 +98,8 @@ func NewController(
 	migratingLogicalClusters *MigratingLogicalClusters,
 	cancelLogicalClusterConnections func(logicalcluster.Path, error),
 	deleteLogicalClusterContext func(logicalcluster.Path, error),
-	ddsif *informer.DiscoveringDynamicSharedInformerFactory,
+	clusterInformers ClusterInformerSyncer,
+	onOriginCleaned func(logicalcluster.Name),
 ) (*Controller, error) {
 	c := &Controller{
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(
@@ -115,7 +122,8 @@ func NewController(
 		migratingLogicalClusters:          migratingLogicalClusters,
 		cancelLogicalClusterConnections:   cancelLogicalClusterConnections,
 		deleteLogicalClusterContext:       deleteLogicalClusterContext,
-		ddsif:                             ddsif,
+		clusterInformers:                  clusterInformers,
+		onOriginCleaned:                   onOriginCleaned,
 		commit:                            committer.NewCommitter[*migrationv1alpha1.LogicalClusterMigration, migrationv1alpha1client.LogicalClusterMigrationInterface, *migrationv1alpha1.LogicalClusterMigrationSpec, *migrationv1alpha1.LogicalClusterMigrationStatus](kcpClusterClient.MigrationV1alpha1().LogicalClusterMigrations()),
 		getAPIExportByPath: func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error) {
 			return indexers.ByPathAndNameWithFallback[*apisv1alpha2.APIExport](apisv1alpha2.Resource("apiexports"), apiExportInformer.Informer().GetIndexer(), globalAPIExportInformer.Informer().GetIndexer(), path, name)
@@ -187,7 +195,8 @@ type Controller struct {
 	migratingLogicalClusters        *MigratingLogicalClusters
 	cancelLogicalClusterConnections func(logicalcluster.Path, error)
 	deleteLogicalClusterContext     func(logicalcluster.Path, error)
-	ddsif                           *informer.DiscoveringDynamicSharedInformerFactory
+	clusterInformers                ClusterInformerSyncer
+	onOriginCleaned                 func(logicalcluster.Name)
 
 	commit func(ctx context.Context, old, new *logicalClusterMigrationResource) error
 
@@ -374,8 +383,42 @@ func (c *Controller) isOrigin(migration *migrationv1alpha1.LogicalClusterMigrati
 		return migration.Status.OriginShard == c.shardName
 	}
 	lcName := logicalcluster.Name(migration.Spec.LogicalCluster)
-	_, err := c.logicalClusterLister.Cluster(lcName).Get(corev1alpha1.LogicalClusterName)
-	return err == nil
+	if _, err := c.logicalClusterLister.Cluster(lcName).Get(corev1alpha1.LogicalClusterName); err == nil {
+		return true
+	}
+	if ownerPath, ok := c.migratingLogicalClusters.Get(lcName); ok && c.migrationIndexer != nil {
+		for _, item := range c.migrationIndexer.List() {
+			other, ok := item.(*migrationv1alpha1.LogicalClusterMigration)
+			if !ok {
+				continue
+			}
+			otherPath := logicalcluster.From(other).Path().Join(other.Name).String()
+			if otherPath == ownerPath && other.Status.OriginShard == c.shardName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// getLocalLogicalCluster falls back to the local API server while lcName is purged from informers.
+func (c *Controller) getLocalLogicalCluster(ctx context.Context, lcName logicalcluster.Name) (*corev1alpha1.LogicalCluster, error) {
+	if c.migratingLogicalClusters != nil && c.migratingLogicalClusters.IsMigrating(lcName) && c.localKcpClusterClient != nil {
+		return c.localKcpClusterClient.CoreV1alpha1().LogicalClusters().Cluster(lcName.Path()).Get(ctx, corev1alpha1.LogicalClusterName, metav1.GetOptions{})
+	}
+	if c.logicalClusterLister != nil {
+		return c.logicalClusterLister.Cluster(lcName).Get(corev1alpha1.LogicalClusterName)
+	}
+	if c.localKcpClusterClient != nil {
+		return c.localKcpClusterClient.CoreV1alpha1().LogicalClusters().Cluster(lcName.Path()).Get(ctx, corev1alpha1.LogicalClusterName, metav1.GetOptions{})
+	}
+	return nil, apierrors.NewNotFound(corev1alpha1.Resource("logicalclusters"), corev1alpha1.LogicalClusterName)
+}
+
+func (c *Controller) notifyOriginCleaned(lcName logicalcluster.Name) {
+	if c.onOriginCleaned != nil {
+		c.onOriginCleaned(lcName)
+	}
 }
 
 // isDestination returns true if this shard is the intended destination.
