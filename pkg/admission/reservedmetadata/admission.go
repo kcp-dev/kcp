@@ -156,6 +156,9 @@ var (
 
 		// syncagent subdomain is allowed
 		domain(unreserved, "syncagent.kcp.io"),
+
+		// init-agent subdomain is allowed
+		domain(unreserved, "initialization.kcp.io"),
 	}
 
 	labelRules = []rule{
@@ -180,6 +183,9 @@ var (
 
 		// syncagent subdomain is allowed
 		domain(unreserved, "syncagent.kcp.io"),
+
+		// init-agent subdomain is allowed
+		domain(unreserved, "initialization.kcp.io"),
 	}
 )
 

@@ -147,6 +147,12 @@ func TestAnnotationReservation(t *testing.T) {
 		{key: "future.subdomain.syncagent.kcp.io/key", reservation: unreserved},
 		{key: "syncagent.kcp.io", reservation: unreserved},
 
+		// Allow for init-agent subdomain
+		{key: "initialization.kcp.io/wait-for-ready", reservation: unreserved},
+		{key: "initialization.kcp.io/some-future-key", reservation: unreserved},
+		{key: "future.subdomain.initialization.kcp.io/key", reservation: unreserved},
+		{key: "initialization.kcp.io", reservation: unreserved},
+
 		// non kcp.io domains are always unreserved
 		{key: v1.LastAppliedConfigAnnotation, reservation: unreserved},
 		{key: "example.com/foo", reservation: unreserved},
@@ -199,6 +205,10 @@ func TestLabelReservation(t *testing.T) {
 		{key: "syncagent.kcp.io/related-identifier", reservation: unreserved},
 		{key: "syncagent.kcp.io/some-future-label", reservation: unreserved},
 		{key: "future.subdomain.syncagent.kcp.io/key", reservation: unreserved},
+
+		// Allow for init-agent subdomain
+		{key: "initialization.kcp.io/some-future-label", reservation: unreserved},
+		{key: "future.subdomain.initialization.kcp.io/key", reservation: unreserved},
 
 		// Labels we use in e2e tests
 		{key: "internal.kcp.io/e2e-test", reservation: unreserved},
