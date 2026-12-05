@@ -543,19 +543,13 @@ func TestMaximalPermissionPolicyServiceAccountClaimedTenancyResources(t *testing
 
 	// Create workspaces under root for this test
 	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
-	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithName("provider"))
+	providerPath, providerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithName("provider"))
 	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath, kcptesting.WithName("consumer"))
 
-	t.Logf("Get the tenancy.kcp.io APIExport identity hash from root")
+	t.Logf("Wait for the tenancy.kcp.io APIExport in root to have a valid identity")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClusterClient.Cluster(core.RootCluster.Path()).ApisV1alpha2().APIExports().Get(t.Context(), "tenancy.kcp.io", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
-
-	tenancyAPIExport, err := kcpClusterClient.Cluster(core.RootCluster.Path()).ApisV1alpha2().APIExports().Get(t.Context(), "tenancy.kcp.io", metav1.GetOptions{})
-	require.NoError(t, err)
-	tenancyIdentityHash := tenancyAPIExport.Status.IdentityHash
-	require.NotEmpty(t, tenancyIdentityHash, "tenancy.kcp.io identity hash should not be empty")
-	t.Logf("Found tenancy.kcp.io identity hash: %s", tenancyIdentityHash)
 
 	t.Logf("Install cowboys APIResourceSchema in provider workspace %q", providerPath)
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(kcpClusterClient.Cluster(providerPath).Discovery()))
@@ -584,8 +578,7 @@ func TestMaximalPermissionPolicyServiceAccountClaimedTenancyResources(t *testing
 						Group:    "tenancy.kcp.io",
 						Resource: "workspaces",
 					},
-					IdentityHash: tenancyIdentityHash,
-					Verbs:        []string{"get", "list", "watch"},
+					Verbs: []string{"get", "list", "watch"},
 				},
 			},
 		},
@@ -653,6 +646,13 @@ func TestMaximalPermissionPolicyServiceAccountClaimedTenancyResources(t *testing
 	_, err = kubeClusterClient.Cluster(providerPath).RbacV1().ClusterRoleBindings().Create(t.Context(), contentRoleBinding, metav1.CreateOptions{})
 	require.NoError(t, err)
 
+	t.Logf("Let the producer of tenancy.kcp.io (root) open workspaces to claims made through the provider SA")
+	framework.GrantClaim(t.Context(), t, kubeClusterClient, core.RootCluster.Path(), "tenancy.kcp.io", []string{"workspaces"},
+		framework.ClaimServiceAccountSubject(logicalcluster.Name(providerWorkspace.Spec.Cluster), "provider-ns", "provider-sa"),
+		framework.ClaimServiceAccountSubject(logicalcluster.Name(providerWorkspace.Spec.Cluster), "provider-ns", "unauthorized-sa"),
+		framework.ClaimUserSubject("user-1"),
+	)
+
 	t.Logf("Grant bind permission on APIExport for consumer binding")
 	bindRole := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
@@ -710,8 +710,7 @@ func TestMaximalPermissionPolicyServiceAccountClaimedTenancyResources(t *testing
 								Group:    "tenancy.kcp.io",
 								Resource: "workspaces",
 							},
-							IdentityHash: tenancyIdentityHash,
-							Verbs:        []string{"get", "list", "watch"},
+							Verbs: []string{"get", "list", "watch"},
 						},
 						Selector: apisv1alpha2.PermissionClaimSelector{
 							MatchAll: true,

@@ -34,6 +34,10 @@ import (
 
 const (
 	ControllerName = "kcp-apis-replicate-clusterrole"
+
+	// ClaimVerb is the RBAC verb a producer grants in its own workspace to open
+	// its resources to the permission claims of other APIExports.
+	ClaimVerb = "claim"
 )
 
 // NewController returns a new controller for labelling ClusterRole that should be replicated.
@@ -57,11 +61,20 @@ func NewController(
 // server so that admission on other shards can authorize references into this workspace:
 // "bind" on apiexports (APIBinding, APIExportEndpointSlice), any verb on apiexports/content,
 // and "bind" on clustercachedresources (ClusterCachedResourceEndpointSlice).
+//
+// It also returns true for ClusterRoles with a rule granting the "claim" verb (or "*") on
+// any group and resource: the producer of an API opens its resources to permission claims
+// of other APIExports with "claim", and the claiming APIExport's virtual workspace, which
+// may run against another shard, checks it with a deep SubjectAccessReview in the
+// producer's workspace.
 func HasBindOrContentRule(clusterName logicalcluster.Name, cr *rbacv1.ClusterRole) bool {
 	for _, rule := range cr.Rules {
 		apiGroups := sets.New[string](rule.APIGroups...)
 		resources := sets.New[string](rule.Resources...)
 		verbs := sets.New[string](rule.Verbs...)
+		if verbs.Has(ClaimVerb) || verbs.Has("*") {
+			return true
+		}
 		if apiGroups.Has(apis.GroupName) || apiGroups.Has("*") {
 			if (resources.Has("apiexports") || resources.Has("*")) && (verbs.Has("bind") || verbs.Has("*")) {
 				return true

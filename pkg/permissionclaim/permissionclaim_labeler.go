@@ -34,6 +34,7 @@ import (
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
 )
@@ -144,7 +145,14 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 				}
 			}
 
-			k, v, err := permissionclaims.ToLabelKeyAndValue(logicalcluster.From(export), export.Name, claim.PermissionClaim)
+			pc := claim.PermissionClaim
+			if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims) {
+				// A stored identity hash is ignored with the gate on; the
+				// export side (the APIExport virtual workspace reconciler)
+				// clears it the same way, so both compute the same label.
+				pc.IdentityHash = ""
+			}
+			k, v, err := permissionclaims.ToLabelKeyAndValue(logicalcluster.From(export), export.Name, pc)
 			if err != nil {
 				// extremely unlikely to get an error here - it means the json marshaling failed
 				logger.Error(err, "error calculating permission claim label key and value",

@@ -36,6 +36,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
+	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
@@ -71,6 +72,11 @@ import (
 // forwarding storage now returns an empty list / open empty watch for a claimed
 // resource not served on the shard, so that endpoint yields empty instead of 404.
 // Permission-claim labels (consent) are unchanged.
+//
+// Claims carry no identity any more: they resolve per consumer workspace to the
+// identity of the APIBinding that serves the claimed resource there, and the
+// Networking provider must grant the "claim" verb on vnets. An endpoint where
+// no consumer resolves the claim still serves vnets and returns an empty list.
 //
 // This test places the user (with the VNet) on a non-root shard and a
 // managedclusters-only consumer on root, and requires every managedclusters VW
@@ -131,14 +137,14 @@ func TestAPIExportPermissionClaimsVirtualWorkspaceAcrossShards(t *testing.T) {
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClusterClient.Cluster(networkingPath).ApisV1alpha2().APIExports().Get(t.Context(), netExport, metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
-	netExportObj, err := kcpClusterClient.Cluster(networkingPath).ApisV1alpha2().APIExports().Get(t.Context(), netExport, metav1.GetOptions{})
-	require.NoError(t, err)
-	vnetIdentity := netExportObj.Status.IdentityHash
-	require.NotEmpty(t, vnetIdentity, "expected a vnets identity hash")
+
+	t.Logf("Let the Networking provider open vnets to claims made through the admin user")
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err, "failed to construct kube cluster client")
+	framework.GrantClaim(t.Context(), t, kubeClusterClient, networkingPath, netGroup, []string{vnetsAPI}, framework.ClaimKcpAdminSubject())
 
 	vnetClaim := apisv1alpha2.PermissionClaim{
 		GroupResource: apisv1alpha2.GroupResource{Group: netGroup, Resource: vnetsAPI},
-		IdentityHash:  vnetIdentity,
 		Verbs:         []string{"*"},
 	}
 	t.Logf("Create ManagedClusters provider (owns managedclusters, claims vnets) in %q", managedClustersPath)
@@ -176,7 +182,7 @@ func TestAPIExportPermissionClaimsVirtualWorkspaceAcrossShards(t *testing.T) {
 			binding, err := kcpClusterClient.Cluster(u.path).ApisV1alpha2().APIBindings().Get(t.Context(), mcExport, metav1.GetOptions{})
 			require.NoError(t, err)
 			for _, claim := range binding.Status.AppliedPermissionClaims {
-				if claim.IdentityHash == vnetIdentity {
+				if claim.Group == netGroup && claim.Resource == vnetsAPI {
 					return true, ""
 				}
 			}

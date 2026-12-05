@@ -150,7 +150,7 @@ To prevent data leakage when multiple tenants consume APIs with the same name (e
 
 #### Permission Claims
 
-The APIExport/APIBinding model includes an explicit consent mechanism called PermissionClaims. An API provider must declare any access it needs to resources (like ConfigMaps or Secrets) in a consumer's workspace. The consumer must then explicitly review and accept these claims in their APIBinding for the access to be granted.
+The APIExport/APIBinding model includes an explicit consent mechanism called PermissionClaims. An API provider must declare any access it needs to resources (like ConfigMaps or Secrets) in a consumer's workspace. The consumer must then explicitly review and accept these claims in their APIBinding for the access to be granted. By default, a claim on a resource exported by another APIExport names that APIExport by its identity hash. With the alpha `IdentityAgnosticPermissionClaims` feature gate enabled, such a claim instead requires the workspace of that APIExport to grant the `claim` verb to the claiming provider with RBAC.
 
 #### Maximal Permission Policy
 

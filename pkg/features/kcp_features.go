@@ -65,6 +65,13 @@ const (
 	// alpha: v0.1
 	// Enables migrating logical clusters between shards.
 	LogicalClusterMigration featuregate.Feature = "LogicalClusterMigration"
+
+	// owner: @mjudeikis
+	// alpha: v0.1
+	// Enables identity-agnostic permission claims: claims carry no identity hash and resolve in
+	// each consumer workspace through the APIBinding that serves the claimed resource there.
+	// Producers open their resources to claimers by granting the "claim" verb via RBAC.
+	IdentityAgnosticPermissionClaims featuregate.Feature = "IdentityAgnosticPermissionClaims"
 )
 
 // Re-export upstream feature gates used by kcp server logic so callers import
@@ -160,6 +167,9 @@ var defaultVersionedGenericControlPlaneFeatureGates = map[featuregate.Feature]fe
 	},
 	LogicalClusterMigration: {
 		{Version: version.MustParse("1.32"), Default: false, PreRelease: featuregate.Alpha},
+	},
+	IdentityAgnosticPermissionClaims: {
+		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
 	},
 	// StorageVersionAPI mirrors the upstream k8s gate; kcp keeps it Alpha/off-by-default.
 	// Must be listed here so kcp's feature gate machinery tracks it and exposes it via --feature-gates.

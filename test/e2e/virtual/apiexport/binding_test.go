@@ -273,18 +273,13 @@ func TestAPIBindingPermissionClaimsVerbs(t *testing.T) {
 		return kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid), "could not wait for APIExport to be valid with identity hash")
 
-	sheriffExport, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := sheriffExport.Status.IdentityHash
-
-	t.Logf("Found identity hash: %v", identityHash)
 	apifixtures.BindToExport(t.Context(), t, providerPath, "wild.wild.west", consumerPath, kcpClusterClient)
 
 	pcModifiers := []func([]apisv1alpha2.PermissionClaim){
-		readonlyVerbsForResource("", "secrets", ""),
-		readwriteVerbsForResource("", "configmaps", ""),
+		readonlyVerbsForResource("", "secrets"),
+		readwriteVerbsForResource("", "configmaps"),
 	}
-	permissionClaims := defaultPermissionsClaims(identityHash, pcModifiers...)
+	permissionClaims := defaultPermissionsClaims(pcModifiers...)
 
 	t.Logf("set up service provider with permission claims")
 	setUpServiceProvider(t, dynamicClusterClient, kcpClusterClient, false, providerPath, cfg, permissionClaims)
@@ -366,10 +361,10 @@ func TestAPIBindingPermissionClaimsVerbs(t *testing.T) {
 
 	// Allow read-write on Secrets, and change ConfigMaps to read-only
 	pcModifiers = []func([]apisv1alpha2.PermissionClaim){
-		readwriteVerbsForResource("", "secrets", ""),
-		readonlyVerbsForResource("", "configmaps", ""),
+		readwriteVerbsForResource("", "secrets"),
+		readonlyVerbsForResource("", "configmaps"),
 	}
-	permissionClaims = defaultPermissionsClaims(identityHash, pcModifiers...)
+	permissionClaims = defaultPermissionsClaims(pcModifiers...)
 
 	t.Logf("update permission claims verbs in APIExport")
 	// have to use eventually because controllers may be modifying the APIBinding
@@ -455,17 +450,12 @@ func TestAPIBindingPermissionClaimsSSA(t *testing.T) {
 		return kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid), "could not wait for APIExport to be valid with identity hash")
 
-	sheriffExport, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := sheriffExport.Status.IdentityHash
-
-	t.Logf("Found identity hash: %v", identityHash)
 	apifixtures.BindToExport(t.Context(), t, providerPath, "wild.wild.west", consumerPath, kcpClusterClient)
 
 	pcModifiers := []func([]apisv1alpha2.PermissionClaim){
-		verbsForResource("", "configmaps", "", []string{"get", "patch"}),
+		verbsForResource("", "configmaps", []string{"get", "patch"}),
 	}
-	permissionClaims := defaultPermissionsClaims(identityHash, pcModifiers...)
+	permissionClaims := defaultPermissionsClaims(pcModifiers...)
 
 	t.Logf("set up service provider with permission claims")
 	setUpServiceProvider(t, dynamicClusterClient, kcpClusterClient, false, providerPath, cfg, permissionClaims)
@@ -535,9 +525,9 @@ func TestAPIBindingPermissionClaimsSSA(t *testing.T) {
 
 	// Allow patch and create on ConfigMaps
 	pcModifiers = []func([]apisv1alpha2.PermissionClaim){
-		verbsForResource("", "configmaps", "", []string{"get", "patch", "create"}),
+		verbsForResource("", "configmaps", []string{"get", "patch", "create"}),
 	}
-	permissionClaims = defaultPermissionsClaims(identityHash, pcModifiers...)
+	permissionClaims = defaultPermissionsClaims(pcModifiers...)
 
 	t.Logf("update permission claims verbs in APIExport")
 	// have to use eventually because controllers may be modifying the APIBinding
@@ -612,26 +602,21 @@ func TestAPIBindingPermissionClaimsSelectors(t *testing.T) {
 		return kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid), "could not wait for APIExport to be valid with identity hash")
 
-	sheriffExport, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := sheriffExport.Status.IdentityHash
-
-	t.Logf("Found identity hash: %v", identityHash)
 	apifixtures.BindToExport(t.Context(), t, providerPath, "wild.wild.west", consumerPath, kcpClusterClient)
-	permissionClaims := defaultPermissionsClaims(identityHash)
+	permissionClaims := defaultPermissionsClaims()
 
 	t.Logf("set up service provider with permission claims")
 	setUpServiceProvider(t, dynamicClusterClient, kcpClusterClient, false, providerPath, cfg, permissionClaims)
 
 	apcModifiers := []func([]apisv1alpha2.AcceptablePermissionClaim){
-		selectorForResource("", "configmaps", "", apisv1alpha2.PermissionClaimSelector{
+		selectorForResource("", "configmaps", apisv1alpha2.PermissionClaimSelector{
 			LabelSelector: metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					"test": "test",
 				},
 			},
 		}),
-		selectorForResource("", "secrets", "", apisv1alpha2.PermissionClaimSelector{
+		selectorForResource("", "secrets", apisv1alpha2.PermissionClaimSelector{
 			LabelSelector: metav1.LabelSelector{
 				MatchExpressions: []metav1.LabelSelectorRequirement{
 					{
@@ -882,13 +867,8 @@ func TestAPIBindingPermissionClaimsSelectorImmutable(t *testing.T) {
 		return kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid), "could not wait for APIExport to be valid with identity hash")
 
-	sheriffExport, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := sheriffExport.Status.IdentityHash
-
-	t.Logf("Found identity hash: %v", identityHash)
 	apifixtures.BindToExport(t.Context(), t, providerPath, "wild.wild.west", consumerPath, kcpClusterClient)
-	permissionClaims := defaultPermissionsClaims(identityHash)
+	permissionClaims := defaultPermissionsClaims()
 
 	t.Logf("set up service provider with permission claims")
 	setUpServiceProvider(t, dynamicClusterClient, kcpClusterClient, false, providerPath, cfg, permissionClaims)
@@ -923,14 +903,14 @@ func TestAPIBindingPermissionClaimsSelectorImmutable(t *testing.T) {
 		return false, "permission claim label not found"
 	}, wait.ForeverTestTimeout, 100*time.Millisecond, "waiting for permission claim label on configmap with MatchAll")
 
-	// The configmaps claim has an empty group and identity hash. These are
+	// The configmaps claim has an empty group. Group and resource are the
 	// list map keys of spec.permissionClaims, and the selector immutability
 	// is a CEL transition rule that is only evaluated when the new claim can
 	// be correlated with the old one by these keys. This checks that the
 	// server keeps the keys through admission so that the rule applies.
 	t.Logf("Try to change the permission claim selector from MatchAll to match foo: bar")
 	newAPCModifiers := []func([]apisv1alpha2.AcceptablePermissionClaim){
-		selectorForResource("", "configmaps", "", apisv1alpha2.PermissionClaimSelector{
+		selectorForResource("", "configmaps", apisv1alpha2.PermissionClaimSelector{
 			LabelSelector: metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					"foo": "bar",
@@ -980,40 +960,40 @@ func hasPermissionClaimLabel(labels map[string]string) bool {
 	return false
 }
 
-func readonlyVerbsForResource(group, resource, identityHash string) func([]apisv1alpha2.PermissionClaim) {
+func readonlyVerbsForResource(group, resource string) func([]apisv1alpha2.PermissionClaim) {
 	return func(pcs []apisv1alpha2.PermissionClaim) {
 		for i, pc := range pcs {
-			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource && pc.IdentityHash == identityHash {
+			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource {
 				pcs[i].Verbs = []string{"list", "get"}
 			}
 		}
 	}
 }
 
-func readwriteVerbsForResource(group, resource, identityHash string) func([]apisv1alpha2.PermissionClaim) {
+func readwriteVerbsForResource(group, resource string) func([]apisv1alpha2.PermissionClaim) {
 	return func(pcs []apisv1alpha2.PermissionClaim) {
 		for i, pc := range pcs {
-			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource && pc.IdentityHash == identityHash {
+			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource {
 				pcs[i].Verbs = []string{"list", "get", "create", "update", "patch"}
 			}
 		}
 	}
 }
 
-func verbsForResource(group, resource, identityHash string, verbs []string) func([]apisv1alpha2.PermissionClaim) {
+func verbsForResource(group, resource string, verbs []string) func([]apisv1alpha2.PermissionClaim) {
 	return func(pcs []apisv1alpha2.PermissionClaim) {
 		for i, pc := range pcs {
-			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource && pc.IdentityHash == identityHash {
+			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource {
 				pcs[i].Verbs = verbs
 			}
 		}
 	}
 }
 
-func selectorForResource(group, resource, identityHash string, selector apisv1alpha2.PermissionClaimSelector) func([]apisv1alpha2.AcceptablePermissionClaim) {
+func selectorForResource(group, resource string, selector apisv1alpha2.PermissionClaimSelector) func([]apisv1alpha2.AcceptablePermissionClaim) {
 	return func(pcs []apisv1alpha2.AcceptablePermissionClaim) {
 		for i, pc := range pcs {
-			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource && pc.IdentityHash == identityHash {
+			if pc.GroupResource.Group == group && pc.GroupResource.Resource == resource {
 				pcs[i].Selector = selector
 			}
 		}

@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -35,6 +36,8 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -44,6 +47,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 )
 
 func createAttrV1Alpha2(apiBinding *apisv1alpha2.APIBinding) admission.Attributes {
@@ -951,4 +955,90 @@ func (a *fakeAuthorizer) ConditionsAwareAuthorize(ctx context.Context, attrs aut
 // EvaluateConditions fails closed because this authorizer is not conditions-aware.
 func (a *fakeAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.ConditionsAwareDecision, _ authorizer.ConditionsData) (authorizer.Decision, string, error) {
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
+}
+
+// TestValidateIdentityAgnosticClaims covers the IdentityAgnosticPermissionClaims
+// feature gate: a non-empty identityHash on an accepted claim is rejected on
+// every served version, on create and update. Without the gate it is accepted.
+//
+//nolint:paralleltest // flips the process-global IdentityAgnosticPermissionClaims feature gate
+func TestValidateIdentityAgnosticClaims(t *testing.T) {
+	v1alpha2Binding := func(identityHash string) *apisv1alpha2.APIBinding {
+		b := newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:org:workspaceName"), "someExport").
+			withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root-org-workspaceName:someExport")).APIBinding
+		b.Spec.PermissionClaims = []apisv1alpha2.AcceptablePermissionClaim{
+			{
+				ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+					PermissionClaim: apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"}, Verbs: []string{"*"}},
+					Selector:        apisv1alpha2.PermissionClaimSelector{MatchAll: true},
+				},
+				State: apisv1alpha2.ClaimAccepted,
+			},
+			{
+				ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+					PermissionClaim: apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Group: "foo", Resource: "bars"}, Verbs: []string{"*"}, IdentityHash: identityHash},
+					Selector:        apisv1alpha2.PermissionClaimSelector{MatchAll: true},
+				},
+				State: apisv1alpha2.ClaimAccepted,
+			},
+		}
+		return b
+	}
+	v1alpha1Binding := func(identityHash string) *apisv1alpha1.APIBinding {
+		b := newAPIBindingV1Alpha1().withName("test").withReference(logicalcluster.NewPath("root:org:workspaceName"), "someExport").
+			withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root-org-workspaceName:someExport")).APIBinding
+		b.Spec.PermissionClaims = []apisv1alpha1.AcceptablePermissionClaim{
+			{
+				PermissionClaim: apisv1alpha1.PermissionClaim{GroupResource: apisv1alpha1.GroupResource{Resource: "configmaps"}, All: true},
+				State:           apisv1alpha1.ClaimAccepted,
+			},
+			{
+				PermissionClaim: apisv1alpha1.PermissionClaim{GroupResource: apisv1alpha1.GroupResource{Group: "foo", Resource: "bars"}, All: true, IdentityHash: identityHash},
+				State:           apisv1alpha1.ClaimAccepted,
+			},
+		}
+		return b
+	}
+	attrs := func(identityHash string) map[string]admission.Attributes {
+		return map[string]admission.Attributes{
+			"v1alpha2 create": createAttrV1Alpha2(v1alpha2Binding(identityHash)),
+			"v1alpha2 update": updateAttrV1Alpha2(v1alpha2Binding(identityHash), v1alpha2Binding("")),
+			"v1alpha1 create": createAttrV1Alpha1(v1alpha1Binding(identityHash)),
+			"v1alpha1 update": updateAttrV1Alpha1(v1alpha1Binding(identityHash), v1alpha1Binding("")),
+		}
+	}
+	validate := func(attr admission.Attributes) error {
+		o := &apiBindingAdmission{
+			Handler: admission.NewHandler(admission.Create, admission.Update),
+			createAuthorizer: func(clusterName logicalcluster.Name, client kcpkubernetesclientset.ClusterInterface, opts delegated.Options) (authorizer.Authorizer, error) {
+				return &fakeAuthorizer{authorized: authorizer.DecisionAllow}, nil
+			},
+			getAPIExport: func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error) {
+				return newExport(path, name).APIExport, nil
+			},
+		}
+		ctx := request.WithCluster(context.Background(), request.Cluster{Name: logicalcluster.From(attr.GetObject().(metav1.Object))})
+		return o.Validate(ctx, attr, nil)
+	}
+	wantErr := "spec.permissionClaims[1].identityHash: Forbidden: " + ClaimIdentityHashForbiddenMessage
+
+	//nolint:paralleltest // flips the process-global IdentityAgnosticPermissionClaims feature gate
+	for _, gate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gate=%v", gate), func(t *testing.T) {
+			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, kcpfeatures.IdentityAgnosticPermissionClaims, gate)
+
+			for name, attr := range attrs("") {
+				require.NoError(t, validate(attr), "%s without identityHash", name)
+			}
+			for name, attr := range attrs("abc") {
+				err := validate(attr)
+				if !gate {
+					require.NoError(t, err, "%s with identityHash", name)
+					continue
+				}
+				require.Error(t, err, "%s with identityHash", name)
+				require.Contains(t, err.Error(), wantErr, "%s with identityHash", name)
+			}
+		})
+	}
 }

@@ -43,6 +43,7 @@ import (
 
 	kcpinitializers "github.com/kcp-dev/kcp/pkg/admission/initializers"
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 )
 
@@ -251,6 +252,12 @@ func (o *apiBindingAdmission) Validate(ctx context.Context, a admission.Attribut
 		return fmt.Errorf("unexpected type %T", a.GetObject())
 	}
 
+	if a.GetSubresource() == "" && kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims) {
+		if err := validateNoClaimIdentityHash(u); err != nil {
+			return admission.NewForbidden(a, err)
+		}
+	}
+
 	ab, err := getAPIBinding(u, a.GetResource().Version)
 	if err != nil {
 		return fmt.Errorf("failed to convert unstructured to APIBinding: %w", err)
@@ -338,6 +345,35 @@ func (o *apiBindingAdmission) checkAPIExportAccess(ctx context.Context, user use
 		return errors.New("unable to authorize request")
 	}
 	return CheckAPIExportAccess(ctx, user, apiExportName, authz)
+}
+
+// ClaimIdentityHashForbiddenMessage is the reason given when an accepted
+// permission claim carries an identityHash while the
+// IdentityAgnosticPermissionClaims feature gate is enabled.
+const ClaimIdentityHashForbiddenMessage = "identityHash must be empty when the IdentityAgnosticPermissionClaims feature gate is enabled: a claim resolves in each consumer workspace through the APIBinding that serves the claimed resource there"
+
+// validateNoClaimIdentityHash rejects spec.permissionClaims[].identityHash.
+// The field sits at the same path in every served version.
+func validateNoClaimIdentityHash(u *unstructured.Unstructured) *field.Error {
+	claims, found, err := unstructured.NestedSlice(u.Object, "spec", "permissionClaims")
+	if err != nil {
+		return field.Invalid(field.NewPath("spec").Child("permissionClaims"), nil, err.Error())
+	}
+	if !found {
+		return nil
+	}
+	for i, c := range claims {
+		claim, ok := c.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if hash, _, _ := unstructured.NestedString(claim, "identityHash"); hash != "" {
+			return field.Forbidden(
+				field.NewPath("spec").Child("permissionClaims").Index(i).Child("identityHash"),
+				ClaimIdentityHashForbiddenMessage)
+		}
+	}
+	return nil
 }
 
 // ValidateInitialization ensures the required injected fields are set.
