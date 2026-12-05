@@ -29,6 +29,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/projection"
+	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 )
 
 type gvrDeletionMetadata struct {
@@ -73,7 +74,7 @@ func (c *Controller) deleteAllCRs(ctx context.Context, apibinding *apisv1alpha2.
 				// Do not delete; count remaining instances so the finalizer is
 				// held until a successor adopts them. A resource with zero
 				// instances has nothing to hand over and does not block.
-				for _, version := range resource.StorageVersions {
+				for _, version := range c.deletionVersions(logger, resource) {
 					gvr := schema.GroupVersionResource{Group: resource.Group, Resource: resource.Resource, Version: version}
 					if projection.Includes(gvr) {
 						continue
@@ -94,7 +95,7 @@ func (c *Controller) deleteAllCRs(ctx context.Context, apibinding *apisv1alpha2.
 			}
 		}
 
-		for _, version := range resource.StorageVersions {
+		for _, version := range c.deletionVersions(logger, resource) {
 			gvr := schema.GroupVersionResource{
 				Group:    resource.Group,
 				Resource: resource.Resource,
@@ -107,8 +108,7 @@ func (c *Controller) deleteAllCRs(ctx context.Context, apibinding *apisv1alpha2.
 				continue
 			}
 
-			logger = logger.WithValues("gvr", gvr.String())
-			versionCtx := klog.NewContext(ctx, logger)
+			versionCtx := klog.NewContext(ctx, logger.WithValues("gvr", gvr.String()))
 			deletionMetadata, err := c.deleteAllCR(versionCtx, logicalcluster.From(apibinding), gvr)
 			if err != nil {
 				deleteContentErrs = append(deleteContentErrs, err)
@@ -131,6 +131,43 @@ func (c *Controller) deleteAllCRs(ctx context.Context, apibinding *apisv1alpha2.
 	}
 
 	return totalResourceRemaining, nil
+}
+
+// deletionVersions returns the versions through which instances of a bound
+// resource are listed and deleted. status.boundResources[].storageVersions only
+// ever grows and can contain versions the bound schema no longer serves;
+// requesting those returns 404 and blocks deletion forever (kcp-dev/kcp#4466).
+// One served version of the bound CRD on this shard is used instead, preferring
+// the storage version. The bound CRD is kept as long as an APIBinding references
+// it, even if the APIExport or APIResourceSchema is gone. The served version
+// returns all instances by conversion, including those stored at an older
+// version the CRD still declares. A version removed from the CRD is no problem
+// once no instances are stored at it anymore. If the bound CRD cannot be found,
+// the recorded storage versions are used.
+func (c *Controller) deletionVersions(logger klog.Logger, resource apisv1alpha2.BoundAPIResource) []string {
+	if len(resource.StorageVersions) == 0 || resource.Schema.UID == "" {
+		return resource.StorageVersions
+	}
+	crd, err := c.getCRD(apibinding.SystemBoundCRDsClusterName, resource.Schema.UID)
+	if err != nil {
+		logger.V(4).Info("cannot get bound CRD, using recorded storage versions",
+			"schema", resource.Schema.Name, "uid", resource.Schema.UID, "storageVersions", resource.StorageVersions, "err", err)
+		return resource.StorageVersions
+	}
+	var served []string
+	for _, v := range crd.Spec.Versions {
+		if !v.Served {
+			continue
+		}
+		if v.Storage {
+			return []string{v.Name}
+		}
+		served = append(served, v.Name)
+	}
+	if len(served) == 0 {
+		return resource.StorageVersions
+	}
+	return served[:1]
 }
 
 func (c *Controller) deleteAllCR(ctx context.Context, clusterName logicalcluster.Name, gvr schema.GroupVersionResource) (gvrDeletionMetadata, error) {
