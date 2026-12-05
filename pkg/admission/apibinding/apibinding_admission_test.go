@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,12 +36,14 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/core"
+	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
@@ -654,6 +657,7 @@ func TestValidate(t *testing.T) {
 					}
 					return nil, apierrors.NewNotFound(apisv1alpha2.Resource("apiexports"), path.Join(name).String())
 				},
+				getLogicalCluster: fakeLogicalClusters{}.get,
 			}
 
 			ctx := request.WithCluster(context.Background(), request.Cluster{Name: logicalcluster.From(tc.attr.GetObject().(metav1.Object))})
@@ -680,6 +684,281 @@ type fakeAuthorizer struct {
 
 func (a *fakeAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorized authorizer.Decision, reason string, err error) {
 	return a.authorized, "reason", a.err
+}
+
+func TestValidateChecksTheBindingGroupsOfTheWorkspaceOnlyWhenTheRequesterIsRefused(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		attr            admission.Attributes
+		logicalClusters fakeLogicalClusters
+		allowedGroup    string
+		failingGroup    string
+		wantOutcome     func(t *testing.T, err error)
+		wantAskedAbout  []user.Info
+	}{
+		{
+			name:            "when the requester is allowed, the bind is admitted after one check for the requester exactly as the request carried it",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: logicalClustersWithPathRootOrgWS(),
+			allowedGroup:    "team-a",
+			wantOutcome:     requireAdmitted,
+			wantAskedAbout:  []user.Info{newRequester()},
+		},
+		{
+			name:            "when the requester is refused and the user holding the path groups is allowed, the bind is admitted after a second check for a user with no name, no UID, no extra and exactly the path groups of the workspace, the most specific first",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: logicalClustersWithPathRootOrgWS(),
+			allowedGroup:    "system:kcp:binding:path:root:org",
+			wantOutcome:     requireAdmitted,
+			wantAskedAbout:  []user.Info{newRequester(), newRootOrgWSBindingGroupsUser()},
+		},
+		{
+			name:            "when the requester and the user holding the path groups are both refused, the bind is refused with the unified forbidden error after two checks",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: logicalClustersWithPathRootOrgWS(),
+			wantOutcome:     requireUnifiedForbidden,
+			wantAskedAbout:  []user.Info{newRequester(), newRootOrgWSBindingGroupsUser()},
+		},
+		{
+			name:            "when the requester is refused and the LogicalCluster is not found, the bind is refused with the unified forbidden error after one check",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: fakeLogicalClusters{},
+			allowedGroup:    "system:kcp:binding:path:root:org",
+			wantOutcome:     requireUnifiedForbidden,
+			wantAskedAbout:  []user.Info{newRequester()},
+		},
+		{
+			name:            "when the requester is refused and the LogicalCluster has no path annotation, the bind is refused with the unified forbidden error after one check, with no fallback to the cluster name",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: logicalClustersWithoutPath(),
+			allowedGroup:    "system:kcp:binding:path:root-org-ws",
+			wantOutcome:     requireUnifiedForbidden,
+			wantAskedAbout:  []user.Info{newRequester()},
+		},
+		{
+			name:            "when the requester is refused and reading the LogicalCluster fails with another error, Validate returns an internal error, not the forbidden error, after one check",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: fakeLogicalClusters{err: errors.New("the LogicalCluster informer is broken")},
+			allowedGroup:    "system:kcp:binding:path:root:org",
+			wantOutcome:     requireInternalErrorNotForbidden,
+			wantAskedAbout:  []user.Info{newRequester()},
+		},
+		{
+			name:            "when the requester is refused and the authorizer fails for the user holding the path groups, the bind is refused with the unified forbidden error",
+			attr:            createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester()),
+			logicalClusters: logicalClustersWithPathRootOrgWS(),
+			failingGroup:    "system:kcp:binding:path:root:org:ws",
+			wantOutcome:     requireUnifiedForbidden,
+			wantAskedAbout:  []user.Info{newRequester(), newRootOrgWSBindingGroupsUser()},
+		},
+		{
+			name: "on an update that changes the export reference, the user holding the path groups is checked as well when the requester is refused, and the bind is admitted",
+			attr: updateAttrV1Alpha2As(
+				newAPIBindingToSomeExport().APIBinding,
+				newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:org:workspaceName"), "anotherExport").
+					withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root-org-workspaceName:anotherExport")).APIBinding,
+				newRequester(),
+			),
+			logicalClusters: logicalClustersWithPathRootOrgWS(),
+			allowedGroup:    "system:kcp:binding:path:root:org",
+			wantOutcome:     requireAdmitted,
+			wantAskedAbout:  []user.Info{newRequester(), newRootOrgWSBindingGroupsUser()},
+		},
+		{
+			name: "on an update that changes neither the export reference nor the export label, no check runs and the update is admitted",
+			attr: updateAttrV1Alpha2As(
+				newAPIBindingToSomeExport().withPhase(apisv1alpha2.APIBindingPhaseBound).APIBinding,
+				newAPIBindingToSomeExport().withPhase(apisv1alpha2.APIBindingPhaseBinding).APIBinding,
+				newRequester(),
+			),
+			logicalClusters: logicalClustersWithPathRootOrgWS(),
+			wantOutcome:     requireAdmitted,
+			wantAskedAbout:  nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			authz := &groupRecordingAuthorizer{allowedGroup: tc.allowedGroup, failingGroup: tc.failingGroup}
+			o := newValidatingPlugin(authz, tc.logicalClusters)
+			ctx := request.WithCluster(context.Background(), request.Cluster{Name: "root-org-ws"})
+
+			err := o.Validate(ctx, tc.attr, nil)
+
+			tc.wantOutcome(t, err)
+			require.Equal(t, tc.wantAskedAbout, authz.askedAbout, "the users the bind permission was checked for, in order")
+		})
+	}
+}
+
+func TestValidateLeavesTheRequesterUnchangedWhenItAlsoChecksTheUserHoldingThePathGroups(t *testing.T) {
+	t.Parallel()
+	authz := &groupRecordingAuthorizer{allowedGroup: "system:kcp:binding:path:root:org"}
+	o := newValidatingPlugin(authz, logicalClustersWithPathRootOrgWS())
+	requesterBefore := newRequester()
+	attr := createAttrV1Alpha2As(newAPIBindingToSomeExport().APIBinding, newRequester())
+	ctx := request.WithCluster(context.Background(), request.Cluster{Name: "root-org-ws"})
+
+	err := o.Validate(ctx, attr, nil)
+
+	require.NoError(t, err, "the requester is refused and the user holding the path groups of root:org:ws is allowed, so the bind must be admitted")
+	require.Len(t, authz.askedAbout, 2, "the bind permission must have been checked for the requester and then for the user holding the path groups")
+	require.Equal(t, requesterBefore, attr.GetUserInfo(), "Validate must leave the requester's user info on the admission attributes as it was")
+}
+
+func requireAdmitted(t *testing.T, err error) {
+	t.Helper()
+	require.NoError(t, err, "the bind must be admitted")
+}
+
+func requireUnifiedForbidden(t *testing.T, err error) {
+	t.Helper()
+	require.True(t, apierrors.IsForbidden(err), "the bind must be refused with a forbidden error, got: %v", err)
+	require.ErrorContains(t, err, "unable to create APIBinding: no permission to bind to export root:org:workspaceName:someExport",
+		"the refusal must be the unified forbidden error that does not leak workspace existence")
+}
+
+func requireInternalErrorNotForbidden(t *testing.T, err error) {
+	t.Helper()
+	require.True(t, apierrors.IsInternalError(err), "a failed read of the LogicalCluster must give an internal error, got: %v", err)
+	require.False(t, apierrors.IsForbidden(err), "a failed read of the LogicalCluster must not look like a refused bind, got: %v", err)
+}
+
+type groupRecordingAuthorizer struct {
+	allowedGroup string
+	failingGroup string
+	askedAbout   []user.Info
+}
+
+func (a *groupRecordingAuthorizer) Authorize(_ context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+	a.askedAbout = append(a.askedAbout, attr.GetUser())
+	groups := attr.GetUser().GetGroups()
+	if a.failingGroup != "" && slices.Contains(groups, a.failingGroup) {
+		return authorizer.DecisionNoOpinion, "", errors.New("the authorizer failed")
+	}
+	if a.allowedGroup != "" && slices.Contains(groups, a.allowedGroup) {
+		return authorizer.DecisionAllow, "", nil
+	}
+	return authorizer.DecisionNoOpinion, "", nil
+}
+
+func (a *groupRecordingAuthorizer) ConditionsAwareAuthorize(ctx context.Context, attrs authorizer.Attributes) authorizer.ConditionsAwareDecision {
+	return authorizer.ConditionsAwareDecisionFromParts(a.Authorize(ctx, attrs))
+}
+
+func (a *groupRecordingAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.ConditionsAwareDecision, _ authorizer.ConditionsData) (authorizer.Decision, string, error) {
+	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
+}
+
+type fakeLogicalClusters struct {
+	byCluster map[logicalcluster.Name]*corev1alpha1.LogicalCluster
+	err       error
+}
+
+func (f fakeLogicalClusters) get(clusterName logicalcluster.Name) (*corev1alpha1.LogicalCluster, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	lc, ok := f.byCluster[clusterName]
+	if !ok {
+		return nil, apierrors.NewNotFound(corev1alpha1.Resource("logicalclusters"), corev1alpha1.LogicalClusterName)
+	}
+	return lc, nil
+}
+
+func logicalClustersWithPathRootOrgWS() fakeLogicalClusters {
+	return newLogicalClustersOfRootOrgWS(map[string]string{
+		logicalcluster.AnnotationKey:         "root-org-ws",
+		core.LogicalClusterPathAnnotationKey: "root:org:ws",
+	})
+}
+
+func logicalClustersWithoutPath() fakeLogicalClusters {
+	return newLogicalClustersOfRootOrgWS(map[string]string{
+		logicalcluster.AnnotationKey: "root-org-ws",
+	})
+}
+
+func newLogicalClustersOfRootOrgWS(annotations map[string]string) fakeLogicalClusters {
+	return fakeLogicalClusters{byCluster: map[logicalcluster.Name]*corev1alpha1.LogicalCluster{
+		"root-org-ws": {
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        corev1alpha1.LogicalClusterName,
+				Annotations: annotations,
+			},
+		},
+	}}
+}
+
+func newValidatingPlugin(authz authorizer.Authorizer, logicalClusters fakeLogicalClusters) *apiBindingAdmission {
+	return &apiBindingAdmission{
+		Handler: admission.NewHandler(admission.Create, admission.Update),
+		createAuthorizer: func(logicalcluster.Name, kcpkubernetesclientset.ClusterInterface, delegated.Options) (authorizer.Authorizer, error) {
+			return authz, nil
+		},
+		getAPIExport: func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error) {
+			return newExport(path, name).APIExport, nil
+		},
+		getLogicalCluster: logicalClusters.get,
+	}
+}
+
+func newRequester() *user.DefaultInfo {
+	return &user.DefaultInfo{
+		Name:   "alice",
+		UID:    "alice-uid",
+		Groups: []string{"team-a"},
+		Extra: map[string][]string{
+			rbacregistryvalidation.ScopeExtraKey: {"cluster:root-org-ws"},
+		},
+	}
+}
+
+func newRootOrgWSBindingGroupsUser() *user.DefaultInfo {
+	return &user.DefaultInfo{Groups: []string{
+		"system:kcp:binding:path:root:org:ws",
+		"system:kcp:binding:path:root:org",
+		"system:kcp:binding:path:root",
+	}}
+}
+
+func newAPIBindingToSomeExport() *bindingBuilderV1Alpha2 {
+	return newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:org:workspaceName"), "someExport").
+		withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root-org-workspaceName:someExport"))
+}
+
+func createAttrV1Alpha2As(apiBinding *apisv1alpha2.APIBinding, requester user.Info) admission.Attributes {
+	return admission.NewAttributesRecord(
+		helpers.ToUnstructuredOrDie(apiBinding),
+		nil,
+		apisv1alpha2.Kind("APIBinding").WithVersion("v1alpha2"),
+		"",
+		apiBinding.Name,
+		apisv1alpha2.Resource("apibindings").WithVersion("v1alpha2"),
+		"",
+		admission.Create,
+		&metav1.CreateOptions{},
+		false,
+		requester,
+	)
+}
+
+func updateAttrV1Alpha2As(newAPIBinding, oldAPIBinding *apisv1alpha2.APIBinding, requester user.Info) admission.Attributes {
+	return admission.NewAttributesRecord(
+		helpers.ToUnstructuredOrDie(newAPIBinding),
+		helpers.ToUnstructuredOrDie(oldAPIBinding),
+		apisv1alpha2.Kind("APIBinding").WithVersion("v1alpha2"),
+		"",
+		newAPIBinding.Name,
+		apisv1alpha2.Resource("apibindings").WithVersion("v1alpha2"),
+		"",
+		admission.Update,
+		&metav1.UpdateOptions{},
+		false,
+		requester,
+	)
 }
 
 type bindingBuilderV1Alpha2 struct {

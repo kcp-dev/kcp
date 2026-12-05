@@ -70,6 +70,11 @@ const (
 	// SystemKcpTerminatorGroupPrefix is the group prefix used by the terminating virtual
 	// workspace's content proxy. See SystemKcpInitializerGroupPrefix for semantics.
 	SystemKcpTerminatorGroupPrefix = "system:kcp:terminator:"
+	// SystemKcpBindingGroupPrefix is the group prefix used by APIBinding admission when it checks
+	// the bind permission on an APIExport. It checks the permission for a user holding groups with
+	// this prefix, derived from the workspace the APIBinding is created in. Clients must not be
+	// able to assert these groups.
+	SystemKcpBindingGroupPrefix = "system:kcp:binding:"
 )
 
 const (
@@ -79,14 +84,17 @@ const (
 )
 
 // ReservedGroupPrefixes are group-name prefixes reserved for synthetic groups
-// that only trusted kcp infrastructure may assert — today the lifecycle groups
-// (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix) injected by
-// the initializing and terminating virtual-workspace content proxies after they
-// have evaluated a request against a WorkspaceType's initializer/terminator
-// permissions.
+// that only trusted kcp infrastructure may assert. Today these are the lifecycle
+// groups (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix)
+// injected by the initializing and terminating virtual-workspace content proxies
+// after they have evaluated a request against a WorkspaceType's
+// initializer/terminator permissions, and the binding groups
+// (SystemKcpBindingGroupPrefix) that APIBinding admission checks the bind
+// permission for.
 var ReservedGroupPrefixes = []string{
 	SystemKcpInitializerGroupPrefix,
 	SystemKcpTerminatorGroupPrefix,
+	SystemKcpBindingGroupPrefix,
 }
 
 // HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,
