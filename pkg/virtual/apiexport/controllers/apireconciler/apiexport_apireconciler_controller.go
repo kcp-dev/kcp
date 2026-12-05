@@ -43,9 +43,11 @@ import (
 	apisv1alpha2listers "github.com/kcp-dev/sdk/client/listers/apis/v1alpha2"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apidefinition"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
 
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
+	"github.com/kcp-dev/kcp/pkg/permissionclaim"
 	"github.com/kcp-dev/kcp/pkg/reconciler/events"
 	"github.com/kcp-dev/kcp/pkg/tombstone"
 )
@@ -54,14 +56,27 @@ const (
 	ControllerName = "kcp-virtual-apiexport-api-reconciler"
 )
 
-type CreateAPIDefinitionFunc func(apiResourceSchema *apisv1alpha1.APIResourceSchema, version string, identityHash string, additionalLabelRequirements labels.Requirements) (apidefinition.APIDefinition, error)
+// CreateAPIDefinitionFunc builds the serving definition for one version of a
+// schema. identities tells the forwarding storage which identity hashes the
+// resource is stored under on this shard: nil for resources without identity
+// (built-in and apis.kcp.io claims), a fixed hash for the export's own
+// resources, and a per-request, claim-filtered set derived from consumer
+// APIBindings for identity-agnostic claims.
+type CreateAPIDefinitionFunc func(apiResourceSchema *apisv1alpha1.APIResourceSchema, version string, identities forwardingregistry.IdentityHashesFunc, additionalLabelRequirements labels.Requirements) (apidefinition.APIDefinition, error)
 
 // NewAPIReconciler returns a new controller which reconciles APIResourceImport resources
 // and delegates the corresponding SyncTargetAPI management to the given SyncTargetAPIManager.
+//
+// apiBindingInformer is the shard-local (wildcard) APIBinding informer, and
+// claimFilter must be built over its indexer. Identity-agnostic permission
+// claims resolve against it: the identity of a claimed resource in a consumer
+// workspace is whatever that workspace's APIBinding for the resource carries.
 func NewAPIReconciler(
 	kcpClusterClient kcpclientset.ClusterInterface,
 	apiResourceSchemaInformer apisv1alpha1informers.APIResourceSchemaClusterInformer,
 	apiExportInformer apisv1alpha2informers.APIExportClusterInformer,
+	apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer,
+	claimFilter *permissionclaim.ClaimFilter,
 	createAPIDefinition CreateAPIDefinitionFunc,
 	createAPIBindingAPIDefinition func(ctx context.Context, apibindingVersion string, clusterName logicalcluster.Name, apiExportName string) (apidefinition.APIDefinition, error),
 ) (*APIReconciler, error) {
@@ -76,6 +91,9 @@ func NewAPIReconciler(
 		listAPIExports: func(clusterName logicalcluster.Name) ([]*apisv1alpha2.APIExport, error) {
 			return apiExportInformer.Lister().Cluster(clusterName).List(labels.Everything())
 		},
+
+		apiBindingIndexer: apiBindingInformer.Informer().GetIndexer(),
+		claimFilter:       claimFilter,
 
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(
 			workqueue.DefaultTypedControllerRateLimiter[string](),
@@ -95,10 +113,36 @@ func NewAPIReconciler(
 		cache.Indexers{
 			indexers.APIExportByIdentity:          indexers.IndexAPIExportByIdentity,
 			indexers.APIExportByClaimedIdentities: indexers.IndexAPIExportByClaimedIdentities,
+			indexers.ByLogicalClusterPathAndName:  indexers.IndexByLogicalClusterPathAndName,
+			apiExportByExportedGroupResource:      indexAPIExportByExportedGroupResource,
+			apiExportByIdentityAgnosticClaim:      indexAPIExportByIdentityAgnosticClaim,
+		},
+	)
+	permissionclaim.InstallIdentityResolverIndexers(apiBindingInformer.Informer().GetIndexer())
+	indexers.AddIfNotPresentOrDie(
+		apiBindingInformer.Informer().GetIndexer(),
+		cache.Indexers{
+			apiBindingByClusterAndAcceptedClaim: indexAPIBindingByClusterAndAcceptedClaim,
 		},
 	)
 
 	logger := logging.WithReconciler(klog.Background(), ControllerName)
+
+	// Identity-agnostic claims change their schema source as consumers bind
+	// and accept them, and as the producer bindings they resolve through come
+	// and go. The identity set itself is read at request time, so only the
+	// served definition depends on this reconcile.
+	_, _ = apiBindingInformer.Informer().AddEventHandler(events.WithoutSyncs(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			c.enqueueAPIBinding(obj, logger)
+		},
+		UpdateFunc: func(_, obj interface{}) {
+			c.enqueueAPIBinding(obj, logger)
+		},
+		DeleteFunc: func(obj interface{}) {
+			c.enqueueAPIBinding(obj, logger)
+		},
+	}))
 
 	_, _ = apiExportInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
@@ -135,6 +179,9 @@ type APIReconciler struct {
 	apiExportLister  apisv1alpha2listers.APIExportClusterLister
 	apiExportIndexer cache.Indexer
 	listAPIExports   func(clusterName logicalcluster.Name) ([]*apisv1alpha2.APIExport, error)
+
+	apiBindingIndexer cache.Indexer
+	claimFilter       *permissionclaim.ClaimFilter
 
 	queue workqueue.TypedRateLimitingInterface[string]
 
@@ -176,14 +223,12 @@ func (c *APIReconciler) enqueueAPIResourceSchema(apiResourceSchema *apisv1alpha1
 	}
 }
 
+// enqueueAPIExport queues the export and the exports claiming its resources:
+// those naming its identity hash, and, with IdentityAgnosticPermissionClaims
+// enabled, every export with an identity-agnostic claim on a resource it
+// exports (it may be the producer their claimed schema comes from).
 func (c *APIReconciler) enqueueAPIExport(apiExport *apisv1alpha2.APIExport, logger logr.Logger) {
-	key, err := kcpcache.DeletionHandlingMetaClusterNamespaceKeyFunc(apiExport)
-	if err != nil {
-		utilruntime.HandleError(err)
-		return
-	}
-	logging.WithQueueKey(logger, key).V(4).Info("queueing APIExport")
-	c.queue.Add(key)
+	c.queueAPIExport(apiExport, logger)
 
 	if apiExport.Status.IdentityHash != "" {
 		logger.V(4).Info("looking for APIExports to queue that have claims against this identity", "identity", apiExport.Status.IdentityHash)
@@ -203,6 +248,20 @@ func (c *APIReconciler) enqueueAPIExport(apiExport *apisv1alpha2.APIExport, logg
 			c.queue.Add(key)
 		}
 	}
+
+	if identityAgnosticEnabled() {
+		c.enqueueClaimersOfExportedResources(apiExport, logger)
+	}
+}
+
+func (c *APIReconciler) queueAPIExport(apiExport *apisv1alpha2.APIExport, logger logr.Logger) {
+	key, err := kcpcache.DeletionHandlingMetaClusterNamespaceKeyFunc(apiExport)
+	if err != nil {
+		utilruntime.HandleError(err)
+		return
+	}
+	logging.WithQueueKey(logger, key).V(4).Info("queueing APIExport")
+	c.queue.Add(key)
 }
 
 func (c *APIReconciler) startWorker(ctx context.Context) {

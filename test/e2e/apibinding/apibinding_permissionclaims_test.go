@@ -73,38 +73,34 @@ func TestAPIBindingPermissionClaimsConditions(t *testing.T) {
 		return kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid), "could not wait for APIExport to be valid with identity hash")
 
-	sheriffExport, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := sheriffExport.Status.IdentityHash
 	wildcardVerb := []string{"*"}
 
-	t.Logf("Found identity hash: %v", identityHash)
 	apifixtures.BindToExport(t.Context(), t, providerPath, "wild.wild.west", consumerPath, kcpClusterClient)
 
 	t.Logf("set up service provider with permission claims")
-	setUpServiceProviderWithPermissionClaims(t, dynamicClusterClient, kcpClusterClient, providerPath, cfg, identityHash, wildcardVerb)
+	setUpServiceProviderWithPermissionClaims(t, dynamicClusterClient, kcpClusterClient, providerPath, cfg, wildcardVerb)
 
-	t.Logf("set up binding, with invalid accepted claims hash")
-	bindConsumerToProvider(t, consumerPath, providerPath, kcpClusterClient, cfg, "xxxxxxx", wildcardVerb)
+	t.Logf("set up binding, accepting a claim the export does not make")
+	bindConsumerToProvider(t, consumerPath, providerPath, kcpClusterClient, cfg, "wild.wild.east", wildcardVerb)
 
 	// validate the invalid claims condition occurs
 	t.Logf("validate that the permission claim's conditions are false and invalid claims is the reason")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
-	}, kcptestinghelpers.IsNot(apisv1alpha2.PermissionClaimsValid).WithReason(apisv1alpha2.InvalidPermissionClaimsReason), "unable to see invalid identity hash")
+	}, kcptestinghelpers.IsNot(apisv1alpha2.PermissionClaimsValid).WithReason(apisv1alpha2.InvalidPermissionClaimsReason), "unable to see invalid permission claim")
 
-	t.Logf("update to correct hash")
+	t.Logf("update to the claims the export makes")
 	// have to use eventually because controllers may be modifying the APIBinding
 	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
 		binding, err := kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
 		require.NoError(t, err)
-		binding.Spec.PermissionClaims = getAcceptedPermissionClaims(identityHash, wildcardVerb)
+		binding.Spec.PermissionClaims = getAcceptedPermissionClaims("wild.wild.west", wildcardVerb)
 		_, err = kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Update(t.Context(), binding, metav1.UpdateOptions{})
 		if err != nil {
 			return false, err.Error()
 		}
 		return true, ""
-	}, wait.ForeverTestTimeout, 100*time.Millisecond, "error updating to correct hash")
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "error updating to correct claims")
 
 	t.Logf("Validate that the permission claims are valid")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
@@ -112,8 +108,8 @@ func TestAPIBindingPermissionClaimsConditions(t *testing.T) {
 	}, kcptestinghelpers.Is(apisv1alpha2.PermissionClaimsValid), "unable to see valid claims")
 	binding, err := kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
 	require.NoError(t, err)
-	if !reflect.DeepEqual(makePermissionClaims(identityHash, wildcardVerb), binding.Status.ExportPermissionClaims) {
-		require.Emptyf(t, cmp.Diff(makePermissionClaims(identityHash, wildcardVerb), binding.Status.ExportPermissionClaims), "ExportPermissionClaims incorrect")
+	if !reflect.DeepEqual(makePermissionClaims(wildcardVerb), binding.Status.ExportPermissionClaims) {
+		require.Emptyf(t, cmp.Diff(makePermissionClaims(wildcardVerb), binding.Status.ExportPermissionClaims), "ExportPermissionClaims incorrect")
 	}
 
 	t.Logf("Validate that the permission claims were all applied")
@@ -122,7 +118,7 @@ func TestAPIBindingPermissionClaimsConditions(t *testing.T) {
 	}, kcptestinghelpers.Is(apisv1alpha2.PermissionClaimsApplied), "unable to see claims applied")
 }
 
-func makePermissionClaims(identityHash string, verbs []string) []apisv1alpha2.PermissionClaim {
+func makePermissionClaims(verbs []string) []apisv1alpha2.PermissionClaim {
 	return []apisv1alpha2.PermissionClaim{
 		{
 			GroupResource: apisv1alpha2.GroupResource{Group: "", Resource: "configmaps"},
@@ -138,7 +134,6 @@ func makePermissionClaims(identityHash string, verbs []string) []apisv1alpha2.Pe
 		},
 		{
 			GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-			IdentityHash:  identityHash,
 			Verbs:         verbs,
 		},
 		{
@@ -152,7 +147,7 @@ func makePermissionClaims(identityHash string, verbs []string) []apisv1alpha2.Pe
 	}
 }
 
-func setUpServiceProviderWithPermissionClaims(t *testing.T, dynamicClusterClient kcpdynamic.ClusterInterface, kcpClusterClients kcpclientset.ClusterInterface, serviceProviderWorkspace logicalcluster.Path, cfg *rest.Config, identityHash string, verbs []string) {
+func setUpServiceProviderWithPermissionClaims(t *testing.T, dynamicClusterClient kcpdynamic.ClusterInterface, kcpClusterClients kcpclientset.ClusterInterface, serviceProviderWorkspace logicalcluster.Path, cfg *rest.Config, verbs []string) {
 	t.Helper()
 
 	t.Logf("Install today cowboys APIResourceSchema into service provider workspace %q", serviceProviderWorkspace)
@@ -179,14 +174,17 @@ func setUpServiceProviderWithPermissionClaims(t *testing.T, dynamicClusterClient
 					},
 				},
 			},
-			PermissionClaims: makePermissionClaims(identityHash, verbs),
+			PermissionClaims: makePermissionClaims(verbs),
 		},
 	}
 	_, err = kcpClusterClients.Cluster(serviceProviderWorkspace).ApisV1alpha2().APIExports().Create(t.Context(), cowboysAPIExport, metav1.CreateOptions{})
 	require.NoError(t, err)
 }
 
-func getAcceptedPermissionClaims(identityHash string, verbs []string) []apisv1alpha2.AcceptablePermissionClaim {
+// getAcceptedPermissionClaims returns the accepted claims of the consumer.
+// sheriffsGroup is the group of the accepted sheriffs claim; anything other
+// than "wild.wild.west" accepts a claim the export does not make.
+func getAcceptedPermissionClaims(sheriffsGroup string, verbs []string) []apisv1alpha2.AcceptablePermissionClaim {
 	return []apisv1alpha2.AcceptablePermissionClaim{
 		{
 			ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
@@ -227,8 +225,7 @@ func getAcceptedPermissionClaims(identityHash string, verbs []string) []apisv1al
 		{
 			ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
 				PermissionClaim: apisv1alpha2.PermissionClaim{
-					GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-					IdentityHash:  identityHash,
+					GroupResource: apisv1alpha2.GroupResource{Group: sheriffsGroup, Resource: "sheriffs"},
 					Verbs:         verbs,
 				},
 				Selector: apisv1alpha2.PermissionClaimSelector{
@@ -264,7 +261,7 @@ func getAcceptedPermissionClaims(identityHash string, verbs []string) []apisv1al
 	}
 }
 
-func bindConsumerToProvider(t *testing.T, consumerWorkspace logicalcluster.Path, providerPath logicalcluster.Path, kcpClusterClients kcpclientset.ClusterInterface, cfg *rest.Config, identityHash string, verbs []string) {
+func bindConsumerToProvider(t *testing.T, consumerWorkspace logicalcluster.Path, providerPath logicalcluster.Path, kcpClusterClients kcpclientset.ClusterInterface, cfg *rest.Config, sheriffsGroup string, verbs []string) {
 	t.Helper()
 	t.Logf("Create an APIBinding in consumer workspace %q that points to the today-cowboys export from %q", consumerWorkspace, providerPath)
 	apiBinding := &apisv1alpha2.APIBinding{
@@ -278,7 +275,7 @@ func bindConsumerToProvider(t *testing.T, consumerWorkspace logicalcluster.Path,
 					Name: "today-cowboys",
 				},
 			},
-			PermissionClaims: getAcceptedPermissionClaims(identityHash, verbs),
+			PermissionClaims: getAcceptedPermissionClaims(sheriffsGroup, verbs),
 		},
 	}
 

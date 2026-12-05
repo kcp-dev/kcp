@@ -35,19 +35,23 @@ import (
 
 	kcpkubernetesinformers "github.com/kcp-dev/client-go/informers"
 	"github.com/kcp-dev/logicalcluster/v3"
+	"github.com/kcp-dev/sdk/apis/apis"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	builtinapiexport "github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas/builtin"
 )
 
 // reconcilePermissionClaims determines the resources that need to be labeled for access by a permission claim.
 // It determines what permissions need to be added, what permissions need to be removed.
 // It also updates the status if it finds an invalid permission claim.
 // Permission claims are considered invalid when the identity hashes are mismatched, and when there is no dynamic informer
-// for the group resource.
+// for the group resource. With the IdentityAgnosticPermissionClaims feature gate, identity hashes are ignored and claims
+// match by group and resource.
 func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.APIBinding) error {
 	logger := klog.FromContext(ctx)
 
@@ -232,6 +236,10 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 	unexpectedOrInvalidErrors := make([]error, 0, unexpectedClaims.Len())
 	for _, s := range sets.List[string](unexpectedClaims) {
 		claim := claimFromSetKey(s)
+		if identityAgnosticClaims() {
+			unexpectedOrInvalidErrors = append(unexpectedOrInvalidErrors, fmt.Errorf("unexpected/invalid claim for %s.%s", claim.Resource, claim.Group))
+			continue
+		}
 		unexpectedOrInvalidErrors = append(unexpectedOrInvalidErrors, fmt.Errorf("unexpected/invalid claim for %s.%s (identity %q)", claim.Resource, claim.Group, claim.IdentityHash))
 	}
 
@@ -341,8 +349,22 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 	return nil
 }
 
+// identityAgnosticClaims reports whether the IdentityAgnosticPermissionClaims
+// feature gate is enabled.
+func identityAgnosticClaims() bool {
+	return kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims)
+}
+
+// setKeyForClaim returns the key identifying claim in the accepted, applied
+// and exported claim sets. With the IdentityAgnosticPermissionClaims feature
+// gate the identity hash is ignored, so a hash still stored on one side does
+// not make otherwise equal claims differ.
 func setKeyForClaim(claim apisv1alpha2.PermissionClaim) string {
-	return fmt.Sprintf("%s|%s|%s", claim.Resource, claim.Group, claim.IdentityHash)
+	identityHash := claim.IdentityHash
+	if identityAgnosticClaims() {
+		identityHash = ""
+	}
+	return fmt.Sprintf("%s|%s|%s", claim.Resource, claim.Group, identityHash)
 }
 
 func claimFromSetKey(key string) apisv1alpha2.PermissionClaim {
@@ -362,8 +384,17 @@ func claimFromSetKey(key string) apisv1alpha2.PermissionClaim {
 // Built-in resources (no identity hash) are served everywhere. Any other
 // claimable resource carries an identity hash (enforced by APIExport admission)
 // and is served only through an APIBinding whose bound resources list it.
+//
+// With the IdentityAgnosticPermissionClaims feature gate, claims carry no
+// identity hash: built-in and apis.kcp.io resources are served everywhere,
+// any other claimed resource resolves in the workspace through the APIBinding
+// serving it.
 func (c *controller) claimedResourceServed(clusterName logicalcluster.Name, claim apisv1alpha2.PermissionClaim) bool {
-	if claim.IdentityHash == "" {
+	if identityAgnosticClaims() {
+		if claim.Group == apis.GroupName || builtinapiexport.IsBuiltInAPI(claim.GroupResource) {
+			return true
+		}
+	} else if claim.IdentityHash == "" {
 		return true
 	}
 	bindings, err := c.apiBindingsLister.Cluster(clusterName).List(labels.Everything())

@@ -55,7 +55,12 @@ func provideAPIExportFilteredRestStorage(ctx context.Context, dynamicClusterClie
 }
 
 // provideDelegatingRestStorage returns a forwarding storage build function, with an optional storage wrapper e.g. to add label based filtering.
-func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc registry.DynamicClusterClientFunc, apiExportIdentityHash string, wrapper registry.StorageWrapper) apiserver.RestProviderFunc {
+//
+// identities returns the identity hashes the resource is stored under on this
+// shard at request time: nil for resources without identity, a single fixed
+// hash for the export's own resources, and a per-request, claim-filtered set
+// for identity-agnostic claims, which may change without rebuilding the storage.
+func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc registry.DynamicClusterClientFunc, identities registry.IdentityHashesFunc, wrapper registry.StorageWrapper) apiserver.RestProviderFunc {
 	return func(resource schema.GroupVersionResource, kind schema.GroupVersionKind, listKind schema.GroupVersionKind, typer runtime.ObjectTyper, tableConvertor rest.TableConvertor, namespaceScoped bool, schemaValidator validation.SchemaValidator, subresourcesSchemaValidator map[string]validation.SchemaValidator, structuralSchema *structuralschema.Structural) (mainStorage rest.Storage, subresourceStorages map[string]rest.Storage) {
 		statusSchemaValidate, statusEnabled := subresourcesSchemaValidator["status"]
 
@@ -84,10 +89,10 @@ func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc 
 			[]apiextensionsv1.SelectableField{},
 		)
 
-		storage, statusStorage, scaleStorage := registry.NewStorage(
+		storage, statusStorage, scaleStorage := registry.NewStorageWithIdentities(
 			ctx,
 			resource,
-			apiExportIdentityHash,
+			identities,
 			kind,
 			listKind,
 			strategy,
@@ -157,14 +162,14 @@ func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc 
 				ret.SetGroupVersionKind(subresourceGVK)
 				return ret
 			}
-			subresourceStore := registry.DefaultDynamicDelegatedStoreFuncs(
+			subresourceStore := registry.DefaultDynamicDelegatedStoreFuncsWithIdentities(
 				factory,
 				nil,
 				func() {},
 				strategy,
 				tableConvertor,
 				resource,
-				apiExportIdentityHash,
+				identities,
 				nil,
 				dynamicClusterClientFunc,
 				[]string{name},

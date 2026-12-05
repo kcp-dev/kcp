@@ -592,15 +592,15 @@ func TestAPIExportPermissionClaims(t *testing.T) {
 	// Creating extra export, to make sure the correct one is always used.
 	apifixtures.CreateSheriffsSchemaAndExport(t.Context(), t, serviceProviderSheriffsNotUsed, kcpClusterClient, "wild.wild.west", "use the giant spider")
 
-	t.Logf("get the sheriffs apiexport's generated identity hash")
+	t.Logf("wait for the sheriffs apiexport's identity to be valid")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClusterClient.Cluster(sheriffProviderPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
 
-	sheriffExport, err := kcpClusterClient.Cluster(sheriffProviderPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := sheriffExport.Status.IdentityHash
-	t.Logf("Found identity hash: %v", identityHash)
+	t.Logf("Let the sheriffs producer in %v open sheriffs to claims made through the admin user", sheriffProviderPath)
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err, "failed to construct kube cluster client for server")
+	framework.GrantClaim(t.Context(), t, kubeClusterClient, sheriffProviderPath, "wild.wild.west", []string{"sheriffs"}, framework.ClaimKcpAdminSubject())
 
 	t.Logf("Bind sheriffs into %s and create initial sheriff", consumer1Path)
 	apifixtures.BindToExport(t.Context(), t, sheriffProviderPath, "wild.wild.west", consumer1Path, kcpClusterClient)
@@ -611,7 +611,7 @@ func TestAPIExportPermissionClaims(t *testing.T) {
 	createSheriff(t.Context(), t, dynamicClusterClient, consumer2Path, "wild.wild.west", "not-in-vw")
 
 	t.Logf("Create cowboys API Export in %v with permission claims to core resources and sheriffs provided by %v", claimerPath, sheriffProviderPath)
-	setUpServiceProviderWithPermissionClaims(t, dynamicClusterClient, kcpClusterClient, claimerPath, cfg, identityHash)
+	setUpServiceProviderWithPermissionClaims(t, dynamicClusterClient, kcpClusterClient, claimerPath, cfg)
 
 	t.Logf("Bind cowboys from %v to %v and create cowboy", claimerPath, consumer1Path)
 	bindConsumerToProvider(t, consumer1Path, claimerPath, kcpClusterClient, cfg)
@@ -698,18 +698,18 @@ func TestAPIExportPermissionClaims(t *testing.T) {
 	})
 	require.NoError(t, err, "error patching apibinding to accept all claims")
 
-	t.Logf("Waiting for apibinding status to show applied claims for the sheriff's identity")
+	t.Logf("Waiting for apibinding status to show the applied sheriffs claim")
 	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
 		// Get the binding and make sure that observed permission claims are all set.
 		binding, err := kcpClusterClient.Cluster(consumer1Path).ApisV1alpha2().APIBindings().Get(t.Context(), "cowboys", metav1.GetOptions{})
 		require.NoError(t, err)
 		for _, claim := range binding.Status.AppliedPermissionClaims {
-			if claim.IdentityHash == identityHash {
-				return true, "found applied claim for identity"
+			if claim.Group == sheriffsGVR.Group && claim.Resource == sheriffsGVR.Resource {
+				return true, "found applied sheriffs claim"
 			}
 		}
-		return false, "unable to find applied claim for identity"
-	}, wait.ForeverTestTimeout, 100*time.Millisecond, "unable to find applied permission claim for identityHash")
+		return false, "unable to find applied sheriffs claim"
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "unable to find applied permission claim for sheriffs")
 
 	t.Logf("Expecting to eventually see all bindings")
 	require.Eventually(t, func() bool {
@@ -840,8 +840,6 @@ func TestAPIExportPermissionClaims(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Logf("Creating a secret in %s that is covered by the accepted secrets claim", consumer1Path)
-	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
-	require.NoError(t, err)
 	secretsGVR := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 	_, err = kubeClusterClient.Cluster(consumer1Path).CoreV1().Secrets("default").Create(t.Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "claimed-secret"},
@@ -1095,7 +1093,7 @@ func gatherClaimableBuiltInAPIs(t *testing.T, discoveryClient discovery.Discover
 	return internalAPIs, nil
 }
 
-func defaultPermissionsClaims(identityHash string, modifiers ...func([]apisv1alpha2.PermissionClaim)) []apisv1alpha2.PermissionClaim {
+func defaultPermissionsClaims(modifiers ...func([]apisv1alpha2.PermissionClaim)) []apisv1alpha2.PermissionClaim {
 	claims := []apisv1alpha2.PermissionClaim{
 		{
 			GroupResource: apisv1alpha2.GroupResource{Group: "", Resource: "configmaps"},
@@ -1131,7 +1129,6 @@ func defaultPermissionsClaims(identityHash string, modifiers ...func([]apisv1alp
 		},
 		{
 			GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-			IdentityHash:  identityHash,
 			Verbs:         []string{"*"},
 		},
 	}
@@ -1143,10 +1140,10 @@ func defaultPermissionsClaims(identityHash string, modifiers ...func([]apisv1alp
 	return claims
 }
 
-func setUpServiceProviderWithPermissionClaims(t *testing.T, dynamicClusterClient kcpdynamic.ClusterInterface, kcpClients kcpclientset.ClusterInterface, serviceProviderWorkspace logicalcluster.Path, cfg *rest.Config, identityHash string) {
+func setUpServiceProviderWithPermissionClaims(t *testing.T, dynamicClusterClient kcpdynamic.ClusterInterface, kcpClients kcpclientset.ClusterInterface, serviceProviderWorkspace logicalcluster.Path, cfg *rest.Config) {
 	t.Helper()
 
-	setUpServiceProvider(t, dynamicClusterClient, kcpClients, false, serviceProviderWorkspace, cfg, defaultPermissionsClaims(identityHash))
+	setUpServiceProvider(t, dynamicClusterClient, kcpClients, false, serviceProviderWorkspace, cfg, defaultPermissionsClaims())
 }
 
 func setUpServiceProvider(t *testing.T, dynamicClusterClient kcpdynamic.ClusterInterface, kcpClients kcpclientset.ClusterInterface, multipleVersions bool, serviceProviderWorkspace logicalcluster.Path, cfg *rest.Config, claims []apisv1alpha2.PermissionClaim) {

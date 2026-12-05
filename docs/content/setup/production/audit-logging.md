@@ -132,7 +132,6 @@ spec:
   permissionClaims:
     - group: ""
       resource: "events"
-      identityHash: "events"
       verbs: ["get", "list", "watch"]
 EOF
 ```
@@ -159,7 +158,6 @@ spec:
   permissionClaims:
     - group: ""
       resource: "events"
-      identityHash: "events"
       verbs: ["get", "list", "watch"]
       state: Accepted
 EOF

@@ -33,6 +33,7 @@ import (
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	builtinapiexport "github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas/builtin"
 )
 
@@ -172,8 +173,28 @@ func isSystemPrivileged(a admission.Attributes) bool {
 	return false
 }
 
+// ClaimIdentityHashForbiddenMessage is the reason given when a permission claim
+// carries an identityHash while the IdentityAgnosticPermissionClaims feature
+// gate is enabled.
+const ClaimIdentityHashForbiddenMessage = "identityHash must be empty when the IdentityAgnosticPermissionClaims feature gate is enabled: a claim resolves in each consumer workspace through the APIBinding that serves the claimed resource there"
+
 func (e *APIExportAdmission) validatev1alpha2(_ context.Context, a admission.Attributes, ae *apisv1alpha2.APIExport) (err error) {
+	identityAgnostic := kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims)
 	for i, pc := range ae.Spec.PermissionClaims {
+		if identityAgnostic {
+			// Claims resolve per consumer workspace, an identity hash is not
+			// accepted any more.
+			if pc.IdentityHash != "" {
+				return admission.NewForbidden(a,
+					field.Forbidden(
+						field.NewPath("spec").
+							Child("permissionClaims").
+							Index(i).
+							Child("identityHash"),
+						ClaimIdentityHashForbiddenMessage))
+			}
+			continue
+		}
 		if pc.IdentityHash == "" && !e.isBuiltIn(pc.GroupResource) && pc.Group != apis.GroupName {
 			return admission.NewForbidden(a,
 				field.Invalid(

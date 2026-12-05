@@ -42,6 +42,7 @@ import (
 	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/logging"
 )
 
@@ -644,6 +645,13 @@ type permissionClaimMaterialiserReconciler struct {
 //     that controller re-triggers on CRD/APIBinding events, so "materialiser must
 //     succeed first" is achieved by event ordering, not by error propagation here.
 func (r *permissionClaimMaterialiserReconciler) reconcile(ctx context.Context, apiBinding *apisv1alpha2.APIBinding) (reconcileStatus, error) {
+	// Identity-agnostic claims resolve in the consumer workspace through the
+	// APIBinding serving the claimed resource there. That binding's own bound
+	// CRD is all the informers need, so there is nothing to materialise.
+	if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims) {
+		return reconcileStatusContinue, nil
+	}
+
 	logger := klog.FromContext(ctx)
 
 	for _, claim := range apiBinding.Spec.PermissionClaims {

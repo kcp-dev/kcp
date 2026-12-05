@@ -49,8 +49,9 @@ import (
 //   - A producer APIExport "wild.wild.west" exposes the "sheriffs" resource.
 //
 //   - A consumer APIExport "today-cowboys" exposes its own "cowboys" resource
-//     and declares a PermissionClaim against sheriffs (using the producer's
-//     identity hash).
+//     and declares a PermissionClaim against sheriffs. Claims carry no
+//     identity; they resolve per consumer workspace to the identity of the
+//     APIBinding that serves the claimed resource there.
 //
 //   - A consumer workspace, pinned to a non-root shard, binds *only* the
 //     consumer APIExport. No workspace on the consumer's shard ever binds
@@ -63,6 +64,10 @@ import (
 //     shard. The controller fails with
 //     "unable to find informer for wild.wild.west.sheriffs"
 //     and PermissionClaimsApplied stays False with reason InternalError.
+//
+//     With identity-agnostic claims, a claimed resource that nothing binds in
+//     the consumer workspace resolves to nothing; the claim must still be
+//     reported as applied (there are no objects to label).
 func TestAPIBindingPermissionClaimsAppliedAcrossShards(t *testing.T) {
 	t.Parallel()
 	framework.Suite(t, framework.ParallelSuite)
@@ -112,10 +117,6 @@ func TestAPIBindingPermissionClaimsAppliedAcrossShards(t *testing.T) {
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
-	producerExport, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	producerIdentityHash := producerExport.Status.IdentityHash
-	require.NotEmpty(t, producerIdentityHash)
 
 	// Consumer APIExport: own schema (cowboys) + PermissionClaim against sheriffs.
 	t.Logf("Install cowboys APIResourceSchema into %q", providerPath)
@@ -142,7 +143,6 @@ func TestAPIBindingPermissionClaimsAppliedAcrossShards(t *testing.T) {
 			PermissionClaims: []apisv1alpha2.PermissionClaim{
 				{
 					GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-					IdentityHash:  producerIdentityHash,
 					Verbs:         verbs,
 				},
 			},
@@ -166,7 +166,6 @@ func TestAPIBindingPermissionClaimsAppliedAcrossShards(t *testing.T) {
 					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
 						PermissionClaim: apisv1alpha2.PermissionClaim{
 							GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-							IdentityHash:  producerIdentityHash,
 							Verbs:         verbs,
 						},
 						Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true},
