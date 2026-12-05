@@ -311,7 +311,7 @@ func TestConvertV1Alpha2APIBindingToValidV1Alpha1PermissionClaims(t *testing.T) 
 		t.Fatalf("unexpected type %T", converted)
 	}
 
-	var claims []apisv1alpha1.PermissionClaim
+	claims := make([]apisv1alpha1.PermissionClaim, 0, 5)
 	for _, apc := range v1.Spec.PermissionClaims {
 		claims = append(claims, apc.PermissionClaim)
 	}
