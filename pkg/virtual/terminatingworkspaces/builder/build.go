@@ -222,9 +222,9 @@ func BuildVirtualWorkspace(
 				}
 
 				// Fetch the WorkspaceType the terminator originates from. If it
-				// declares terminatorPermissions, evaluate the request in-process
-				// and forward with the controller's identity + synthetic group;
-				// otherwise fall back to owner impersonation.
+				// declares terminatorPermissions, forward with the controller's
+				// identity + synthetic group, the shard authorizes the request
+				// against those rules, otherwise fall back to owner impersonation.
 				// See resolveTerminatorWorkspaceType for the fail-closed policy.
 				wst, lookupErr := resolveTerminatorWorkspaceType(terminator, localWSTIndexer, cachedWSTIndexer)
 				if lookupErr != nil {
@@ -237,10 +237,6 @@ func BuildVirtualWorkspace(
 					caller := authorization.RequestUserInfo(request)
 					if caller == nil {
 						http.Error(writer, "no user information in request context", http.StatusInternalServerError)
-						return
-					}
-					if allowed, reason := authorization.EvaluateLifecyclePermissions(request, caller, wst.Spec.TerminatorPermissions); !allowed {
-						http.Error(writer, fmt.Sprintf("terminator %q denied by terminatorPermissions: %s", terminator, reason), http.StatusForbidden)
 						return
 					}
 

@@ -231,9 +231,9 @@ func BuildVirtualWorkspace(
 				}
 
 				// Fetch the WorkspaceType the initializer originates from. If it
-				// declares initializerPermissions, evaluate the request in-process
-				// against those rules and forward with the controller's own identity
-				// plus a synthetic group; otherwise fall back to owner impersonation.
+				// declares initializerPermissions, forward with the controller's own
+				// identity plus a synthetic group, the shard authorizes the request
+				// against those rules, otherwise fall back to owner impersonation.
 				// See resolveInitializerWorkspaceType for the fail-closed policy.
 				//
 				// TODO(mjudeikis): Fallback should be removed in favor of always requiring
@@ -251,12 +251,6 @@ func BuildVirtualWorkspace(
 						http.Error(writer, "no user information in request context", http.StatusInternalServerError)
 						return
 					}
-					// Evaluate the initializer's permissions. If not allowed, reject the request. If
-					// allowed, forward with the initializer's identity plus a synthetic group that signals.
-					if allowed, reason := authorization.EvaluateLifecyclePermissions(request, caller, wst.Spec.InitializerPermissions); !allowed {
-						http.Error(writer, fmt.Sprintf("initializer %q denied by initializerPermissions: %s", initializer, reason), http.StatusForbidden)
-						return
-					}
 
 					thisCfg := rest.CopyConfig(cfg)
 					extra := map[string][]string{}
@@ -266,8 +260,7 @@ func BuildVirtualWorkspace(
 					thisCfg.Impersonate = rest.ImpersonationConfig{
 						UserName: caller.GetName(),
 						UID:      caller.GetUID(),
-						// Inject the synthetic group so the workspace content authorizer
-						// trusts this request as pre-authorized by the VW. This will be used for auditing.
+						// The synthetic group identifies the request as coming from this initializer.
 						Groups: append([]string{authorization.InitializerGroup(initializer)}, caller.GetGroups()...),
 						Extra:  extra,
 					}
