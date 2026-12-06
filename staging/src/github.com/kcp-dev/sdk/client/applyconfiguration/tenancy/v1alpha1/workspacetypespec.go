@@ -89,21 +89,25 @@ type WorkspaceTypeSpecApplyConfiguration struct {
 	AuthenticationConfigurations []AuthenticationConfigurationReferenceApplyConfiguration `json:"authenticationConfigurations,omitempty"`
 	// initializerPermissions are the RBAC rules granted to initializer controllers when they
 	// access workspace content through the initializing virtual workspace's content proxy.
-	// Rules are evaluated in-process by the VW proxy on each request; no ClusterRole or
+	// Rules are evaluated by the shard on each request; no ClusterRole or
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
 	// When empty (the default), the VW content proxy falls back to impersonating the
 	// workspace owner (full cluster-admin), preserving the historical behavior.
+	// Setting initializer without initializerPermissions is deprecated,
+	// initializerPermissions will become required for initializers.
 	//
 	// Changes take effect immediately for all workspaces of this type.
 	InitializerPermissions []v1.PolicyRule `json:"initializerPermissions,omitempty"`
 	// terminatorPermissions are the RBAC rules granted to terminator controllers when they
 	// access workspace content through the terminating virtual workspace's content proxy.
-	// Rules are evaluated in-process by the VW proxy on each request; no ClusterRole or
+	// Rules are evaluated by the shard on each request; no ClusterRole or
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
 	// When empty (the default), the VW content proxy falls back to impersonating the
 	// workspace owner (full cluster-admin), preserving the historical behavior.
+	// Setting terminator without terminatorPermissions is deprecated,
+	// terminatorPermissions will become required for terminators.
 	//
 	// Changes take effect immediately for all workspaces of this type.
 	TerminatorPermissions []v1.PolicyRule `json:"terminatorPermissions,omitempty"`
