@@ -384,10 +384,11 @@ The authorizers are evaluated in five fixed groups:
 4. **Grant**: User-configurable authorizers, namely the kube RBAC chain
    (`RBAC`) and the configurable authorization webhook (`Webhook`),
    order is configurable via the `--authorization-order` flag.
+   Identities passing through grants are additionally checked to be part
+   of groups named the required-groups annotation on a workspace if set.
 5. **Gate**: Final checks that may restrict access that was granted by
    a pre-grant, RBAC or the authorization webhook.
-   This applies the filter for the required-groups annotation on
-   workspaces and the maximal permission policy of providers.
+   This applies e.g. the maximal permission policy of providers.
 
 `--authorization-order` only selects and orders the grant authorizers. The bypass, pre-gate,
 pre-grant and gate authorizers always run in their fixed position, so an authorization webhook can
