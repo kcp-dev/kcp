@@ -176,7 +176,7 @@ func (s *Authorization) AddFlags(fs *pflag.FlagSet) {
 }
 
 func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Config, kubeInformers, globalKubeInformers kcpkubernetesinformers.SharedInformerFactory, kcpInformers, globalKcpInformers kcpinformers.SharedInformerFactory) error {
-	// authorizers are sorted into four distinct groups:
+	// authorizers are sorted into five distinct groups:
 	// 1. bypass: These _must_ be consulted first and if they Allow
 	//       access MUST be allowed, as they e.g. let system identities
 	//       bypass authorization checks.
@@ -186,12 +186,15 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	//       authorizers, e.g. to validate that a LogicalCluster exists.
 	//       If they Deny access MUST be denied.
 	//       Any other decision is ignored.
-	// 3. grant: These are user configurable. At the time of writing
+	// 3. pre-grant: These are kcp authored grants vital to kcp functionality.
+	//       They may only Allow or NoOpinion.
+	//       If they Allow grants are skipped.
+	// 4. grant: These are user configurable. At the time of writing
 	//       this is kube RBAC and the authz webhook.
 	//       These may Allow or Deny.
 	//       If they Deny access MUST be denied.
 	//       If they Allow or NoOpinion the gates are checked.
-	// 4. gates: These are vital authorization checks for kcp
+	// 5. gates: These are vital authorization checks for kcp
 	//       functionality. E.g. they protect system CRD
 	//       APIExports/-Bindings and enforce the
 	//       MaximalPermissionPolicy.
@@ -244,6 +247,12 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 
 	// pre-gates run before any grant
 	preGate := authz.NewDecorator("pregate-existence", authz.NewLogicalClusterExistenceAuthorizer(getLogicalCluster)).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
+
+
+	// pre-grants are kcp authored grants, they skip grants on Allow
+	// TODO
+	preGrants := []union.NamedAuthorizer{
+	}
 
 	// grants are the configured authorizers.
 	// They may grant or deny access.
@@ -347,6 +356,10 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	if err != nil {
 		return err
 	}
+	preGrantsAuth, err := union.New(preGrants...)
+	if err != nil {
+		return err
+	}
 	grantsAuth, err := union.New(grants...)
 	if err != nil {
 		return err
@@ -367,16 +380,24 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 			return dec, reason, nil
 		}
 
-		// check grants
-		dec, reason, err := grantsAuth.Authorize(ctx, attr)
+		// check pre-grants
+		dec, reason, err := preGrantsAuth.Authorize(ctx, attr)
 		if err != nil {
 			return authorizer.DecisionNoOpinion, reason, err
 		}
-		if dec == authorizer.DecisionDeny {
-			return dec, reason, nil
+
+		// check grants, unless a pre-grant already allowed
+		if dec != authorizer.DecisionAllow {
+			dec, reason, err = grantsAuth.Authorize(ctx, attr)
+			if err != nil {
+				return authorizer.DecisionNoOpinion, reason, err
+			}
+			if dec == authorizer.DecisionDeny {
+				return dec, reason, nil
+			}
 		}
 
-		// grants either Allow or NoOpinion
+		// pre-grants and grants either Allow or NoOpinion
 
 		// gates may still Deny
 		gateDec, gateReason, err := gates.Authorize(ctx, attr)
