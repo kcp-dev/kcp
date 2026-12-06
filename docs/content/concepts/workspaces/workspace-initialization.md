@@ -83,8 +83,8 @@ controller is allowed to do **inside** the workspace it's initializing. There ar
 #### Mode 1 — Declarative scoped permissions (recommended)
 
 Set `spec.initializerPermissions` on the `WorkspaceType` to a list of standard RBAC `PolicyRule`s. The VW content
-proxy evaluates each incoming request against these rules in-process before forwarding to the shard. Allowed
-requests are forwarded with the **controller's own identity**; denied requests are rejected with `403` immediately.
+proxy forwards requests with the **controller's own identity** and the shard authorizes each of them against these
+rules, requests they do not cover are rejected with `403`.
 
 ```yaml
 apiVersion: tenancy.kcp.io/v1alpha1
@@ -116,7 +116,7 @@ Why this is the recommended mode:
 
 ##### How the trust model works
 
-When a request is allowed, the VW forwards it with the controller's identity **plus a synthetic group** of the form:
+The VW forwards a request with the controller's identity **plus a synthetic group** of the form:
 
 ```
 system:kcp:initializer:<initializer-name>
@@ -125,8 +125,9 @@ system:kcp:initializer:<initializer-name>
 For example, an initializer derived from a `WorkspaceType` named `example` in the `root` workspace produces the
 group `system:kcp:initializer:root:example`.
 
-The shard's workspace content authorizer treats the presence of this group as a "pre-authorized by VW" marker and
-allows the request without re-evaluating the permissions. This is safe because clients cannot self-assert these
+The group only identifies the initializer. The shard's authorizer resolves the `WorkspaceType` it names and allows
+the request if its `initializerPermissions` cover it, while the workspace is initializing and has the initializer
+registered. Checks like the maximal permission policy of bound APIs still apply. Clients cannot self-assert these
 groups: the front-proxy's `--authentication-drop-groups` defaults strip `system:kcp:initializer:*` and
 `system:kcp:terminator:*` from every incoming request before any routing happens.
 

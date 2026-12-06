@@ -154,16 +154,19 @@ The `<initializer-path>` / `<terminator-path>` segment is the fully qualified pa
 WorkspaceType the controller is associated with (workspace path joined with the WST
 name), not just the short WST name.
 
-When the workspace content authorizer sees one of these groups it treats the request as **pre-authorized by the
-VW** and delegates to the next authorizer without re-evaluating workspace RBAC. This is what allows initializer
-and terminator controllers with scoped `initializerPermissions` / `terminatorPermissions` (see
-[Workspace Types](../workspaces/workspace-types.md#lifecycle-permissions)) to act with their own identity instead
+The group only identifies the initializer or terminator, it does not authorize anything by itself.
+The shard authorizes every such request against the `initializerPermissions` / `terminatorPermissions` of the
+WorkspaceType the group names (see [Workspace Types](../workspaces/workspace-types.md#lifecycle-permissions)),
+and only while the workspace is in the matching phase and has the initializer or terminator registered.
+This is what allows initializer and terminator controllers to act with their own identity instead
 of impersonating the workspace owner.
+
+These permissions are evaluated in a pre-grant authorizer, meaning they skip user-configurable RBAC and webhook
+but are still gated by structurel authorization checks. See below for
 
 These groups cannot be self-asserted by clients: the front-proxy's `--authentication-drop-groups` defaults strip
 both prefixes (`system:kcp:initializer:*` and `system:kcp:terminator:*`) from every incoming request before any
-routing happens. The only code paths that can inject them are the VW content proxies, which run inside the
-front-proxy process and add the group **after** the in-process RBAC evaluation has already allowed the request.
+routing happens. The only code paths that inject them are the VW content proxies.
 
 ##### Cross-Workspace
 
