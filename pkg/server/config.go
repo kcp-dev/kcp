@@ -78,6 +78,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	bootstrappolicy "github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/pkg/contextmanager"
+	"github.com/kcp-dev/kcp/pkg/endpointslice"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
@@ -859,7 +860,32 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 			}
 		}
 		// Otherwise (no shard client certificate, e.g. an in-process test server) the endpoint URL
-		// points back at this same server, so the loopback config is correct and is kept as-is.
+		// of one of kcp's own virtual workspaces points back at this same server, so the loopback
+		// config is correct for it and is kept as-is.
+
+		// That holds for kcp's own endpoints only. An APIExport may also name an endpoint slice
+		// of a kind its provider defines, and then the URL is whatever the provider wrote: the
+		// shard dials an address chosen by whoever may write that slice. Nothing presented there
+		// may authenticate to kcp when replayed, least of all the loopback bearer token, which is
+		// system:masters. Such an endpoint gets a client certificate at most.
+		foreignVWClientConfig := &rest.Config{}
+		switch {
+		case opts.Extra.VirtualResourceEndpointClientCertFile != "" || opts.Extra.VirtualResourceEndpointCAFile != "":
+			foreignVWClientConfig.TLSClientConfig = rest.TLSClientConfig{
+				CAFile:   opts.Extra.VirtualResourceEndpointCAFile,
+				CertFile: opts.Extra.VirtualResourceEndpointClientCertFile,
+				KeyFile:  opts.Extra.VirtualResourceEndpointClientKeyFile,
+			}
+		case opts.Extra.ShardClientCertFile != "" && opts.Extra.ShardClientKeyFile != "":
+			// Nothing was configured for providers' endpoints: they are reached like the virtual
+			// workspaces are, with the shard's certificate and against the same CA, as before.
+			foreignVWClientConfig.TLSClientConfig = vwClientConfig.TLSClientConfig
+		}
+		vwClientConfigs := endpointslice.ClientConfigs{
+			Own:     vwClientConfig,
+			Foreign: foreignVWClientConfig,
+			OwnURL:  c.ShardVirtualWorkspaceURL,
+		}
 
 		// We need an aggregating version discovery for CRDs that is RESTstorage-aware.
 		// The apiextensions apiserver sources its data from the apiBindingAwareCRDClusterLister.
@@ -873,7 +899,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 			&aggregatingVersionDiscoveryConfig,
 			c.DynamicRESTMapper,
 			c.CacheDynamicClient,
-			vwClientConfig,
+			vwClientConfigs,
 			c.Options.Extra.ShardName,
 			c.ShardVirtualWorkspaceURL,
 			thisShardLabels,
@@ -893,7 +919,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		virtualResourcesConfig.SkipOpenAPIInstallation = true
 		c.VirtualResources, err = virtualresources.NewConfig(
 			&virtualResourcesConfig,
-			vwClientConfig,
+			vwClientConfigs,
 			c.CacheDynamicClient,
 			c.Options.Extra.ShardName,
 			c.ShardVirtualWorkspaceURL,

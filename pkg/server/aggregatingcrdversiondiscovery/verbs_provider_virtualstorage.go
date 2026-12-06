@@ -44,8 +44,9 @@ type virtualStorageVerbsProvider struct {
 }
 
 type virtualStorageClientOptions struct {
-	// Client configuration.
-	VWClientConfig *rest.Config
+	// Client configuration: what to present at the endpoint a slice names,
+	// which depends on whose slice it is.
+	VWClientConfigs endpointslice.ClientConfigs
 
 	// Local shard info.
 	ThisShardName                      shard.Name
@@ -114,7 +115,7 @@ func newVirtualStorageVerbsProvider(
 		return nil, fmt.Errorf("failed to retrieve virtual workspace URL: %v", err)
 	}
 
-	vwCfg := rest.CopyConfig(opts.VWClientConfig)
+	vwCfg := opts.VWClientConfigs.For(sliceKind.Group, vrEndpointURL)
 	vwCfg.Host = vrEndpointURL
 
 	apiResource, err := opts.APIResourceDiscoveryForResource(ctx, vwCfg, vrResource.GroupVersion())
@@ -258,7 +259,7 @@ func newSubresourceVerbsProvider(
 		return nil, fmt.Errorf("failed to retrieve virtual workspace URL: %w", err)
 	}
 
-	vwCfg := rest.CopyConfig(opts.VWClientConfig)
+	vwCfg := opts.VWClientConfigs.For(sliceKind.Group, vrEndpointURL)
 	vwCfg.Host = vrEndpointURL
 
 	apiResources, err := opts.APIResourceDiscoveryForResource(ctx, vwCfg, vrResource.GroupVersion())
