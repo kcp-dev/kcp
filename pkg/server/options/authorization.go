@@ -32,15 +32,18 @@ import (
 	"k8s.io/apiserver/pkg/informerfactoryhack"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/egressselector"
+	"k8s.io/client-go/tools/cache"
 	authzmodes "k8s.io/kubernetes/pkg/kubeapiserver/authorizer/modes"
 	kubeoptions "k8s.io/kubernetes/pkg/kubeapiserver/options"
 
 	kcpkubernetesinformers "github.com/kcp-dev/client-go/informers"
 	"github.com/kcp-dev/logicalcluster/v3"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
+	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
 	authz "github.com/kcp-dev/kcp/pkg/authorization"
+	"github.com/kcp-dev/kcp/pkg/indexers"
 )
 
 type Authorization struct {
@@ -241,17 +244,32 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 			AuthorizerName: "bypass-logicalclustermanagement",
 			Authorizer:     authz.NewDecorator("bypass-logicalclustermanagement", authz.NewLogicalClusterManagementBypassAuthorizer(bootstrapAuth)).AddAuditLogging().AddAnonymization(),
 		},
-		// Allow the synthetic intializing and terminating pre-authorized requests through.
-		union.NamedAuthorizer{AuthorizerName: "bypass-lifecyclegroups", Authorizer: authz.NewLifecycleGroupsAuthorizer(getLogicalCluster)},
 	)
 
 	// pre-gates run before any grant
 	preGate := authz.NewDecorator("pregate-existence", authz.NewLogicalClusterExistenceAuthorizer(getLogicalCluster)).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
+	localWorkspaceTypeIndexer := kcpInformers.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer()
+	globalWorkspaceTypeIndexer := globalKcpInformers.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer()
+	indexers.AddIfNotPresentOrDie(localWorkspaceTypeIndexer, cache.Indexers{
+		indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
+	})
+	indexers.AddIfNotPresentOrDie(globalWorkspaceTypeIndexer, cache.Indexers{
+		indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
+	})
+
+	// WorkspaceTypes of other shards are only visible through the global informers
+	getWorkspaceType := func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error) {
+		return indexers.ByPathAndNameWithFallback[*tenancyv1alpha1.WorkspaceType](tenancyv1alpha1.Resource("workspacetypes"), localWorkspaceTypeIndexer, globalWorkspaceTypeIndexer, path, name)
+	}
 
 	// pre-grants are kcp authored grants, they skip grants on Allow
-	// TODO
 	preGrants := []union.NamedAuthorizer{
+		// Initializers and terminators act according to the permissions their WorkspaceType declares.
+		{
+			AuthorizerName: "pregrant-lifecycle",
+			Authorizer:     authz.NewDecorator("pregrant-lifecycle", authz.NewLifecycleGroupsAuthorizer(getLogicalCluster, getWorkspaceType)).AddAuditLogging().AddAnonymization().AddReasonAnnotation(),
+		},
 	}
 
 	// grants are the configured authorizers.
