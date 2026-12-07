@@ -316,31 +316,10 @@ func NewLocalProxyHandler(defaultHandler http.Handler, additionalMappingsFile st
 			return nil, fmt.Errorf("failed to create path mapping for path %q: %w", m.Path, err)
 		}
 
-		var handler http.Handler
-		p := httputil.NewSingleHostReverseProxy(u)
-		p.Transport = transport
-		p.ErrorLog = logging.NewReverseProxyErrorLog(klog.Background())
-		handler = p
-
-		userHeader := "X-Remote-User"
-		groupHeader := "X-Remote-Group"
-		extraHeaderPrefix := "X-Remote-Extra-"
-		if m.UserHeader != "" {
-			userHeader = m.UserHeader
-		}
-		if m.GroupHeader != "" {
-			groupHeader = m.GroupHeader
-		}
-		if m.ExtraHeaderPrefix != "" {
-			extraHeaderPrefix = m.ExtraHeaderPrefix
-		}
-
-		handler = withProxyAuthHeaders(handler, userHeader, groupHeader, extraHeaderPrefix)
-
 		handlers.Mappings = append(handlers.Mappings, types.HttpHandlerMapping{
 			Weight:  len(m.Path),
 			Path:    m.Path,
-			Handler: handler,
+			Handler: newLocalMappingHandler(m, u, transport),
 		})
 	}
 
@@ -349,24 +328,24 @@ func NewLocalProxyHandler(defaultHandler http.Handler, additionalMappingsFile st
 	return &handlers, nil
 }
 
+// newLocalMappingHandler returns the handler that reverse-proxies the requests
+// of one additional path mapping to its backend, forwarding the authenticated
+// identity in the mapping's request headers.
+func newLocalMappingHandler(m types.PathMapping, backend *url.URL, transport http.RoundTripper) http.Handler {
+	headers := authheaders.ForMapping(m)
+
+	p := httputil.NewSingleHostReverseProxy(backend)
+	// Stamp the identity in the transport, after httputil.ReverseProxy has
+	// removed the hop-by-hop headers the client named in its Connection header.
+	p.Transport = headers.RoundTripper(transport)
+	p.ErrorLog = logging.NewReverseProxyErrorLog(klog.Background())
+	return headers.Guard(p)
+}
+
 func newInsecureTransport() (*http.Transport, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{
 		InsecureSkipVerify: true,
 	}
 	return transport, nil
-}
-
-// withProxyAuthHeaders does client cert termination by extracting the user and groups and
-// passing them through access headers to the shard.
-func withProxyAuthHeaders(delegate http.Handler, userHeader, groupHeader string, extraHeaderPrefix string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if u, ok := request.UserFrom(r.Context()); ok {
-			authheaders.SetAuthHeaders(r.Header, u, userHeader, groupHeader, extraHeaderPrefix)
-		} else {
-			authheaders.ClearAuthHeaders(r.Header, userHeader, groupHeader, extraHeaderPrefix)
-		}
-
-		delegate.ServeHTTP(w, r)
-	}
 }

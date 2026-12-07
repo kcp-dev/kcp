@@ -225,9 +225,8 @@ func setMountProxyHeaders(header http.Header, u user.Info, hops int) {
 	header.Del("Authorization")
 	impersonation.ScrubHeaders(header)
 
-	if u == nil || u.GetName() == user.Anonymous {
-		authheaders.ClearAuthHeaders(header, authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
-		return
+	if u != nil && u.GetName() == user.Anonymous {
+		u = nil
 	}
-	authheaders.SetAuthHeaders(header, u, authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
+	authheaders.Default.Stamp(header, u)
 }

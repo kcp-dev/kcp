@@ -34,11 +34,11 @@ const (
 	uidHeader     = "X-Remote-Uid"
 )
 
-// TestSetAuthHeaders_StripsForgedIdentityHeaders is the regression test for the
+// TestSet_StripsForgedIdentityHeaders is the regression test for the
 // identity-header injection vulnerability: client-supplied X-Remote-* headers
 // must be removed before the authenticated identity is stamped, so a forged
 // value can never be forwarded to a backend that trusts request-header auth.
-func TestSetAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
+func TestSet_StripsForgedIdentityHeaders(t *testing.T) {
 	t.Parallel()
 	forgedWarrant := `{"user":"attacker","groups":["system:masters"]}`
 
@@ -115,7 +115,7 @@ func TestSetAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 				h = http.Header{}
 			}
 
-			SetAuthHeaders(h, tc.user, userHeader, groupHeader, extraPrefix)
+			Default.Set(h, tc.user)
 
 			if got := h.Values(userHeader); !reflect.DeepEqual(got, tc.wantUser) {
 				t.Errorf("user header = %v, want %v", got, tc.wantUser)
@@ -137,25 +137,25 @@ func TestSetAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 	}
 }
 
-func TestClearAuthHeaders_StripsUID(t *testing.T) {
+func TestClear_StripsUID(t *testing.T) {
 	t.Parallel()
 	h := http.Header{uidHeader: {"admin-uid"}}
-	ClearAuthHeaders(h, userHeader, groupHeader, extraPrefix)
+	Default.Clear(h)
 	if v := h.Values(uidHeader); len(v) != 0 {
 		t.Errorf("forged header %q leaked: %v", uidHeader, v)
 	}
 }
 
-// TestSetAuthHeaders_RealExtraIsEncodedAndForwarded confirms the legitimate
+// TestSet_RealExtraIsEncodedAndForwarded confirms the legitimate
 // extras round-trip through the PathEscape encoding the request-header
 // authenticator expects.
-func TestSetAuthHeaders_RealExtraIsEncodedAndForwarded(t *testing.T) {
+func TestSet_RealExtraIsEncodedAndForwarded(t *testing.T) {
 	t.Parallel()
 	h := http.Header{}
-	SetAuthHeaders(h, &userinfo.DefaultInfo{
+	Default.Set(h, &userinfo.DefaultInfo{
 		Name:  "alice",
 		Extra: map[string][]string{"authentication.kcp.io/cluster-name": {"root:org:ws"}},
-	}, userHeader, groupHeader, extraPrefix)
+	})
 
 	const encoded = "X-Remote-Extra-Authentication.kcp.io%2Fcluster-name"
 	if got := h.Values(encoded); !reflect.DeepEqual(got, []string{"root:org:ws"}) {
