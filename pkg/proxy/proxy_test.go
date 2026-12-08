@@ -257,9 +257,10 @@ func TestMappingHandler_CustomHeaderNames(t *testing.T) {
 
 // TestGuard_NoAuthenticatedUser ensures that when no user is in the request
 // context (the proxy did not authenticate the request), the guard still deletes
-// the client's forged identity headers before passing the request on. In the
-// real chain such a request is rejected by WithOptionalAuthentication's failed
-// handler and never reaches a shard mapping; this documents the contract.
+// the client's forged identity headers before passing the request on. This is
+// reachable in the real chain: WithOptionalAuthentication passes a request
+// through unauthenticated when the front-proxy has no authenticator, or when the
+// client presents no certificate and no additional auth method is configured.
 func TestGuard_NoAuthenticatedUser(t *testing.T) {
 	t.Parallel()
 	var served bool
@@ -268,7 +269,7 @@ func TestGuard_NoAuthenticatedUser(t *testing.T) {
 		served = true
 		forwarded = r.Header.Clone()
 	})
-	handler := authheaders.Default.Guard(sink)
+	handler := authheaders.Default().Guard(sink)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://front-proxy/api/v1/secrets", http.NoBody)
 	// No user in context (unauthenticated pass-through). Client forges identity.
