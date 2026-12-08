@@ -19,6 +19,7 @@ package authorizer
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -33,6 +34,7 @@ import (
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
+	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
@@ -144,6 +146,39 @@ func (a *contentAuthorizer) Authorize(ctx context.Context, attr authorizer.Attri
 		if err != nil || binding == nil {
 			return authorizer.DecisionDeny, "could not find suitable APIBinding in target logical cluster", nil //nolint:nilerr // this is on purpose, we want to deny, not return a server error
 		}
+	}
+
+	// Requests from a shard that is forwarding a virtual resource request are allowed
+	// here, without the apiexports/content check below.
+	//
+	// That check is for providers reading the export's content directly. A consumer
+	// reading the resource in its own workspace never has that permission. Its request
+	// was already authorized by the shard, using RBAC in the consumer's workspace, before
+	// the shard forwarded it.
+	//
+	// This is safe because the binding check above still applies: the forwarder can only
+	// read on behalf of a workspace that is bound to this export. If someone points their
+	// own endpoint slice at this virtual workspace, they get nothing that such a binding
+	// would not give them anyway.
+	//
+	// Example: a provider in root:provider exports a cached resource "instances". The
+	// workspace root:consumer binds that export, and alice works there.
+	//
+	//  1. Alice runs "kubectl get instances" in root:consumer.
+	//  2. The shard checks alice's RBAC in root:consumer and allows it.
+	//  3. The shard sees that instances is a virtual resource and forwards the request to
+	//     this virtual workspace, presenting the forwarder certificate.
+	//  4. The checks above pass: the verb is read-only and root:consumer is bound to the
+	//     export.
+	//  5. The caller is the forwarder, so the request is allowed here.
+	//
+	// Without this, step 5 would ask whether the forwarder has apiexports/content in
+	// root:provider. It does not, so every consumer read would be denied.
+	//
+	// If alice calls this virtual workspace directly with her own credentials, she is not
+	// the forwarder and needs apiexports/content like anyone else.
+	if slices.Contains(attr.GetUser().GetGroups(), bootstrap.SystemKcpVirtualResourceForwarderGroup) {
+		return authorizer.DecisionAllow, "forwarded by a shard for a bound virtual resource", nil
 	}
 
 	// Check that the user has apiexports/content permission on the export.
