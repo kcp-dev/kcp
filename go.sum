@@ -146,8 +146,8 @@ github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnr
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
 github.com/kcp-dev/embeddedetcd v1.1.1-0.20260402110232-2cc5c5cce35e h1:nOcf6Id7wozcS2pwoNNmuKqIozAAn/K+0wu3z7xGxE0=
 github.com/kcp-dev/embeddedetcd v1.1.1-0.20260402110232-2cc5c5cce35e/go.mod h1:bv5D/GGLuILI1Y5tZzbBvzOjkdixKS9lM+bbN1vWZTE=
-github.com/kcp-dev/kubernetes v1.37.0-alpha.0.0.20261208135306-c730ad1db254 h1:OEsNZo/HFgoo9T8tR+Gj76Zy+i/b5SHEeGDyF8ExvSc=
-github.com/kcp-dev/kubernetes v1.37.0-alpha.0.0.20261208135306-c730ad1db254/go.mod h1:AFa3aeDT60XGwma3vwcqDzXJNx8csQ9u9r+/NmK7aHE=
+github.com/kcp-dev/kubernetes v1.37.0-alpha.0.0.20261208185615-bf78c353b660 h1:8HT449tyC6vY3EZJSeY784Gh1FKU3Tuscpq/pqXoj1E=
+github.com/kcp-dev/kubernetes v1.37.0-alpha.0.0.20261208185615-bf78c353b660/go.mod h1:AFa3aeDT60XGwma3vwcqDzXJNx8csQ9u9r+/NmK7aHE=
 github.com/kcp-dev/kubernetes/staging/src/k8s.io/api v0.0.0-20261208135306-c730ad1db254 h1:xtbV9CZS1zXFpMQ1GOdcLogRg18A63tb8TXbGjCilH8=
 github.com/kcp-dev/kubernetes/staging/src/k8s.io/api v0.0.0-20261208135306-c730ad1db254/go.mod h1:IjHWT2O66SfysG/Ti8VyFHYvzhNftesoXeffmyprgwc=
 github.com/kcp-dev/kubernetes/staging/src/k8s.io/apiextensions-apiserver v0.0.0-20261208135306-c730ad1db254 h1:sXNfK6XD9fl6a3wQabQUzCMkR+ySy1t6/sLKG7r8mDQ=
