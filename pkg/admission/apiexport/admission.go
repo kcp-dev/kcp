@@ -33,6 +33,7 @@ import (
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 
+	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 	builtinapiexport "github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas/builtin"
 )
 
@@ -172,7 +173,7 @@ func isSystemPrivileged(a admission.Attributes) bool {
 	return false
 }
 
-func (e *APIExportAdmission) validatev1alpha2(_ context.Context, a admission.Attributes, ae *apisv1alpha2.APIExport) (err error) {
+func (e *APIExportAdmission) validatev1alpha2(ctx context.Context, a admission.Attributes, ae *apisv1alpha2.APIExport) (err error) {
 	for i, pc := range ae.Spec.PermissionClaims {
 		if pc.IdentityHash == "" && !e.isBuiltIn(pc.GroupResource) && pc.Group != apis.GroupName {
 			return admission.NewForbidden(a,
@@ -187,8 +188,12 @@ func (e *APIExportAdmission) validatev1alpha2(_ context.Context, a admission.Att
 	}
 
 	for i, rs := range ae.Spec.Resources {
-		if err := validateResourceSchema(rs, field.NewPath("spec").Child("resources").Index(i)); err != nil {
+		path := field.NewPath("spec").Child("resources").Index(i)
+		if err := validateResourceSchema(rs, path); err != nil {
 			return admission.NewForbidden(a, err)
+		}
+		if err := helpers.ValidateRootOnlyGroup(ctx, rs.Group); err != nil {
+			return admission.NewForbidden(a, field.Forbidden(path.Child("group"), err.Error()))
 		}
 	}
 
