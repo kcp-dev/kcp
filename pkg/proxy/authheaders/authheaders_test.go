@@ -18,10 +18,14 @@ package authheaders
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	userinfo "k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/endpoints/request"
 )
 
 const (
@@ -34,11 +38,11 @@ const (
 	uidHeader     = "X-Remote-Uid"
 )
 
-// TestSetAuthHeaders_StripsForgedIdentityHeaders is the regression test for the
+// TestSet_StripsForgedIdentityHeaders is the regression test for the
 // identity-header injection vulnerability: client-supplied X-Remote-* headers
 // must be removed before the authenticated identity is stamped, so a forged
 // value can never be forwarded to a backend that trusts request-header auth.
-func TestSetAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
+func TestSet_StripsForgedIdentityHeaders(t *testing.T) {
 	t.Parallel()
 	forgedWarrant := `{"user":"attacker","groups":["system:masters"]}`
 
@@ -115,7 +119,7 @@ func TestSetAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 				h = http.Header{}
 			}
 
-			SetAuthHeaders(h, tc.user, userHeader, groupHeader, extraPrefix)
+			Default().Set(h, tc.user)
 
 			if got := h.Values(userHeader); !reflect.DeepEqual(got, tc.wantUser) {
 				t.Errorf("user header = %v, want %v", got, tc.wantUser)
@@ -137,28 +141,80 @@ func TestSetAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 	}
 }
 
-func TestClearAuthHeaders_StripsUID(t *testing.T) {
+func TestClear_StripsUID(t *testing.T) {
 	t.Parallel()
 	h := http.Header{uidHeader: {"admin-uid"}}
-	ClearAuthHeaders(h, userHeader, groupHeader, extraPrefix)
+	Default().Clear(h)
 	if v := h.Values(uidHeader); len(v) != 0 {
 		t.Errorf("forged header %q leaked: %v", uidHeader, v)
 	}
 }
 
-// TestSetAuthHeaders_RealExtraIsEncodedAndForwarded confirms the legitimate
-// extras round-trip through the PathEscape encoding the request-header
-// authenticator expects.
-func TestSetAuthHeaders_RealExtraIsEncodedAndForwarded(t *testing.T) {
+// TestSet_RealExtraIsEncodedAndForwarded confirms the legitimate
+// extras round-trip through the %-encoding the request-header authenticator
+// expects.
+func TestSet_RealExtraIsEncodedAndForwarded(t *testing.T) {
 	t.Parallel()
 	h := http.Header{}
-	SetAuthHeaders(h, &userinfo.DefaultInfo{
+	Default().Set(h, &userinfo.DefaultInfo{
 		Name:  "alice",
 		Extra: map[string][]string{"authentication.kcp.io/cluster-name": {"root:org:ws"}},
-	}, userHeader, groupHeader, extraPrefix)
+	})
 
 	const encoded = "X-Remote-Extra-Authentication.kcp.io%2Fcluster-name"
 	if got := h.Values(encoded); !reflect.DeepEqual(got, []string{"root:org:ws"}) {
 		t.Errorf("encoded extra header %q = %v, want [root:org:ws]; full headers=%v", encoded, got, h)
+	}
+}
+
+// TestRoundTripper_ExtraKeyIsLegalHeaderName confirms that an extra key with
+// bytes that are not legal in a header name is stamped as a header the
+// transport sends, and that the request-header authenticator's
+// url.PathUnescape restores the key on the backend.
+func TestRoundTripper_ExtraKeyIsLegalHeaderName(t *testing.T) {
+	t.Parallel()
+
+	var got http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	t.Cleanup(backend.Close)
+
+	client := &http.Client{Transport: Default().RoundTripper(http.DefaultTransport)}
+
+	for _, key := range []string{
+		"authentication.kcp.io/cluster-name",
+		"example.org/a:b",
+		"user@example.org",
+		"k=v",
+		"100%",
+		"with space",
+	} {
+		got = nil
+		ctx := request.WithUser(t.Context(), &userinfo.DefaultInfo{Name: "alice", Extra: map[string][]string{key: {"v"}}})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, backend.URL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Errorf("extra key %q: request not sent: %v", key, err)
+			continue
+		}
+		resp.Body.Close()
+
+		var decoded []string
+		for name := range got {
+			if encoded, ok := strings.CutPrefix(name, extraPrefix); ok {
+				k, err := url.PathUnescape(encoded)
+				if err != nil {
+					t.Errorf("extra key %q: header name %q does not unescape: %v", key, name, err)
+				}
+				decoded = append(decoded, strings.ToLower(k))
+			}
+		}
+		if want := []string{strings.ToLower(key)}; !reflect.DeepEqual(decoded, want) {
+			t.Errorf("extra key %q: backend decoded extra keys %v, want %v", key, decoded, want)
+		}
 	}
 }
