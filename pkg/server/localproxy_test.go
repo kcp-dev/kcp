@@ -19,6 +19,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/kcp-dev/kcp/pkg/index"
+	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
 // TestWithLocalProxy_UnresolvablePathIsRejected is a regression test for an
@@ -105,9 +107,9 @@ func TestWithLocalProxy_BareNameIsForwarded(t *testing.T) {
 	require.Equal(t, "25t3xbr5iceb0155", gotName, "downstream must see the bare cluster name on context")
 }
 
-// TestWithProxyAuthHeaders_StripsForgedIdentityHeaders is the regression test for
+// TestLocalMappingHandler_StripsForgedIdentityHeaders is the regression test for
 // the local-proxy identity-header cleaning.
-func TestWithProxyAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
+func TestLocalMappingHandler_StripsForgedIdentityHeaders(t *testing.T) {
 	t.Parallel()
 	const (
 		userHeader  = "X-Remote-User"
@@ -167,20 +169,8 @@ func TestWithProxyAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var forwarded http.Header
-			sink := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				forwarded = r.Header.Clone()
-			})
-			handler := withProxyAuthHeaders(sink, userHeader, groupHeader, extraPrefix)
-
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://shard/clusters/root:org:ws/api/v1/secrets", http.NoBody)
-			for k, vs := range tc.clientHeaders {
-				for _, v := range vs {
-					req.Header.Add(k, v)
-				}
-			}
-			req = req.WithContext(request.WithUser(req.Context(), tc.user))
-			handler.ServeHTTP(httptest.NewRecorder(), req)
+			code, forwarded := proxyThroughLocalMapping(t, tc.user, tc.clientHeaders)
+			require.Equal(t, http.StatusOK, code)
 
 			require.Equal(t, tc.wantUser, forwarded.Values(userHeader), "user header")
 			require.Equal(t, tc.wantGroups, forwarded.Values(groupHeader), "group header")
@@ -190,4 +180,69 @@ func TestWithProxyAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// proxyThroughLocalMapping sends a request with the given user and inbound
+// client headers through the handler of an additional path mapping to a
+// backend, and returns the response code and the headers the backend received
+// (nil if the request did not reach it).
+func proxyThroughLocalMapping(t *testing.T, user userinfo.Info, clientHeaders http.Header) (int, http.Header) {
+	t.Helper()
+
+	received := make(chan http.Header, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Header.Clone()
+	}))
+	t.Cleanup(backend.Close)
+	backendURL, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+
+	handler := newLocalMappingHandler(types.PathMapping{Path: "/services/", Backend: backend.URL}, backendURL, http.DefaultTransport)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://shard/services/foo/clusters/root:org:ws/api/v1/secrets", http.NoBody)
+	for k, vs := range clientHeaders {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if user != nil {
+		req = req.WithContext(request.WithUser(req.Context(), user))
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	select {
+	case h := <-received:
+		return rec.Code, h
+	default:
+		return rec.Code, nil
+	}
+}
+
+// TestLocalMappingHandler_ConnectionHeaderCannotStripIdentity is the regression
+// test for removing stamped identity headers via hop-by-hop processing: a
+// client that names the identity headers in its Connection header is rejected,
+// and must never make the backend see the user without its extras.
+func TestLocalMappingHandler_ConnectionHeaderCannotStripIdentity(t *testing.T) {
+	t.Parallel()
+
+	sa := &userinfo.DefaultInfo{
+		Name:   "system:serviceaccount:kube-system:generic-garbage-collector",
+		Groups: []string{"system:serviceaccounts", "system:authenticated"},
+		Extra: map[string][]string{
+			"authentication.kcp.io/cluster-name": {"tenant-a"},
+			"authentication.kcp.io/scopes":       {"cluster:tenant-a"},
+		},
+	}
+
+	code, forwarded := proxyThroughLocalMapping(t, sa, http.Header{
+		"Connection": {"X-Remote-Extra-authentication.kcp.io%2Fcluster-name, X-Remote-Extra-authentication.kcp.io%2Fscopes"},
+	})
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Nil(t, forwarded, "request must not reach the backend")
+
+	code, forwarded = proxyThroughLocalMapping(t, sa, http.Header{"Connection": {"keep-alive"}})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, []string{"tenant-a"}, forwarded.Values("X-Remote-Extra-Authentication.kcp.io%2fcluster-name"))
+	require.Equal(t, []string{"cluster:tenant-a"}, forwarded.Values("X-Remote-Extra-Authentication.kcp.io%2fscopes"))
 }
