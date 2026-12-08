@@ -19,11 +19,17 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	userinfo "k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
+
+	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
+	"github.com/kcp-dev/kcp/pkg/proxy/lookup"
+	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
 const (
@@ -35,19 +41,43 @@ const (
 	clusterNameEncodedK = "authentication.kcp.io/cluster-name"
 )
 
-// forwardThroughProxy runs WithProxyAuthHeaders with the given authenticated
-// user (or none, if user is nil) over a request carrying the given inbound
-// client headers, and returns the headers as they would be forwarded to the
-// shard.
+// forwardThroughProxy sends a request with the given authenticated user (or
+// none, if user is nil) and inbound client headers through the handler of a
+// "/" path mapping to a backend, and returns the headers the backend received.
 func forwardThroughProxy(t *testing.T, user userinfo.Info, userHeader, groupHeader, extraPrefix string, clientHeaders http.Header) http.Header {
 	t.Helper()
 
-	var forwarded http.Header
-	sink := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		forwarded = r.Header.Clone()
-	})
+	code, forwarded := proxyThroughMapping(t, types.PathMapping{
+		Path:              "/",
+		UserHeader:        userHeader,
+		GroupHeader:       groupHeader,
+		ExtraHeaderPrefix: extraPrefix,
+	}, user, clientHeaders)
+	if code != http.StatusOK {
+		t.Fatalf("unexpected response code %d", code)
+	}
+	return forwarded
+}
 
-	handler := WithProxyAuthHeaders(sink, userHeader, groupHeader, extraPrefix)
+// proxyThroughMapping sends a request with the given user and inbound client
+// headers through the handler of the given path mapping, backed by a test
+// server, and returns the response code and the headers the backend received
+// (nil if the request did not reach it).
+func proxyThroughMapping(t *testing.T, m types.PathMapping, user userinfo.Info, clientHeaders http.Header) (int, http.Header) {
+	t.Helper()
+
+	received := make(chan http.Header, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Header.Clone()
+	}))
+	t.Cleanup(backend.Close)
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.Backend = backend.URL
+	handler := newMappingHandler(m, backendURL, http.DefaultTransport)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://front-proxy/clusters/root:org:ws/api/v1/secrets", http.NoBody)
 	for k, vs := range clientHeaders {
@@ -55,19 +85,31 @@ func forwardThroughProxy(t *testing.T, user userinfo.Info, userHeader, groupHead
 			req.Header.Add(k, v)
 		}
 	}
+	ctx := req.Context()
 	if user != nil {
-		req = req.WithContext(request.WithUser(req.Context(), user))
+		ctx = request.WithUser(ctx, user)
 	}
+	if isShardMapping(m) {
+		ctx = lookup.WithShardURL(ctx, backendURL)
+	}
+	req = req.WithContext(ctx)
 
-	handler.ServeHTTP(httptest.NewRecorder(), req)
-	return forwarded
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	select {
+	case h := <-received:
+		return rec.Code, h
+	default:
+		return rec.Code, nil
+	}
 }
 
-// TestWithProxyAuthHeaders_StripsForgedIdentityHeaders is the regression test for
+// TestMappingHandler_StripsForgedIdentityHeaders is the regression test for
 // the front-proxy identity-header injection vulnerability: a client that
 // authenticates by a non-request-header method must not be able to smuggle
 // X-Remote-* headers through to the shard.
-func TestWithProxyAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
+func TestMappingHandler_StripsForgedIdentityHeaders(t *testing.T) {
 	t.Parallel()
 	forgedWarrant := `{"user":"attacker","groups":["system:masters"]}`
 
@@ -161,10 +203,10 @@ func TestWithProxyAuthHeaders_StripsForgedIdentityHeaders(t *testing.T) {
 	}
 }
 
-// TestWithProxyAuthHeaders_StripsCaseInsensitiveExtraPrefix ensures the extra
+// TestMappingHandler_StripsCaseInsensitiveExtraPrefix ensures the extra
 // header strip matches the prefix case-insensitively, the same as the upstream
 // requestheader authenticator that consumes the headers on the shard.
-func TestWithProxyAuthHeaders_StripsCaseInsensitiveExtraPrefix(t *testing.T) {
+func TestMappingHandler_StripsCaseInsensitiveExtraPrefix(t *testing.T) {
 	t.Parallel()
 	// Note: net/http canonicalizes header keys, but the configured prefix could
 	// differ in case from the canonical form; ensure we still strip.
@@ -176,15 +218,15 @@ func TestWithProxyAuthHeaders_StripsCaseInsensitiveExtraPrefix(t *testing.T) {
 		},
 	)
 	for k, v := range got {
-		if k != defaultUserHeader && k != defaultGroupHeader {
+		if strings.HasPrefix(strings.ToLower(k), strings.ToLower(defaultExtraPrefix)) {
 			t.Errorf("unexpected leaked header %q = %v", k, v)
 		}
 	}
 }
 
-// TestWithProxyAuthHeaders_CustomHeaderNames ensures forged headers are stripped
+// TestMappingHandler_CustomHeaderNames ensures forged headers are stripped
 // when the mapping configures non-default header names.
-func TestWithProxyAuthHeaders_CustomHeaderNames(t *testing.T) {
+func TestMappingHandler_CustomHeaderNames(t *testing.T) {
 	t.Parallel()
 	const (
 		userHeader  = "X-Custom-User"
@@ -212,14 +254,13 @@ func TestWithProxyAuthHeaders_CustomHeaderNames(t *testing.T) {
 	}
 }
 
-// TestWithProxyAuthHeaders_NoAuthenticatedUser ensures that when no user is in
-// the request context (the proxy did not authenticate the request), the handler
-// passes through without stamping. The inbound forged headers are left as-is
-// here because WithProxyAuthHeaders only stamps for authenticated requests; in
-// the real chain such a request is rejected by WithOptionalAuthentication's
-// failed handler and never reaches a shard mapping. This documents that
-// contract.
-func TestWithProxyAuthHeaders_NoAuthenticatedUser(t *testing.T) {
+// TestGuard_NoAuthenticatedUser ensures that when no user is in the request
+// context (the proxy did not authenticate the request), the guard still deletes
+// the client's forged identity headers before passing the request on. This is
+// reachable in the real chain: WithOptionalAuthentication passes a request
+// through unauthenticated when the front-proxy has no authenticator, or when the
+// client presents no certificate and no additional auth method is configured.
+func TestGuard_NoAuthenticatedUser(t *testing.T) {
 	t.Parallel()
 	var served bool
 	var forwarded http.Header
@@ -227,7 +268,7 @@ func TestWithProxyAuthHeaders_NoAuthenticatedUser(t *testing.T) {
 		served = true
 		forwarded = r.Header.Clone()
 	})
-	handler := WithProxyAuthHeaders(sink, defaultUserHeader, defaultGroupHeader, defaultExtraPrefix)
+	handler := authheaders.Default().Guard(sink)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://front-proxy/api/v1/secrets", http.NoBody)
 	// No user in context (unauthenticated pass-through). Client forges identity.
@@ -247,5 +288,62 @@ func TestWithProxyAuthHeaders_NoAuthenticatedUser(t *testing.T) {
 	}
 	if v := forwarded.Values(warrantExtraHeader); len(v) != 0 {
 		t.Errorf("forged warrant extra header leaked to shard: %v", v)
+	}
+}
+
+// TestMappingHandler_ConnectionHeaderCannotStripIdentity is the regression test
+// for removing stamped identity headers via hop-by-hop processing: a client
+// that names identity headers in its Connection header makes
+// httputil.ReverseProxy delete them from the outbound request. Without the
+// authentication.kcp.io/cluster-name extra, the shard treats a service account
+// of one workspace as local to whatever workspace the request names.
+func TestMappingHandler_ConnectionHeaderCannotStripIdentity(t *testing.T) {
+	t.Parallel()
+
+	sa := &userinfo.DefaultInfo{
+		Name:   "system:serviceaccount:kube-system:generic-garbage-collector",
+		Groups: []string{"system:serviceaccounts", "system:authenticated"},
+		Extra: map[string][]string{
+			"authentication.kcp.io/cluster-name": {"tenant-a"},
+			"authentication.kcp.io/scopes":       {"cluster:tenant-a"},
+		},
+	}
+	clusterNameHeader := "X-Remote-Extra-Authentication.kcp.io%2fcluster-name"
+	scopesHeader := "X-Remote-Extra-Authentication.kcp.io%2fscopes"
+
+	for _, path := range []string{"/", "/clusters/"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			m := types.PathMapping{Path: path}
+
+			for _, connection := range []string{
+				"X-Remote-Extra-authentication.kcp.io%2Fcluster-name, X-Remote-Extra-authentication.kcp.io%2Fscopes",
+				"keep-alive,x-remote-extra-authentication.kcp.io%2fcluster-name",
+				"X-Remote-User",
+				"X-Remote-Group",
+				"X-Remote-Uid",
+				"Authorization",
+				"Impersonate-User",
+			} {
+				code, forwarded := proxyThroughMapping(t, m, sa, http.Header{"Connection": {connection}})
+				if code != http.StatusBadRequest {
+					t.Errorf("Connection %q: response code %d, want %d", connection, code, http.StatusBadRequest)
+				}
+				if forwarded != nil {
+					t.Errorf("Connection %q: request reached the backend with headers %v", connection, forwarded)
+				}
+			}
+
+			code, forwarded := proxyThroughMapping(t, m, sa, http.Header{"Connection": {"keep-alive"}})
+			if code != http.StatusOK {
+				t.Fatalf("response code %d, want %d", code, http.StatusOK)
+			}
+			if v := forwarded.Values(clusterNameHeader); !reflect.DeepEqual(v, []string{"tenant-a"}) {
+				t.Errorf("cluster-name extra = %v, want [tenant-a]", v)
+			}
+			if v := forwarded.Values(scopesHeader); !reflect.DeepEqual(v, []string{"cluster:tenant-a"}) {
+				t.Errorf("scopes extra = %v, want [cluster:tenant-a]", v)
+			}
+		})
 	}
 }
