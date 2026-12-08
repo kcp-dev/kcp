@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -1865,7 +1866,15 @@ func (s *Server) installGarbageCollectorController(ctx context.Context, config *
 		return err
 	}
 
-	metadataClient, err := kcpmetadata.NewForConfig(config)
+	gcHTTPClient, err := rest.HTTPClientFor(config)
+	if err != nil {
+		return err
+	}
+	gcHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return fmt.Errorf("unexpected redirect to %q", req.URL.String())
+	}
+
+	metadataClient, err := kcpmetadata.NewForConfigAndClient(config, gcHTTPClient)
 	if err != nil {
 		return err
 	}
