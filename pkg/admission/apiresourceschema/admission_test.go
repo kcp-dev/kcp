@@ -28,6 +28,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/admission/helpers"
@@ -54,6 +55,7 @@ func TestValidate(t *testing.T) {
 	tests := []struct {
 		name           string
 		attr           admission.Attributes
+		cluster        logicalcluster.Name
 		expectedErrors []string
 	}{
 		{
@@ -271,6 +273,108 @@ spec:
 				"spec.versions[0].selectableFields: Invalid value: \"\": may only be set when `version.schema.openAPIV3Schema` is not included",
 			},
 		},
+		{
+			name: "cache.kcp.io is rejected outside root",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: july.things.cache.kcp.io
+spec:
+  group: cache.kcp.io
+  names:
+    plural: things
+    singular: thing
+    kind: Thing
+    listKind: ThingList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			cluster: "root:org",
+			expectedErrors: []string{
+				"spec.group: Forbidden: cache.kcp.io is a reserved group",
+			},
+		},
+		{
+			name: "sub-groups of cache.kcp.io are rejected outside root",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: july.things.my.cache.kcp.io
+spec:
+  group: my.cache.kcp.io
+  names:
+    plural: things
+    singular: thing
+    kind: Thing
+    listKind: ThingList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			cluster: "root:org",
+			expectedErrors: []string{
+				"spec.group: Forbidden: my.cache.kcp.io is a reserved group",
+			},
+		},
+		{
+			name: "cache.kcp.io is allowed in root",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: july.things.cache.kcp.io
+spec:
+  group: cache.kcp.io
+  names:
+    plural: things
+    singular: thing
+    kind: Thing
+    listKind: ThingList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			cluster: "root",
+		},
+		{
+			name: "a group merely ending in cache.kcp.io is allowed outside root",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: july.things.mycache.kcp.io
+spec:
+  group: mycache.kcp.io
+  names:
+    plural: things
+    singular: thing
+    kind: Thing
+    listKind: ThingList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			cluster: "root:org",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -278,7 +382,11 @@ spec:
 			o := &apiResourceSchemaValidation{
 				Handler: admission.NewHandler(admission.Create, admission.Update),
 			}
-			ctx := request.WithCluster(context.Background(), request.Cluster{Name: "root:org"})
+			cluster := tt.cluster
+			if cluster.Empty() {
+				cluster = "root:org"
+			}
+			ctx := request.WithCluster(context.Background(), request.Cluster{Name: cluster})
 			err := o.Validate(ctx, tt.attr, nil)
 			wantErr := len(tt.expectedErrors) > 0
 			if (err != nil) != wantErr {
