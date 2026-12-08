@@ -125,7 +125,7 @@ func TestImpersonationThroughVirtualWorkspace(t *testing.T) {
 		servedAs = nil
 
 		const path = "/apis/wildwest.dev/v1alpha1/cowboys"
-		req := httptest.NewRequest(http.MethodGet, path, http.NoBody)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
 		if impersonate != "" {
 			req.Header.Set(authenticationv1.ImpersonateUserHeader, impersonate)
 		}
