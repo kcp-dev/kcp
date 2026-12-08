@@ -424,13 +424,8 @@ func newVirtualResourceHandler(cfg *rest.Config, vwURL, clusterNameOrWildcard st
 			//
 			// Stamping strips any inbound copies first, so a client cannot assert
 			// an identity by setting the headers itself.
-			if user, ok := genericapirequest.UserFrom(r.Out.Context()); ok {
-				authheaders.SetAuthHeaders(r.Out.Header, user,
-					authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
-			} else {
-				authheaders.ClearAuthHeaders(r.Out.Header,
-					authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
-			}
+			user, _ := genericapirequest.UserFrom(r.Out.Context())
+			authheaders.Default().Stamp(r.Out.Header, user)
 		},
 	}
 

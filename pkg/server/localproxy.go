@@ -182,22 +182,28 @@ func WithLocalProxy(
 				return
 			}
 			logger.WithValues("from", path, "to", r.URL).V(4).Info("mounting cluster")
-			proxy := httputil.NewSingleHostReverseProxy(u)
-			if mountProxyTransport != nil {
-				// Present a requestheader-CA-signed client certificate so the front-proxy
-				// authenticates the forwarded identity headers instead of clearing them.
-				proxy.Transport = mountProxyTransport
-			} else {
+
+			// Present a requestheader-CA-signed client certificate so the front-proxy
+			// authenticates the forwarded identity headers instead of clearing them.
+			transport := mountProxyTransport
+			if transport == nil {
 				// TODO(mjudeikis): remove this once we have a real cert wired in dev mode
-				proxy.Transport = &http.Transport{
+				transport = &http.Transport{
 					TLSClientConfig: &tls.Config{
 						InsecureSkipVerify: true,
 					},
 				}
 			}
 
-			setMountProxyAuthHeaders(req, mountAuthenticator)
-			proxy.ServeHTTP(w, req)
+			// The identity the shard authenticated is stamped in the transport,
+			// after httputil.ReverseProxy has removed the hop-by-hop headers the
+			// client named in its Connection header.
+			headers := authheaders.Default()
+			proxy := httputil.NewSingleHostReverseProxy(u)
+			proxy.Transport = headers.RoundTripper(transport)
+
+			mountCtx := request.WithUser(ctx, mountProxyUser(req, mountAuthenticator))
+			headers.Guard(proxy).ServeHTTP(w, req.WithContext(mountCtx))
 			return
 		}
 
@@ -294,36 +300,29 @@ func NewLocalProxyHandler(defaultHandler http.Handler, additionalMappingsFile st
 			return nil, fmt.Errorf("failed to create path mapping for path %q: %w", m.Path, err)
 		}
 
-		var handler http.Handler
-		p := httputil.NewSingleHostReverseProxy(u)
-		p.Transport = transport
-		handler = p
-
-		userHeader := "X-Remote-User"
-		groupHeader := "X-Remote-Group"
-		extraHeaderPrefix := "X-Remote-Extra-"
-		if m.UserHeader != "" {
-			userHeader = m.UserHeader
-		}
-		if m.GroupHeader != "" {
-			groupHeader = m.GroupHeader
-		}
-		if m.ExtraHeaderPrefix != "" {
-			extraHeaderPrefix = m.ExtraHeaderPrefix
-		}
-
-		handler = withProxyAuthHeaders(handler, userHeader, groupHeader, extraHeaderPrefix)
-
 		handlers.Mappings = append(handlers.Mappings, types.HttpHandlerMapping{
 			Weight:  len(m.Path),
 			Path:    m.Path,
-			Handler: handler,
+			Handler: newLocalMappingHandler(m, u, transport),
 		})
 	}
 
 	handlers.Mappings.Sort()
 
 	return &handlers, nil
+}
+
+// newLocalMappingHandler returns the handler that reverse-proxies the requests
+// of one additional path mapping to its backend, forwarding the authenticated
+// identity in the mapping's request headers.
+func newLocalMappingHandler(m types.PathMapping, backend *url.URL, transport http.RoundTripper) http.Handler {
+	headers := authheaders.ForMapping(m)
+
+	p := httputil.NewSingleHostReverseProxy(backend)
+	// Stamp the identity in the transport, after httputil.ReverseProxy has
+	// removed the hop-by-hop headers the client named in its Connection header.
+	p.Transport = headers.RoundTripper(transport)
+	return headers.Guard(p)
 }
 
 func newInsecureTransport() (*http.Transport, error) {
@@ -334,8 +333,10 @@ func newInsecureTransport() (*http.Transport, error) {
 	return transport, nil
 }
 
-// setMountProxyAuthHeaders replaces any inbound identity headers on a request
-// for a mounted workspace with the identity the shard itself authenticated.
+// mountProxyUser returns the identity the shard itself authenticated for a
+// request for a mounted workspace, or nil if there is none. The identity
+// headers forwarded to the mount target are stamped from it, replacing any
+// inbound copies.
 //
 // The mount branch of WithLocalProxy runs before the shard's authentication
 // filter, so inbound X-Remote-* headers are attacker-controlled until proven
@@ -348,30 +349,16 @@ func newInsecureTransport() (*http.Transport, error) {
 // Anonymous and unauthenticated requests are forwarded without identity
 // headers, so that credentials only the mount target can verify (e.g. a
 // bearer token) are still evaluated there.
-func setMountProxyAuthHeaders(req *http.Request, authn authenticator.Request) {
-	if authn != nil {
-		// Authenticate a clone: authenticators mutate the request (e.g. the bearer
-		// token authenticator deletes the Authorization header on success), but the
-		// mount target may need those credentials to authenticate the request itself.
-		resp, ok, err := authn.AuthenticateRequest(req.Clone(req.Context()))
-		if err == nil && ok && resp.User != nil && resp.User.GetName() != user.Anonymous {
-			authheaders.SetAuthHeaders(req.Header, resp.User, authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
-			return
-		}
+func mountProxyUser(req *http.Request, authn authenticator.Request) user.Info {
+	if authn == nil {
+		return nil
 	}
-	authheaders.ClearAuthHeaders(req.Header, authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
-}
-
-// withProxyAuthHeaders does client cert termination by extracting the user and groups and
-// passing them through access headers to the shard.
-func withProxyAuthHeaders(delegate http.Handler, userHeader, groupHeader string, extraHeaderPrefix string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if u, ok := request.UserFrom(r.Context()); ok {
-			authheaders.SetAuthHeaders(r.Header, u, userHeader, groupHeader, extraHeaderPrefix)
-		} else {
-			authheaders.ClearAuthHeaders(r.Header, userHeader, groupHeader, extraHeaderPrefix)
-		}
-
-		delegate.ServeHTTP(w, r)
+	// Authenticate a clone: authenticators mutate the request (e.g. the bearer
+	// token authenticator deletes the Authorization header on success), but the
+	// mount target may need those credentials to authenticate the request itself.
+	resp, ok, err := authn.AuthenticateRequest(req.Clone(req.Context()))
+	if err != nil || !ok || resp.User == nil || resp.User.GetName() == user.Anonymous {
+		return nil
 	}
+	return resp.User
 }
