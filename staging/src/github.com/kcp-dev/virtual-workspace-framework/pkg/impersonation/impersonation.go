@@ -89,3 +89,17 @@ func isImpersonationHeader(key string) bool {
 	}
 	return strings.HasPrefix(key, strings.ToLower(authenticationv1.ImpersonateUserExtraHeaderPrefix))
 }
+
+// IsAuthorizationVerb reports whether verb is one the apiserver's impersonation
+// filter uses to ask an authorizer whether a requestor may impersonate someone:
+// the legacy "impersonate" verb, and the constrained impersonation verbs
+// "impersonate:<mode>" and "impersonate-on:<mode>:<verb>".
+//
+// An authorizer that wants to refuse impersonation has to refuse all of them.
+// Matching the legacy verb alone is not enough, as the filter tries the
+// constrained modes first and only falls back to the legacy one.
+func IsAuthorizationVerb(verb string) bool {
+	return verb == "impersonate" ||
+		strings.HasPrefix(verb, "impersonate:") ||
+		strings.HasPrefix(verb, "impersonate-on:")
+}
