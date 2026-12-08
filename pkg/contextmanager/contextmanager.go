@@ -40,6 +40,18 @@ func (m *Manager[K]) Context(parent context.Context, key K) (context.Context, co
 	keyCtx, _ := m.rc.context(key.String())
 
 	ctx, cancel := context.WithCancelCause(parent)
+
+	// context.AfterFunc runs its function in a new goroutine, even when
+	// keyCtx is already cancelled. Without this check a request for a
+	// cancelled key would start with a live context and only be cancelled
+	// once that goroutine gets scheduled, leaving a window in which handlers
+	// run and writes can be committed. Callers rely on a cancelled key
+	// yielding a context that is cancelled from the start.
+	if keyCtx.Err() != nil {
+		cancel(context.Cause(keyCtx))
+		return ctx, func() {}
+	}
+
 	stop := context.AfterFunc(keyCtx, func() {
 		cancel(context.Cause(keyCtx))
 	})
