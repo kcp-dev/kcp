@@ -56,7 +56,7 @@ func TestContextCancelledWhileInUse(t *testing.T) {
 	reason := errors.New("gone")
 
 	ctx, cleanup := mgr.Context(context.Background(), key)
-	defer cleanup()
+	t.Cleanup(cleanup)
 	require.NoError(t, ctx.Err())
 
 	mgr.Cancel(key, reason)
@@ -66,6 +66,6 @@ func TestContextCancelledWhileInUse(t *testing.T) {
 	// Deleting the entry gives later callers a fresh, live context.
 	mgr.Delete(key, reason)
 	fresh, cleanupFresh := mgr.Context(context.Background(), key)
-	defer cleanupFresh()
+	t.Cleanup(cleanupFresh)
 	require.NoError(t, fresh.Err())
 }
