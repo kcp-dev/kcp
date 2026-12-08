@@ -228,5 +228,5 @@ func setMountProxyHeaders(header http.Header, u user.Info, hops int) {
 	if u != nil && u.GetName() == user.Anonymous {
 		u = nil
 	}
-	authheaders.Default.Stamp(header, u)
+	authheaders.Default().Stamp(header, u)
 }

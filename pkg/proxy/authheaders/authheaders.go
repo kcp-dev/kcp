@@ -31,7 +31,6 @@ package authheaders
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	utilnet "k8s.io/apimachinery/pkg/util/net"
@@ -62,18 +61,20 @@ type Headers struct {
 	ExtraPrefix string
 }
 
-// Default is the set of identity headers kcp's shards and virtual workspace
-// servers trust by default.
-var Default = Headers{
-	User:        DefaultUserHeader,
-	Group:       DefaultGroupHeader,
-	ExtraPrefix: DefaultExtraHeaderPrefix,
+// Default returns the set of identity headers kcp's shards and virtual
+// workspace servers trust by default.
+func Default() Headers {
+	return Headers{
+		User:        DefaultUserHeader,
+		Group:       DefaultGroupHeader,
+		ExtraPrefix: DefaultExtraHeaderPrefix,
+	}
 }
 
 // ForMapping returns the identity headers configured for a path mapping, with
-// Default for the ones it leaves unset.
+// the defaults for the ones it leaves unset.
 func ForMapping(m types.PathMapping) Headers {
-	h := Default
+	h := Default()
 	if m.UserHeader != "" {
 		h.User = m.UserHeader
 	}
@@ -116,11 +117,39 @@ func (h Headers) Set(header http.Header, user userinfo.Info) {
 	for k, values := range user.GetExtra() {
 		// Key must be encoded to enable e.g authentication.kcp.io/cluster-name
 		// This is decoded in the RequestHeader auth handler.
-		encodedKey := url.PathEscape(k)
+		encodedKey := headerKeyEscape(k)
 		for _, v := range values {
 			header.Add(h.ExtraPrefix+encodedKey, v)
 		}
 	}
+}
+
+// headerKeyEscape %-encodes every byte of an extra key that is not legal in an
+// HTTP header name, and '%' itself, so that the request-header authenticator's
+// url.PathUnescape restores the key. It is a copy of the unexported
+// headerKeyEscape that k8s.io/client-go/transport.SetAuthProxyHeaders uses.
+// url.PathEscape is not a substitute: it leaves ':', '@' and '=' as they are,
+// and the transport refuses to send a header whose name contains one of them.
+func headerKeyEscape(key string) string {
+	buf := strings.Builder{}
+	for i := range len(key) {
+		b := key[i]
+		if !legalHeaderKeyByte(b) || b == '%' {
+			fmt.Fprintf(&buf, "%%%02X", b)
+			continue
+		}
+		buf.WriteByte(b)
+	}
+	return buf.String()
+}
+
+// legalHeaderKeyByte reports whether b is an RFC 7230 token character.
+func legalHeaderKeyByte(b byte) bool {
+	switch {
+	case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9':
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~", b) >= 0
 }
 
 // Stamp is Set for a user that may be nil (no authenticated user): then it only
@@ -138,10 +167,11 @@ func (h Headers) Stamp(header http.Header, user userinfo.Info) {
 // headers, Authorization, or an Impersonate-* header.
 //
 // httputil.ReverseProxy deletes every header the client lists in Connection
-// (hop-by-hop processing) from the outbound request. A client must not be able
-// to use that to remove identity headers a proxy stamped, e.g. the
-// authentication.kcp.io/cluster-name extra that ties a service account to its
-// home workspace. No legitimate client names these headers in Connection.
+// (hop-by-hop processing) from the outbound request. The identity headers are
+// stamped after that, in the proxy's Rewrite or transport, so a client cannot
+// remove them this way. Rejecting such a request is defense in depth: it keeps
+// that true for a proxy that stamps too early, and no legitimate client names
+// these headers in Connection.
 func (h Headers) protectedHeaderNamedInConnection(header http.Header) (string, bool) {
 	lowerExtraPrefix := strings.ToLower(h.ExtraPrefix)
 	for _, value := range header.Values("Connection") {

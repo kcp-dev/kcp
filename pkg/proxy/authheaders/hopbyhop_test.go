@@ -53,7 +53,7 @@ func TestProtectedHeaderNamedInConnection(t *testing.T) {
 		for _, v := range tc.connection {
 			h.Add("Connection", v)
 		}
-		got, ok := Default.protectedHeaderNamedInConnection(h)
+		got, ok := Default().protectedHeaderNamedInConnection(h)
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("Connection %q: got (%q, %v), want %q", tc.connection, got, ok, tc.want)
 		}
@@ -78,7 +78,7 @@ func TestRoundTripper_SurvivesHopByHopRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	transport := Default.RoundTripper(http.DefaultTransport)
+	transport := Default().RoundTripper(http.DefaultTransport)
 	directorProxy := httputil.NewSingleHostReverseProxy(backendURL)
 	directorProxy.Transport = transport
 	rewriteProxy := &httputil.ReverseProxy{

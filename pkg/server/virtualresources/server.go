@@ -428,7 +428,7 @@ func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clus
 			// Stamping strips any inbound copies first, so a client cannot assert
 			// an identity by setting the headers itself.
 			user, _ := genericapirequest.UserFrom(r.Out.Context())
-			authheaders.Default.Stamp(r.Out.Header, user)
+			authheaders.Default().Stamp(r.Out.Header, user)
 		},
 	}
 
