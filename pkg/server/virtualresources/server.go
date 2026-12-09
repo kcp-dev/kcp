@@ -349,7 +349,11 @@ func (s *Server) handleResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vrHandler, err := newVirtualResourceHandler(klog.FromContext(ctx), s.Extra.VWClientConfig, vrEndpointURL, clusterNameOrWildcard.String(), inboundHops, httpstream.IsUpgradeRequest(r))
+	// Who the shard is to the endpoint depends on whose endpoint it is: the
+	// slice names the URL, and a slice that is not kcp's own is written by the
+	// provider.
+	vwClientConfig := s.Extra.VWClientConfigs.For(ptr.Deref(virtualStorage.Reference.APIGroup, ""), vrEndpointURL)
+	vrHandler, err := newVirtualResourceHandler(klog.FromContext(ctx), vwClientConfig, vrEndpointURL, clusterNameOrWildcard.String(), inboundHops, httpstream.IsUpgradeRequest(r))
 	if err != nil {
 		utilruntime.HandleError(err)
 		responsewriters.ErrorNegotiated(
@@ -504,6 +508,10 @@ func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clus
 		ErrorLog:  logging.NewReverseProxyErrorLog(logger),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(scopedURL)
+			// The caller's credential is for this shard and stops here. The
+			// endpoint learns who asked from the identity headers below, and
+			// authenticates the shard by what the transport presents.
+			r.Out.Header.Del("Authorization")
 			hops.SetHeader(r.Out.Header, inboundHops+1)
 			// Say who asked.
 			//

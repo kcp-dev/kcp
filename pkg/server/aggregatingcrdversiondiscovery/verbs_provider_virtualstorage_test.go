@@ -35,6 +35,7 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 
 	"github.com/kcp-dev/kcp/pkg/cache/client/shard"
+	"github.com/kcp-dev/kcp/pkg/endpointslice"
 )
 
 func Test_newVirtualStorageVerbsProvider(t *testing.T) {
@@ -62,7 +63,7 @@ func Test_newVirtualStorageVerbsProvider(t *testing.T) {
 	}{
 		"resource not in VW": {
 			opts: &virtualStorageClientOptions{
-				VWClientConfig: &rest.Config{},
+				VWClientConfigs: endpointslice.ClientConfigs{Own: &rest.Config{}, Foreign: &rest.Config{}},
 				APIResourceDiscoveryForResource: func(_ context.Context, _ *rest.Config, groupVersion schema.GroupVersion) (*metav1.APIResourceList, error) {
 					return &metav1.APIResourceList{
 						APIResources: []metav1.APIResource{},
@@ -165,7 +166,7 @@ func Test_newVirtualStorageVerbsProvider(t *testing.T) {
 		},
 		"resource with verbs in VW": {
 			opts: &virtualStorageClientOptions{
-				VWClientConfig: &rest.Config{},
+				VWClientConfigs: endpointslice.ClientConfigs{Own: &rest.Config{}, Foreign: &rest.Config{}},
 				APIResourceDiscoveryForResource: func(_ context.Context, _ *rest.Config, groupVersion schema.GroupVersion) (*metav1.APIResourceList, error) {
 					return &metav1.APIResourceList{
 						APIResources: []metav1.APIResource{

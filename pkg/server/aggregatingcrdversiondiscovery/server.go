@@ -114,7 +114,7 @@ func NewServer(c CompletedConfig, delegationTarget genericapiserver.DelegationTa
 				)
 			},
 			virtualStorageClientOptions: &virtualStorageClientOptions{
-				VWClientConfig:                     c.Extra.VWClientConfig,
+				VWClientConfigs:                    c.Extra.VWClientConfigs,
 				ThisShardName:                      shard.Name(c.Extra.ShardName),
 				ThisShardVirtualWorkspaceURLGetter: c.Extra.ShardVirtualWorkspaceURLGetter,
 				ThisShardLabels:                    c.Extra.ThisShardLabels,
