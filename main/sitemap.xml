@@ -130,6 +130,9 @@
         <loc>https://docs.kcp.io/kcp/main/contributing/guides/replicate-new-resource/</loc>
       </url>
       <url>
+        <loc>https://docs.kcp.io/kcp/main/contributing/guides/update-kubernetes-pointers/</loc>
+      </url>
+      <url>
         <loc>https://docs.kcp.io/kcp/main/contributing/monorepo/</loc>
       </url>
       <url>
