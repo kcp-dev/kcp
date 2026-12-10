@@ -7,7 +7,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - make
             - verify-boilerplate
@@ -27,7 +27,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - make
             - verify-codegen
@@ -44,7 +44,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - make
             - lint
@@ -110,7 +110,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - make
             - test
@@ -131,7 +131,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -174,7 +174,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -217,7 +217,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -264,7 +264,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -304,7 +304,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -348,7 +348,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -395,7 +395,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -439,7 +439,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - ./hack/run-with-prometheus.sh
@@ -470,8 +470,8 @@ presubmits:
             medium: Memory
             sizeLimit: 3Gi
 
-  # Verifies the upgrade path: See test/upgrade/README.md. Marked optional 
-  # while the job is new; it also depends on downloading the latest release 
+  # Verifies the upgrade path: See test/upgrade/README.md. Marked optional
+  # while the job is new; it also depends on downloading the latest release
   # binary from GitHub.
   - name: pull-kcp-test-upgrade
     decorate: true
@@ -483,7 +483,7 @@ presubmits:
       preset-goproxy: "true"
     spec:
       containers:
-        - image: ghcr.io/kcp-dev/infra/build:1.26.10-1
+        - image: ghcr.io/kcp-dev/infra/build:1.26.12-1
           command:
             - ./hack/run-with-prow.sh
             - make
