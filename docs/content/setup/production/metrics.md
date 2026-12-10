@@ -60,6 +60,19 @@ kcp ships a bootstrap `ClusterRole` named `system:kcp:metrics-reader` that grant
 root shard, and the binding is replicated to all shards via the cache server,
 so a single binding in `:root` is sufficient to cover the entire deployment.
 
+!!! note
+    `system:kcp:metrics-reader` is a special bootstrap `ClusterRole`. Like
+    `cluster-admin` or `system:kcp:workspace:access`, it is created by every
+    shard at startup in the `system:admin` system workspace, not in `:root`.
+    `kubectl get clusterrole` in `:root` (or any other workspace) will therefore
+    not list it, and you do not need to create it yourself. kcp's RBAC
+    authorizers always include the `system:admin` ClusterRoles when resolving a
+    `roleRef`, so a `ClusterRoleBinding` in `:root` can reference the role by
+    name even though it is not visible there. To inspect the role, use the
+    `system:admin` context of the shard's admin kubeconfig. See
+    [Bootstrap Policy Authorizer](../../concepts/authorization/authorizers.md#bootstrap-policy-authorizer)
+    for details.
+
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
