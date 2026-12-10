@@ -197,6 +197,34 @@ func TestShardHandlerURL(t *testing.T) {
 			url:        "/clusters/root:nope/api/v1",
 			wantStatus: http.StatusForbidden,
 		},
+		"percent-encoded colon in cluster segment": {
+			url:          "/clusters/root%3Aorg%3Aws/api/v1",
+			wantShardURL: "https://beta.example.com/clusters/" + wsClusterID + "/api/v1",
+		},
+		"percent-encoded slash in trail is kept in the path": {
+			url:          "/clusters/" + wsClusterID + "/api/v1/namespaces/a%2Fb",
+			wantShardURL: "https://beta.example.com/clusters/" + wsClusterID + "/api/v1/namespaces/a/b",
+		},
+		"percent-encoded slash in cluster segment": {
+			url:        "/clusters/" + wsClusterID + "%2Fapi/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"percent-encoded dot-dot segment must not reach another cluster": {
+			url:        "/clusters/" + wsClusterID + "/%2e%2e/" + orgClusterID + "/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"percent-encoded dot segment": {
+			url:        "/clusters/" + wsClusterID + "/%2E/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"dot-dot segment behind percent-encoded slashes": {
+			url:        "/clusters/" + wsClusterID + "/api/v1/..%2f..%2f..%2f" + orgClusterID + "/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"percent-encoded clusters prefix": {
+			url:        "/%63lusters/" + wsClusterID + "/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
 	}
 
 	idx := newResolveIndex()
@@ -258,6 +286,14 @@ func TestWithClusterResolver(t *testing.T) {
 		"unknown cluster to shard": {
 			url:        "/clusters/root:nope/api/v1",
 			wantStatus: http.StatusForbidden,
+		},
+		"percent-encoded dot-dot segment to shard": {
+			url:        "/clusters/" + wsClusterID + "/%2e%2e/" + orgClusterID + "/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"percent-encoded slash in cluster segment to shard": {
+			url:        "/clusters/" + wsClusterID + "%2Fapi/v1",
+			wantStatus: http.StatusBadRequest,
 		},
 		"service with cluster placeholder": {
 			url:         "/services/singleton/" + wsWorkspacePath + "/api/v1",

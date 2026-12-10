@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -51,7 +52,14 @@ func WithClusterResolutionAndStrip(handler http.Handler, idx index.Index) http.H
 			handler.ServeHTTP(w, req)
 			return
 		}
-		segment, rest, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, clustersPrefix), "/")
+		segment, rest, ok := splitClustersPath(req.URL)
+		if !ok {
+			responsewriters.ErrorNegotiated(
+				apierrors.NewBadRequest("invalid cluster path: percent-encoded slashes in the cluster segment and dot segments are not allowed"),
+				kubernetesscheme.Codecs, schema.GroupVersion{}, w, req,
+			)
+			return
+		}
 
 		ctx, ok := resolveCluster(w, req, idx, segment)
 		if !ok {
@@ -66,6 +74,42 @@ func WithClusterResolutionAndStrip(handler http.Handler, idx index.Index) http.H
 
 		handler.ServeHTTP(w, req)
 	})
+}
+
+// splitClustersPath splits the path of u, which must start with /clusters/,
+// into the cluster segment and the decoded path following it.
+//
+// The segment boundaries are taken from the escaped path, so that a
+// percent-encoded slash cannot end the cluster segment early: /clusters/a%2Fb
+// yields the segment "a/b", which is not a valid cluster, and not the cluster
+// "a" with the trail "b".
+//
+// Returns false if the escaped path does not carry the /clusters/ prefix
+// literally, or if the path following the segment contains a "." or ".."
+// segment once decoded. The path is later appended to the shard URL and
+// would otherwise leave the resolved cluster again when it is cleaned.
+func splitClustersPath(u *url.URL) (segment, rest string, ok bool) {
+	escaped, found := strings.CutPrefix(u.EscapedPath(), clustersPrefix)
+	if !found {
+		return "", "", false
+	}
+	escapedSegment, escapedRest, _ := strings.Cut(escaped, "/")
+
+	segment, err := url.PathUnescape(escapedSegment)
+	if err != nil {
+		return "", "", false
+	}
+	rest, err = url.PathUnescape(escapedRest)
+	if err != nil {
+		return "", "", false
+	}
+	for part := range strings.SplitSeq(rest, "/") {
+		if part == "." || part == ".." {
+			return "", "", false
+		}
+	}
+
+	return segment, rest, true
 }
 
 // WithClusterResolution resolves the cluster segment matched by
