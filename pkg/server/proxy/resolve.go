@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,6 +45,10 @@ const clustersPrefix = "/clusters/"
 // request URL against idx, strips it from the URL and stores the result in
 // the request context.
 //
+// The segment is taken from the escaped path, so an encoded slash does not
+// end it, and a remaining path with a "." or ".." segment is rejected with
+// 400, as the path is handed on in its decoded form.
+//
 // Requests without a /clusters/ prefix pass through unchanged.
 func WithClusterResolutionAndStrip(handler http.Handler, idx index.Index) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -51,7 +56,28 @@ func WithClusterResolutionAndStrip(handler http.Handler, idx index.Index) http.H
 			handler.ServeHTTP(w, req)
 			return
 		}
-		segment, rest, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, clustersPrefix), "/")
+
+		// Split on the escaped path, so that an encoded slash (%2F) stays
+		// inside the cluster segment and is rejected as part of it, instead
+		// of silently becoming a path separator.
+		escapedSegment, escapedRest, _ := strings.Cut(strings.TrimPrefix(req.URL.EscapedPath(), clustersPrefix), "/")
+		segment, err := url.PathUnescape(escapedSegment)
+		if err != nil {
+			badRequest(w, req, fmt.Sprintf("invalid cluster: %q cannot be unescaped", escapedSegment))
+			return
+		}
+		rest, err := url.PathUnescape(escapedRest)
+		if err != nil {
+			badRequest(w, req, "invalid path: cannot be unescaped")
+			return
+		}
+		// The remaining path is forwarded in its decoded form. Dot segments,
+		// however they were encoded, would let the receiver walk out of the
+		// cluster that was resolved here.
+		if hasDotSegment(rest) {
+			badRequest(w, req, "invalid path: must not contain \".\" or \"..\" segments")
+			return
+		}
 
 		ctx, ok := resolveCluster(w, req, idx, segment)
 		if !ok {
@@ -66,6 +92,24 @@ func WithClusterResolutionAndStrip(handler http.Handler, idx index.Index) http.H
 
 		handler.ServeHTTP(w, req)
 	})
+}
+
+// hasDotSegment reports whether the slash-separated path contains a "." or
+// ".." segment.
+func hasDotSegment(path string) bool {
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func badRequest(w http.ResponseWriter, req *http.Request, message string) {
+	responsewriters.ErrorNegotiated(
+		apierrors.NewBadRequest(message),
+		kubernetesscheme.Codecs, schema.GroupVersion{}, w, req,
+	)
 }
 
 // WithClusterResolution resolves the cluster segment matched by
@@ -127,10 +171,7 @@ func resolveCluster(w http.ResponseWriter, req *http.Request, idx index.Index, s
 
 	path := logicalcluster.NewPath(segment)
 	if path.Empty() || !path.IsValid() {
-		responsewriters.ErrorNegotiated(
-			apierrors.NewBadRequest(fmt.Sprintf("invalid cluster: %q is not a recognize cluster notation", segment)),
-			kubernetesscheme.Codecs, schema.GroupVersion{}, w, req,
-		)
+		badRequest(w, req, fmt.Sprintf("invalid cluster: %q is not a recognize cluster notation", segment))
 		return nil, false
 	}
 
