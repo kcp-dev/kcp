@@ -166,7 +166,9 @@ the `APIExport`.
 An `APIExport`'s identity key is similar to a private key; you should never share it with anyone.
 
 The identity's **hash** (`status.identityHash`) is similar to a public key; it is not private and there are times
-when other consumers of your exported APIs need to know and reference it.
+when other consumers of your exported APIs need to know and reference it, for example in a
+[permission claim](#permission-claims) on one of your resources. With the alpha `IdentityAgnosticPermissionClaims`
+feature gate enabled, permission claims no longer reference it.
 
 Given 2 Workspaces, each with its own `APIExport` that exports `widgets.example.kcp.io`, kcp uses the identity hash (in
 a mostly transparent manner) to ensure the correct instances associated with the appropriate `APIResourceSchema` are
@@ -191,13 +193,35 @@ has no entry; the next `APIExport` whose secret carries the original `key` bring
 
 ### Permission Claims
 
+!!! note "Feature gate: `IdentityAgnosticPermissionClaims` (alpha, off by default)"
+    kcp has two modes for claims on resources that another `APIExport` exports. The mode is chosen with the alpha
+    feature gate `IdentityAgnosticPermissionClaims`, which is off by default. To enable it, start **every** shard
+    with `--feature-gates=IdentityAgnosticPermissionClaims=true`.
+
+    - **Gate off (default):** claims work as they always have. A claim on a resource of another `APIExport` must
+      carry that `APIExport`'s `identityHash`, and no `claim` RBAC is involved.
+    - **Gate on:** a claim names only a group and a resource and resolves in each consumer workspace, as described
+      in [Claiming resources of another APIExport](#claiming-resources-of-another-apiexport). Enabling the gate
+      changes the following:
+        - `identityHash` must be empty on every claim, in `APIExport` and `APIBinding`, in every API version.
+          Creates and updates that set it are rejected by admission.
+        - A hash stored on an existing object before the gate was enabled is ignored.
+        - A claim on a resource of another `APIExport` is served only after the workspace of that `APIExport`
+          (the producer) grants the `claim` verb to the claiming provider, as described in
+          [Opening a resource to claimers](#opening-a-resource-to-claimers). Until then, requests for consumer
+          workspaces of that producer are forbidden, and wildcard lists leave their objects out. Existing claims
+          stop being served until the producer has granted `claim`.
+
+    Claims on built-in resources (for example `configmaps`) and on `apis.kcp.io` resources work the same in both
+    modes and never carry an `identityHash`.
+
 When a consumer creates an `APIBinding` that binds to an `APIExport`, the API provider who owns the `APIExport`
 implicitly has access to instances of the exported APIs in the consuming workspace. There are also times when the API
 provider needs to access additional resource data in a consuming workspace. These resources might come from other
 APIExports the consumer has created `APIBindings` for, or from APIs that are built in to kcp.
 
 The API provider requests access to these additional resources by adding `PermissionClaims` for the desired API's
-group, resource, and identity hash to their `APIExport`. The API provider is responsible for specifying what operations
+group, resource, and (with the feature gate off) identity hash to their `APIExport`. The API provider is responsible for specifying what operations
 are required for the requested resource by setting the appropriate
 [API verbs](https://kubernetes.io/docs/reference/using-api/api-concepts/#api-verbs).
 Let's take the example `APIExport` from above and add permission claims for `ConfigMaps` and `Things`:
@@ -217,16 +241,18 @@ spec:
   permissionClaims:
   - group: "" # (1)
     resource: configmaps
-    verbs: ["get", "list", "create"] # (3)
+    verbs: ["get", "list", "create"] # (2)
   - group: somegroup.kcp.io
     resource: things
-    identityHash: 5fdf7c7aaf407fd1594566869803f565bb84d22156cef5c445d2ee13ac2cfca6 # (2)
+    identityHash: 5fdf7c7aaf407fd1594566869803f565bb84d22156cef5c445d2ee13ac2cfca6 # (3)
     verbs: ["*"] # (4)
 ```
 
 1. This is how you specify the core API group
-2. To claim another exported API, you must include its `identityHash`
-3. Verbs is a list of the [API verbs](https://kubernetes.io/docs/reference/using-api/api-concepts/#api-verbs)
+2. Verbs is a list of the [API verbs](https://kubernetes.io/docs/reference/using-api/api-concepts/#api-verbs)
+3. By default, to claim another exported API you must include its `identityHash`, which you find in the
+   `status.identityHash` of that `APIExport`. With the `IdentityAgnosticPermissionClaims` feature gate on, leave the
+   field out; see [Claiming resources of another APIExport](#claiming-resources-of-another-apiexport)
 4. `"*"` is a special "verb" that matches any possible verb
 
 This is essentially a request from the API provider, asking each consumer to grant permission for the claimed
@@ -236,12 +262,148 @@ resources, i.e. accept or reject PermissionClaims.
 Additionally, the consumer can choose between giving access to all instances (objects) of a claimed resource
 and giving access only to a subset of instances. In the latter case, the consumer can specify labels when accepting
 the PermissionClaim, so the service provider can only access instances which have these specified labels
-(this is also known as a label selector).
+(this is also known as a label selector). The claiming `APIExport` can propose such a selector with the optional
+`defaultSelector` field of the claim.
 
 The set of operations that the service provider can perform on the claimed resource is the intersection of the verbs
 defined in the `APIExport` and the verbs accepted in the appropriate `APIBinding`.
 
 For more details, see the section on [APIBindings](#apibinding).
+
+#### Claiming resources of another APIExport
+
+!!! note "Applies with the `IdentityAgnosticPermissionClaims` feature gate on"
+    This section and its subsections describe the behaviour with the alpha `IdentityAgnosticPermissionClaims`
+    feature gate enabled. With the gate off (the default), a claim selects the producer by its `identityHash`, and
+    no `claim` grant is needed.
+
+A claim on a resource that is neither built in to kcp nor part of the `apis.kcp.io` group refers to a resource that
+some other `APIExport` (the **producer**) exports. The claim does not name the producer. Instead, in each consumer
+workspace the claim resolves to whatever producer that workspace's `APIBinding` serves for the claimed group and
+resource (the `APIBinding` whose `status.boundResources` lists it). Two consumers can therefore bind `things` from two
+different producers, and one claim covers both. Adding another producer, or moving a producer to another identity,
+needs no change to the claim.
+
+Three parties have to agree before the claiming provider (the **claimer**) can access a claimed resource of another
+`APIExport`:
+
+1. the **claimer** lists the claim in its `APIExport`,
+2. the **consumer** accepts the claim in its `APIBinding` to the claimer's `APIExport` (see
+   [APIBinding](#apibinding)), and
+3. the **producer** opens the resource to claimers with RBAC in its own workspace (see below).
+
+Claims on built-in resources and on `apis.kcp.io` resources only need the first two.
+
+##### Opening a resource to claimers
+
+The producer grants the verb `claim` on the group and resource with an ordinary `ClusterRole` and
+`ClusterRoleBinding` in the workspace of the producer's `APIExport`. The subjects are the users and groups that access
+the claimer's `APIExport` virtual workspace, prefixed with `apis.kcp.io:binding:`, the same prefix the
+[maximal permission policy](#maximal-permission-policy) uses. Service accounts are rewritten the same way:
+`system:serviceaccount:<namespace>:<name>` from logical cluster `<cluster>` becomes
+`apis.kcp.io:binding:system:kcp:serviceaccount:<cluster>:<namespace>:<name>`.
+
+The `claim` grant on `things` covers requests to the main resource only. To let claimers reach the `status`
+subresource, also grant `things/status`. Kubernetes RBAC has no `things/*` form; list every subresource you want to
+open, or use the `*/status` wildcard to open the `status` subresource of every resource in the group.
+
+The following example has three workspaces. `root:things-provider` exports `things.somegroup.kcp.io`,
+`root:api-provider` exports `example.kcp.io` and claims `things`, and `root:consumer` binds both.
+
+```yaml title="Producer workspace root:things-provider: open things to the example.kcp.io controller"
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: things-claimable
+rules:
+- apiGroups: ["somegroup.kcp.io"]
+  resources: ["things", "things/status"] # (1)
+  verbs: ["claim"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: things-claimable:example-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: things-claimable
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: User
+  name: apis.kcp.io:binding:example-controller # (2)
+```
+
+1. Subresources are listed explicitly; `things` alone does not cover `things/status`.
+2. `example-controller` is the user the claimer's controller uses against the `example.kcp.io` virtual workspace.
+   A `Group` subject with the same prefix works as well.
+
+```yaml title="Claimer workspace root:api-provider: the claiming APIExport"
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: example.kcp.io
+spec:
+  resources:
+    - group: example.kcp.io
+      name: widgets
+      schema: v220801.widgets.example.kcp.io
+      storage:
+        crd: {}
+  permissionClaims:
+  - group: somegroup.kcp.io
+    resource: things
+    verbs: ["get", "list", "watch", "update"]
+```
+
+```yaml title="Consumer workspace root:consumer: bind the producer and accept the claim"
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIBinding
+metadata:
+  name: things
+spec:
+  reference:
+    export:
+      name: things.somegroup.kcp.io
+      path: "root:things-provider"
+---
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIBinding
+metadata:
+  name: example.kcp.io
+spec:
+  reference:
+    export:
+      name: example.kcp.io
+      path: "root:api-provider"
+  permissionClaims:
+  - group: somegroup.kcp.io
+    resource: things
+    verbs: ["get", "list", "watch", "update"]
+    state: Accepted
+    selector:
+      matchAll: true
+```
+
+##### How the claim is enforced
+
+The `claim` check is not done when the `APIExport` or the `APIBinding` is written: at that time kcp cannot know which
+producers consumers will bind. It runs on every request to the claimed resource in the claimer's `APIExport` virtual
+workspace:
+
+- A request for one consumer workspace (`/clusters/<consumer>/...`) resolves the producer of that workspace and asks
+  the producer's workspace whether the prefixed request user may `claim` the resource (and subresource). If the
+  producer does not grant it, the request is forbidden.
+- A wildcard list or watch (`/clusters/*/...`) returns only objects from consumer workspaces whose producer grants
+  `claim`. Objects from other producers are left out.
+- If the claim resolves to no producer on a shard (no consumer there both accepted the claim and binds the resource),
+  the result is empty.
+- Revoking the grant, by deleting the `ClusterRoleBinding` or removing `claim` from the `ClusterRole`, takes effect
+  on the next request once the cached authorization decision has expired. kcp caches an allowed decision for up to
+  five minutes and a denied one for up to five seconds, so a new grant takes effect within seconds while a
+  revoked one can stay usable for up to five minutes.
+- The producer's [maximal permission policy](#maximal-permission-policy), if it has one, still applies on top of the
+  `claim` grant.
 
 ### Maximal Permission Policy
 
@@ -451,6 +613,15 @@ Furthermore, `APIBindings` provide the `APIExport` owner access to additional re
 permission claims list. Permission claims must be accepted by the user explicitly, before this access is granted.
 The resources can be builtin Kubernetes resources or resources bound with other `APIBindings`.
 
+By default, a claim in the `APIBinding` matches the claim in the `APIExport` by group, resource and `identityHash`,
+so a claim on a resource of another `APIExport` repeats that `APIExport`'s `identityHash`.
+
+With the `IdentityAgnosticPermissionClaims` feature gate on, `identityHash` is left empty and a claim matches by group
+and resource. Accepting a claim on a resource bound with another `APIBinding` then gives the `APIExport` owner access
+to the objects of whichever `APIExport` this workspace binds the resource from, and only if that `APIExport`'s
+workspace grants the `claim` verb to the `APIExport` owner. See
+[Claiming resources of another APIExport](#claiming-resources-of-another-apiexport).
+
 !!! information
     When an `APIExport` is changed after workspaces have bound to it, new or changed APIs are automatically propagated
     to all `APIBindings`. New permission claims on the other hand are NOT automatically accepted.
@@ -475,7 +646,7 @@ spec:
       matchAll: true
   - resource: things
     group: somegroup.kcp.io
-    identityHash: 5fdf7c7aaf407fd1594566869803f565bb84d22156cef5c445d2ee13ac2cfca6
+    identityHash: 5fdf7c7aaf407fd1594566869803f565bb84d22156cef5c445d2ee13ac2cfca6 # leave out with the IdentityAgnosticPermissionClaims gate on
     verbs: ["*"]
     state: Accepted
     selector:
@@ -522,7 +693,7 @@ A label selector can be defined using `matchLabels` or `matchExpressions`:
         app: logbook
   - resource: things
     group: somegroup.kcp.io
-    identityHash: 5fdf7c7aaf407fd1594566869803f565bb84d22156cef5c445d2ee13ac2cfca6
+    identityHash: 5fdf7c7aaf407fd1594566869803f565bb84d22156cef5c445d2ee13ac2cfca6 # leave out with the IdentityAgnosticPermissionClaims gate on
     verbs: ["*"]
     state: Accepted
     selector:

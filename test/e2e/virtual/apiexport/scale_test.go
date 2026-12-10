@@ -33,6 +33,7 @@ import (
 	"k8s.io/client-go/restmapper"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
+	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/core"
@@ -189,13 +190,15 @@ func TestScaleSubresourceThroughVW(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(3), replicas)
 
-	t.Log("Get the provider APIExport identity hash")
+	t.Log("Wait for the provider APIExport identity to be valid")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClients.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), apiExport.Name, metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
-	export, err := kcpClients.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), apiExport.Name, metav1.GetOptions{})
+
+	t.Log("Let the provider open cowboys (incl. scale) to claims made through the admin user")
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
 	require.NoError(t, err)
-	identityHash := export.Status.IdentityHash
+	framework.GrantClaim(t.Context(), t, kubeClusterClient, providerPath, "scale.wildwest.dev", []string{"cowboys", "cowboys/scale"}, framework.ClaimKcpAdminSubject())
 
 	t.Log("Create claimer APIExport in third workspace claiming cowboys and cowboys/scale")
 	cowboysClaim := apisv1alpha2.PermissionClaim{
@@ -203,16 +206,14 @@ func TestScaleSubresourceThroughVW(t *testing.T) {
 			Group:    "scale.wildwest.dev",
 			Resource: "cowboys",
 		},
-		Verbs:        []string{"get", "list", "watch", "update", "patch"},
-		IdentityHash: identityHash,
+		Verbs: []string{"get", "list", "watch", "update", "patch"},
 	}
 	scaleClaim := apisv1alpha2.PermissionClaim{
 		GroupResource: apisv1alpha2.GroupResource{
 			Group:    "scale.wildwest.dev",
 			Resource: "cowboys/scale",
 		},
-		Verbs:        []string{"get", "update", "patch"},
-		IdentityHash: identityHash,
+		Verbs: []string{"get", "update", "patch"},
 	}
 	claimerExport := &apisv1alpha2.APIExport{
 		ObjectMeta: metav1.ObjectMeta{

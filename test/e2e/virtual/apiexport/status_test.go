@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/restmapper"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
+	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/core"
@@ -131,21 +132,22 @@ func TestStatusSubresourceClaimsThroughVW(t *testing.T) {
 		return err == nil, fmt.Sprintf("error creating cowboy: %v", err)
 	}, wait.ForeverTestTimeout, time.Millisecond*100)
 
-	t.Log("Get the provider APIExport identity hash")
+	t.Log("Wait for the provider APIExport identity to be valid")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClients.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), apiExport.Name, metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
-	export, err := kcpClients.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), apiExport.Name, metav1.GetOptions{})
+
+	t.Log("Let the provider open cowboys (incl. status) to claims made through the admin user")
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
 	require.NoError(t, err)
-	identityHash := export.Status.IdentityHash
+	framework.GrantClaim(t.Context(), t, kubeClusterClient, providerPath, "wildwest.dev", []string{"cowboys", "cowboys/status"}, framework.ClaimKcpAdminSubject())
 
 	cowboysClaim := apisv1alpha2.PermissionClaim{
 		GroupResource: apisv1alpha2.GroupResource{
 			Group:    "wildwest.dev",
 			Resource: "cowboys",
 		},
-		Verbs:        []string{"get", "list", "watch", "update", "patch"},
-		IdentityHash: identityHash,
+		Verbs: []string{"get", "list", "watch", "update", "patch"},
 	}
 
 	t.Log("Create claimer APIExport claiming only the parent cowboys resource")
@@ -219,8 +221,7 @@ func TestStatusSubresourceClaimsThroughVW(t *testing.T) {
 			Group:    "wildwest.dev",
 			Resource: "cowboys/status",
 		},
-		Verbs:        []string{"get", "update", "patch"},
-		IdentityHash: identityHash,
+		Verbs: []string{"get", "update", "patch"},
 	}
 
 	t.Log("Create claimer APIExport claiming cowboys and cowboys/status explicitly")

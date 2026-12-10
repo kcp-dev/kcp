@@ -90,9 +90,11 @@ func NewBoundAPIAuthorizer(delegate authorizer.Authorizer, apiBindingInformer ap
 }
 
 // exportClaimsResource reports whether the APIExport claims group/resource for identityHash.
+// With the IdentityAgnosticPermissionClaims feature gate enabled the identity hash is ignored.
 func exportClaimsResource(export *apisv1alpha2.APIExport, group, resource, identityHash string) bool {
+	identityAgnostic := identityAgnosticEnabled()
 	for _, claim := range export.Spec.PermissionClaims {
-		if claim.Group == group && claim.Resource == resource && claim.IdentityHash == identityHash {
+		if claim.Group == group && claim.Resource == resource && (identityAgnostic || claim.IdentityHash == identityHash) {
 			return true
 		}
 	}
@@ -175,7 +177,7 @@ func (a *boundAPIAuthorizer) Authorize(ctx context.Context, attr authorizer.Attr
 
 		apiExportVerbs := sets.New[string]()
 		for _, exportPermpermissionClaim := range apiExport.Spec.PermissionClaims {
-			if exportPermpermissionClaim.EqualGRI(permissionClaim.PermissionClaim) {
+			if claimsMatch(exportPermpermissionClaim, permissionClaim.PermissionClaim) {
 				apiExportVerbs.Insert(exportPermpermissionClaim.Verbs...)
 				break
 			}
@@ -223,4 +225,15 @@ func (a *boundAPIAuthorizer) ConditionsAwareAuthorize(ctx context.Context, attrs
 // EvaluateConditions fails closed because this authorizer is not conditions-aware.
 func (a *boundAPIAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.ConditionsAwareDecision, _ authorizer.ConditionsData) (authorizer.Decision, string, error) {
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
+}
+
+// claimsMatch matches an export's claim against a binding's accepted claim:
+// by group, resource and identity hash, or, with the
+// IdentityAgnosticPermissionClaims feature gate enabled, by group and resource
+// only (a stored identity hash is ignored).
+func claimsMatch(exportClaim, bindingClaim apisv1alpha2.PermissionClaim) bool {
+	if identityAgnosticEnabled() {
+		return exportClaim.Group == bindingClaim.Group && exportClaim.Resource == bindingClaim.Resource
+	}
+	return exportClaim.EqualGRI(bindingClaim)
 }

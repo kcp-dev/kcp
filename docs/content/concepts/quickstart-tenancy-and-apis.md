@@ -395,7 +395,14 @@ status:
 ```
 
 We can see that our `APIExport` has a key attribute in its status - its identity hash.
-This identity can be used in permissionClaims for referring to non-core resources.
+It identifies the storage of the resources this `APIExport` serves. By default, this identity can be used in
+permissionClaims for referring to non-core resources.
+
+With the alpha `IdentityAgnosticPermissionClaims` feature gate enabled (`--feature-gates=IdentityAgnosticPermissionClaims=true`,
+off by default), permission claims do not use it: a claim names only a group and a resource, and in each consumer
+workspace it resolves to the `APIExport` that workspace binds the resource from. The workspace of that `APIExport` has
+to grant the `claim` verb to the claiming provider, see
+[Claiming resources of another APIExport](./apis/exporting-apis.md#claiming-resources-of-another-apiexport).
 
 ## APIExportEndpointSlice
 

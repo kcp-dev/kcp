@@ -136,17 +136,12 @@ func TestAPIExportAuthorizers(t *testing.T) {
 		},
 	))
 
-	t.Logf("get the sheriffs apiexport's generated identity hash")
+	t.Logf("wait for the sheriffs apiexport's identity to be valid")
 	serviceProvider1AdminClient, err := kcpclientset.NewForConfig(serviceProvider1Admin)
 	require.NoError(t, err)
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return serviceProvider1AdminClient.Cluster(serviceProvider1Path).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
-
-	sheriffExport, err := serviceProvider1AdminClient.Cluster(serviceProvider1Path).ApisV1alpha2().APIExports().Get(t.Context(), "wild.wild.west", metav1.GetOptions{})
-	require.NoError(t, err)
-	sherriffsIdentityHash := sheriffExport.Status.IdentityHash
-	t.Logf("Found identity hash: %v", sherriffsIdentityHash)
 
 	t.Logf("install cowboys API resource schema, API export, and permissions for tenant-user to be able to bind to the export in second service provider workspace %q", serviceProvider2Path)
 	require.NoError(t, apply(t, serviceProvider2Path, serviceProvider2Admin,
@@ -182,7 +177,6 @@ func TestAPIExportAuthorizers(t *testing.T) {
 					},
 					{
 						GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-						IdentityHash:  sherriffsIdentityHash,
 						Verbs:         []string{"*"},
 					},
 				},
@@ -251,7 +245,6 @@ func TestAPIExportAuthorizers(t *testing.T) {
 							ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
 								PermissionClaim: apisv1alpha2.PermissionClaim{
 									GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-									IdentityHash:  sherriffsIdentityHash,
 									Verbs:         []string{"*"},
 								},
 								Selector: apisv1alpha2.PermissionClaimSelector{
@@ -347,7 +340,6 @@ func TestAPIExportAuthorizers(t *testing.T) {
 							ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
 								PermissionClaim: apisv1alpha2.PermissionClaim{
 									GroupResource: apisv1alpha2.GroupResource{Group: "wild.wild.west", Resource: "sheriffs"},
-									IdentityHash:  sherriffsIdentityHash,
 									Verbs:         []string{"*"},
 								},
 								Selector: apisv1alpha2.PermissionClaimSelector{
@@ -414,14 +406,27 @@ metadata:
 	serviceProvider2DynamicVWClientForTenantWorkspace, err := kcpdynamic.NewForConfig(serviceProvider2AdminApiExportVWCfg)
 	require.NoError(t, err)
 
-	t.Logf("verify that service-provider-2-admin cannot list sheriffs resources via virtual apiexport apiserver because we have no local maximal permissions yet granted")
+	t.Logf("verify that service-provider-2-admin sees no sheriffs via the virtual apiexport apiserver because the sheriffs producer has not opened them to claims yet")
+	sheriffsGVR := schema.GroupVersionResource{Version: "v1alpha1", Resource: "sheriffs", Group: "wild.wild.west"}
 	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
-		_, err = serviceProvider2DynamicVWClientForTenantWorkspace.Resource(schema.GroupVersionResource{Version: "v1", Resource: "sheriffs", Group: "wild.wild.west"}).List(t.Context(), metav1.ListOptions{})
+		// A wildcard list serves only producers that grant "claim": with none
+		// granting, the result is empty rather than forbidden.
+		list, err := serviceProvider2DynamicVWClientForTenantWorkspace.Resource(sheriffsGVR).List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			return false, fmt.Sprintf("unexpected error: %v", err)
+		}
+		return len(list.Items) == 0, fmt.Sprintf("expected no sheriffs, got %d", len(list.Items))
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "service-provider-2-admin must not see any sheriffs")
+
+	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
+		// A per-cluster request in a workspace whose producer does not grant
+		// "claim" is forbidden.
+		_, err = serviceProvider2DynamicVWClientForTenantWorkspace.Cluster(logicalcluster.Name(tenantWorkspace.Spec.Cluster).Path()).Resource(sheriffsGVR).List(t.Context(), metav1.ListOptions{})
 		if err == nil {
 			return false, "expected an error but got nil"
 		}
-		return strings.Contains(err.Error(), `sheriffs.wild.wild.west is forbidden: User "service-provider-2-admin" cannot list resource "sheriffs" in API group "wild.wild.west" at the cluster scope: VirtualWorkspace: access denied`), fmt.Sprintf("unexpected error: %v", err)
-	}, wait.ForeverTestTimeout, 100*time.Millisecond, "service-provider-2-admin must not be allowed to list sheriff resources")
+		return strings.Contains(err.Error(), `cannot list resource "sheriffs" in API group "wild.wild.west"`) && strings.Contains(err.Error(), "access denied"), fmt.Sprintf("unexpected error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "service-provider-2-admin must not be allowed to list sheriff resources in the tenant workspace")
 
 	kcptestinghelpers.Eventually(t, func() (success bool, reason string) {
 		_, err = serviceProvider2DynamicVWClientForTenantWorkspace.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).List(t.Context(), metav1.ListOptions{})
@@ -430,6 +435,9 @@ metadata:
 		}
 		return true, ""
 	}, wait.ForeverTestTimeout, 100*time.Millisecond, "service-provider-2-admin must be allowed to list native types")
+
+	t.Logf("let the sheriffs producer in %q open sheriffs to claims made by service-provider-2-admin", serviceProvider1Path)
+	framework.GrantClaim(t.Context(), t, kubeClient, serviceProvider1Path, "wild.wild.west", []string{"sheriffs"}, framework.ClaimUserSubject("service-provider-2-admin"))
 
 	require.NoError(t, apply(t, serviceProvider1Path, serviceProvider1Admin,
 		&rbacv1.ClusterRole{
@@ -932,15 +940,13 @@ func TestRootAPIExportAuthorizers(t *testing.T) {
 	err = helpers.CreateResourceFromFS(t.Context(), serviceDynamicClusterClient.Cluster(servicePath), mapper, nil, "apiresourceschema_cowboys.yaml", testFiles)
 	require.NoError(t, err)
 
-	t.Logf("Get the root tenancy APIExport's identity hash")
+	t.Logf("Wait for the root tenancy APIExport's identity to be valid")
 	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
 		return kcpClient.Cluster(core.RootCluster.Path()).ApisV1alpha2().APIExports().Get(t.Context(), "tenancy.kcp.io", metav1.GetOptions{})
 	}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
 
-	tenancyAPIExport, err := kcpClient.Cluster(core.RootCluster.Path()).ApisV1alpha2().APIExports().Get(t.Context(), "tenancy.kcp.io", metav1.GetOptions{})
-	require.NoError(t, err)
-	identityHash := tenancyAPIExport.Status.IdentityHash
-	require.NotNil(t, identityHash)
+	t.Logf("Let the tenancy.kcp.io producer (root) open workspacetypes to claims made by %q", providerUser)
+	framework.GrantClaim(t.Context(), t, kubeClient, core.RootCluster.Path(), tenancy.GroupName, []string{"workspacetypes"}, framework.ClaimUserSubject(providerUser))
 
 	t.Logf("Create an APIExport for APIResourceSchema in service provider %q", servicePath)
 	apiExport := &apisv1alpha2.APIExport{
@@ -961,7 +967,6 @@ func TestRootAPIExportAuthorizers(t *testing.T) {
 			PermissionClaims: []apisv1alpha2.PermissionClaim{
 				{
 					GroupResource: apisv1alpha2.GroupResource{Group: tenancy.GroupName, Resource: "workspacetypes"},
-					IdentityHash:  identityHash,
 					Verbs:         []string{"*"},
 				},
 			},
@@ -999,7 +1004,6 @@ func TestRootAPIExportAuthorizers(t *testing.T) {
 					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
 						PermissionClaim: apisv1alpha2.PermissionClaim{
 							GroupResource: apisv1alpha2.GroupResource{Group: tenancy.GroupName, Resource: "workspacetypes"},
-							IdentityHash:  identityHash,
 							Verbs:         []string{"*"},
 						},
 						Selector: apisv1alpha2.PermissionClaimSelector{

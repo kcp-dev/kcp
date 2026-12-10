@@ -37,15 +37,18 @@ import (
 	kcpapiextensionsclientset "github.com/kcp-dev/client-go/apiextensions/client"
 	kcpapiextensionsv1informers "github.com/kcp-dev/client-go/apiextensions/informers/apiextensions/v1"
 	"github.com/kcp-dev/logicalcluster/v3"
+	"github.com/kcp-dev/sdk/apis/apis"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	sdkclient "github.com/kcp-dev/sdk/client"
 	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 	"github.com/kcp-dev/kcp/pkg/reconciler/events"
+	builtinapiexport "github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas/builtin"
 )
 
 const (
@@ -88,54 +91,11 @@ func NewController(
 		getAPIBindingsByBoundResourceUID: func(name string) ([]*apisv1alpha2.APIBinding, error) {
 			return indexers.ByIndex[*apisv1alpha2.APIBinding](apiBindingInformer.Informer().GetIndexer(), indexers.APIBindingByBoundResourceUID, name)
 		},
-		// getAPIBindingsClaimingCRD walks back from a bound CRD to APIBindings that
-		// reference it via accepted permission claims. The CRD's schema-cluster +
-		// schema-name annotations identify the source APIResourceSchema; the APIExport
-		// indexer locates its owning export(s); a binding with an accepted claim whose
-		// (identityHash, group, resource) matches counts as a referrer. See issue #4087.
 		getAPIBindingsClaimingCRD: func(crd *apiextensionsv1.CustomResourceDefinition) ([]*apisv1alpha2.APIBinding, error) {
-			schemaCluster := crd.Annotations[apisv1alpha1.AnnotationSchemaClusterKey]
-			schemaName := crd.Annotations[apisv1alpha1.AnnotationSchemaNameKey]
-			if schemaCluster == "" || schemaName == "" {
-				return nil, nil
+			if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims) {
+				return apiBindingsClaimingCRD(crd, apiBindingInformer.Informer().GetIndexer(), apiExportInformer.Informer().GetIndexer(), globalAPIExportInformer.Informer().GetIndexer())
 			}
-			schemaKey := sdkclient.ToClusterAwareKey(logicalcluster.NewPath(schemaCluster), schemaName)
-			exports, err := indexers.ByIndexWithFallback[*apisv1alpha2.APIExport](
-				apiExportInformer.Informer().GetIndexer(),
-				globalAPIExportInformer.Informer().GetIndexer(),
-				indexers.APIExportByAPIResourceSchema, schemaKey,
-			)
-			if err != nil {
-				return nil, err
-			}
-			gr := schema.GroupResource{Group: crd.Spec.Group, Resource: crd.Spec.Names.Plural}
-			var refs []*apisv1alpha2.APIBinding
-			seen := sets.New[string]()
-			for _, exp := range exports {
-				if exp.Status.IdentityHash == "" {
-					continue
-				}
-				bindings, err := indexers.ByIndex[*apisv1alpha2.APIBinding](
-					apiBindingInformer.Informer().GetIndexer(),
-					indexers.APIBindingByAcceptedClaimIdentityAndGR,
-					indexers.IdentityGroupResourceKeyFunc(exp.Status.IdentityHash, gr.Group, gr.Resource),
-				)
-				if err != nil {
-					return nil, err
-				}
-				for _, b := range bindings {
-					k, err := kcpcache.DeletionHandlingMetaClusterNamespaceKeyFunc(b)
-					if err != nil {
-						continue
-					}
-					if seen.Has(k) {
-						continue
-					}
-					seen.Insert(k)
-					refs = append(refs, b)
-				}
-			}
-			return refs, nil
+			return apiBindingsClaimingCRDByIdentity(crd, apiBindingInformer.Informer().GetIndexer(), apiExportInformer.Informer().GetIndexer(), globalAPIExportInformer.Informer().GetIndexer())
 		},
 		deleteCRD: func(ctx context.Context, name string) error {
 			return crdClusterClient.ApiextensionsV1().CustomResourceDefinitions().Cluster(apibinding.SystemBoundCRDsClusterName.Path()).Delete(ctx, name, metav1.DeleteOptions{})
@@ -237,8 +197,12 @@ func (c *controller) enqueueFromAPIBinding(oldBinding, newBinding *apisv1alpha2.
 	// permission claims keep matching CRDs alive even though the CRD's UID never
 	// appears in BoundResources. When a binding's claims change (or it is deleted),
 	// re-evaluate every bound CRD whose group/resource matches an old or new claim.
-	// process() will then resolve back via APIExport identity hash and decide.
+	// process() then resolves back to the claiming bindings and decides. Without
+	// the IdentityAgnosticPermissionClaims feature gate only claims with an
+	// identity hash reference a bound CRD; with it, every claim that is neither
+	// built-in nor in apis.kcp.io may.
 	claimGRs := sets.New[schema.GroupResource]()
+	identityAgnostic := kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.IdentityAgnosticPermissionClaims)
 	collect := func(b *apisv1alpha2.APIBinding) {
 		if b == nil {
 			return
@@ -247,7 +211,11 @@ func (c *controller) enqueueFromAPIBinding(oldBinding, newBinding *apisv1alpha2.
 			if pc.State != apisv1alpha2.ClaimAccepted {
 				continue
 			}
-			if pc.IdentityHash == "" {
+			if identityAgnostic {
+				if pc.Group == apis.GroupName || builtinapiexport.IsBuiltInAPI(pc.GroupResource) {
+					continue
+				}
+			} else if pc.IdentityHash == "" {
 				continue
 			}
 			claimGRs.Insert(schema.GroupResource{Group: pc.Group, Resource: pc.Resource})
@@ -374,6 +342,126 @@ func (c *controller) process(ctx context.Context, key string) error {
 	return nil
 }
 
+// apiBindingsClaimingCRDByIdentity walks back from a bound CRD to APIBindings
+// that reference it via accepted permission claims carrying an identity hash.
+// The CRD's schema-cluster + schema-name annotations identify the source
+// APIResourceSchema; the APIExport indexer locates its owning export(s); a
+// binding with an accepted claim whose (identityHash, group, resource) matches
+// counts as a referrer. Used without the IdentityAgnosticPermissionClaims
+// feature gate. See issue #4087.
+func apiBindingsClaimingCRDByIdentity(crd *apiextensionsv1.CustomResourceDefinition, apiBindingIndexer, apiExportIndexer, globalAPIExportIndexer cache.Indexer) ([]*apisv1alpha2.APIBinding, error) {
+	schemaCluster := crd.Annotations[apisv1alpha1.AnnotationSchemaClusterKey]
+	schemaName := crd.Annotations[apisv1alpha1.AnnotationSchemaNameKey]
+	if schemaCluster == "" || schemaName == "" {
+		return nil, nil
+	}
+	schemaKey := sdkclient.ToClusterAwareKey(logicalcluster.NewPath(schemaCluster), schemaName)
+	exports, err := indexers.ByIndexWithFallback[*apisv1alpha2.APIExport](
+		apiExportIndexer,
+		globalAPIExportIndexer,
+		indexers.APIExportByAPIResourceSchema, schemaKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	gr := schema.GroupResource{Group: crd.Spec.Group, Resource: crd.Spec.Names.Plural}
+	var refs []*apisv1alpha2.APIBinding
+	seen := sets.New[string]()
+	for _, exp := range exports {
+		if exp.Status.IdentityHash == "" {
+			continue
+		}
+		bindings, err := indexers.ByIndex[*apisv1alpha2.APIBinding](
+			apiBindingIndexer,
+			indexers.APIBindingByAcceptedClaimIdentityAndGR,
+			indexers.IdentityGroupResourceKeyFunc(exp.Status.IdentityHash, gr.Group, gr.Resource),
+		)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bindings {
+			k, err := kcpcache.DeletionHandlingMetaClusterNamespaceKeyFunc(b)
+			if err != nil {
+				continue
+			}
+			if seen.Has(k) {
+				continue
+			}
+			seen.Insert(k)
+			refs = append(refs, b)
+		}
+	}
+	return refs, nil
+}
+
+// apiBindingsClaimingCRD walks back from a bound CRD to APIBindings that
+// still need it through an accepted permission claim. Claims carry no
+// identity: a claim for the CRD's group/resource resolves, in the claiming
+// binding's own workspace, to the identity of the binding serving that
+// group/resource there. So a binding counts as a referrer if it accepted a
+// claim for the CRD's group/resource and its workspace has a bound resource
+// for that group/resource whose identity is the one of the APIExport owning
+// the CRD's schema. The CRD's schema-cluster + schema-name annotations
+// identify the source APIResourceSchema, the APIExport indexer locates its
+// owning export(s). Used with the IdentityAgnosticPermissionClaims feature
+// gate. See issue #4087.
+func apiBindingsClaimingCRD(crd *apiextensionsv1.CustomResourceDefinition, apiBindingIndexer, apiExportIndexer, globalAPIExportIndexer cache.Indexer) ([]*apisv1alpha2.APIBinding, error) {
+	schemaCluster := crd.Annotations[apisv1alpha1.AnnotationSchemaClusterKey]
+	schemaName := crd.Annotations[apisv1alpha1.AnnotationSchemaNameKey]
+	if schemaCluster == "" || schemaName == "" {
+		return nil, nil
+	}
+	gr := schema.GroupResource{Group: crd.Spec.Group, Resource: crd.Spec.Names.Plural}
+	claimers, err := indexers.ListAPIBindingsByAcceptedClaimedGroupResource(apiBindingIndexer, gr)
+	if err != nil {
+		return nil, err
+	}
+	if len(claimers) == 0 {
+		return nil, nil
+	}
+
+	schemaKey := sdkclient.ToClusterAwareKey(logicalcluster.NewPath(schemaCluster), schemaName)
+	exports, err := indexers.ByIndexWithFallback[*apisv1alpha2.APIExport](
+		apiExportIndexer,
+		globalAPIExportIndexer,
+		indexers.APIExportByAPIResourceSchema, schemaKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Workspaces on this shard in which gr is served with an identity of an
+	// export owning the CRD's schema.
+	servingClusters := sets.New[logicalcluster.Name]()
+	for _, exp := range exports {
+		if exp.Status.IdentityHash == "" {
+			continue
+		}
+		serving, err := indexers.ByIndex[*apisv1alpha2.APIBinding](
+			apiBindingIndexer,
+			indexers.APIBindingByIdentityAndGroupResource,
+			indexers.IdentityGroupResourceKeyFunc(exp.Status.IdentityHash, gr.Group, gr.Resource),
+		)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range serving {
+			servingClusters.Insert(logicalcluster.From(b))
+		}
+	}
+	if servingClusters.Len() == 0 {
+		return nil, nil
+	}
+
+	var refs []*apisv1alpha2.APIBinding
+	for _, b := range claimers {
+		if servingClusters.Has(logicalcluster.From(b)) {
+			refs = append(refs, b)
+		}
+	}
+	return refs, nil
+}
+
 // InstallIndexers adds the additional indexers that this controller requires to the informers.
 func InstallIndexers(
 	apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer,
@@ -383,8 +471,10 @@ func InstallIndexers(
 	indexers.AddIfNotPresentOrDie(
 		apiBindingInformer.Informer().GetIndexer(),
 		cache.Indexers{
-			indexers.APIBindingByBoundResourceUID:           indexers.IndexAPIBindingByBoundResourceUID,
-			indexers.APIBindingByAcceptedClaimIdentityAndGR: indexers.IndexAPIBindingByAcceptedClaimIdentityAndGR,
+			indexers.APIBindingByBoundResourceUID:             indexers.IndexAPIBindingByBoundResourceUID,
+			indexers.APIBindingByAcceptedClaimedGroupResource: indexers.IndexAPIBindingByAcceptedClaimedGroupResource,
+			indexers.APIBindingByIdentityAndGroupResource:     indexers.IndexAPIBindingByIdentityGroupResource,
+			indexers.APIBindingByAcceptedClaimIdentityAndGR:   indexers.IndexAPIBindingByAcceptedClaimIdentityAndGR,
 		},
 	)
 	for _, inf := range []apisv1alpha2informers.APIExportClusterInformer{apiExportInformer, globalAPIExportInformer} {

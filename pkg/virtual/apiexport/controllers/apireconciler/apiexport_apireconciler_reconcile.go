@@ -36,6 +36,7 @@ import (
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apidefinition"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
 
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
@@ -74,9 +75,9 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 	if err != nil {
 		return err
 	}
-	identities := map[schema.GroupResource]string{}
+	identities := map[schema.GroupResource]forwardingregistry.IdentityHashesFunc{}
 	for gr := range apiResourceSchemas {
-		identities[gr] = apiExport.Status.IdentityHash
+		identities[gr] = staticIdentities(apiExport.Status.IdentityHash)
 	}
 
 	clusterName := logicalcluster.From(apiExport)
@@ -136,59 +137,37 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 			claims[gr] = pc
 			continue
 		}
-		if pc.IdentityHash == "" {
-			// NOTE(hasheddan): this is checked by admission so we should never
-			// hit this case.
-			logger.Info("permission claim is not internal and does not have an identity hash", "claim", pc)
+
+		if !identityAgnosticEnabled() {
+			if err := c.reconcileIdentityHashClaim(ctx, pc, gr, apiResourceSchemas, identities, claims); err != nil {
+				return err
+			}
 			continue
 		}
 
-		logger = logger.WithValues("identity", pc.IdentityHash)
-
-		logger.V(4).Info("getting APIExports by identity")
-		exports, err := c.apiExportIndexer.ByIndex(indexers.APIExportByIdentity, pc.IdentityHash)
+		// Identity-agnostic claim: the identity is whatever each consumer
+		// workspace's APIBinding for the claimed resource carries, filtered
+		// per request by the producers' `claim` grants. The resource is served
+		// on every shard serving this export, so that providers watching every
+		// shard get an empty list rather than a 404; the schema comes from a
+		// producer resolved on this shard, or else from the oldest valid
+		// producer exporting the resource anywhere.
+		claimedSchema, err := c.claimedSchema(ctx, apiExport, gr)
 		if err != nil {
 			return err
 		}
-
-		logger.V(4).Info("got APIExports", "count", len(exports))
-
-		// there might be multiple exports with the same identity hash all exporting the same GR.
-		// This is fine. Same identity means same owner. They have to ensure the schemas are compatible.
-		// The kcp server resource handlers will make sure the right structural schemas are applied. Here,
-		// we can just pick one. To make it deterministic, we sort the exports.
-		sort.Slice(exports, func(i, j int) bool {
-			a := exports[i].(*apisv1alpha2.APIExport)
-			b := exports[j].(*apisv1alpha2.APIExport)
-			return a.Name < b.Name && logicalcluster.From(a).String() < logicalcluster.From(b).String()
-		})
-
-		for _, obj := range exports {
-			export := obj.(*apisv1alpha2.APIExport)
-			logger := logger.WithValues(logging.FromPrefix("candidateAPIExport", export)...)
-			logger.V(4).Info("getting APIResourceSchemas for candidate APIExport")
-			candidates, err := c.getSchemasFromAPIExport(ctx, export)
-			if err != nil {
-				return err
-			}
-			logger.V(4).Info("got APIResourceSchemas for candidate APIExport", "count", len(candidates))
-			for _, apiResourceSchema := range candidates {
-				logger := logger.WithValues(logging.FromPrefix("candidateAPIResourceSchema", apiResourceSchema)...)
-				logger = logger.WithValues("candidateGroup", apiResourceSchema.Spec.Group, "candidateResource", apiResourceSchema.Spec.Names.Plural)
-				logger.V(4).Info("evaluating candidate APIResourceSchema")
-				if apiResourceSchema.Spec.Group != pc.Group || apiResourceSchema.Spec.Names.Plural != pc.Resource {
-					logger.V(4).Info("not a match")
-					continue
-				}
-				logger.V(4).Info("got a match!")
-				apiResourceSchemas[gr] = apiResourceSchema
-				identities[gr] = pc.IdentityHash
-				claims[gr] = pc
-			}
+		if claimedSchema == nil {
+			logger.V(4).Info("no APIExport exports the claimed resource, not serving it", "claim", pc)
+			continue
 		}
+
+		apiResourceSchemas[gr] = claimedSchema
+		claims[gr] = pc
+		identities[gr] = c.dynamicIdentities(apiExport, gr)
 	}
 
 	// reconcile APIs for APIResourceSchemas
+	identityAgnostic := identityAgnosticEnabled()
 	newSet := apidefinition.APIDefinitionSet{}
 	newGVRs := []string{}
 	preservedGVR := []string{}
@@ -217,6 +196,12 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 
 			var labelReqs labels.Requirements
 			if c, ok := claims[gvr.GroupResource()]; ok {
+				if identityAgnostic {
+					// A stored identity hash is ignored with the gate on; the
+					// binding side (permissionclaimlabel) clears it the same way,
+					// so both compute the same claim label.
+					c.IdentityHash = ""
+				}
 				key, label, err := permissionclaims.ToLabelKeyAndValue(clusterName, apiExport.Name, c)
 				if err != nil {
 					return fmt.Errorf("failed to convert permission claim %v to label key and value: %w", c, err)
@@ -284,6 +269,73 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 	defer c.mutex.Unlock()
 	c.apiSets[apiDomainKey] = newSet
 
+	return nil
+}
+
+// reconcileIdentityHashClaim resolves a claim naming the identity hash of its
+// producer (IdentityAgnosticPermissionClaims disabled): the schema comes from
+// an APIExport with that identity and the resource is served under that one
+// identity.
+func (c *APIReconciler) reconcileIdentityHashClaim(
+	ctx context.Context,
+	pc apisv1alpha2.PermissionClaim,
+	gr schema.GroupResource,
+	apiResourceSchemas map[schema.GroupResource]*apisv1alpha1.APIResourceSchema,
+	identities map[schema.GroupResource]forwardingregistry.IdentityHashesFunc,
+	claims map[schema.GroupResource]apisv1alpha2.PermissionClaim,
+) error {
+	logger := klog.FromContext(ctx).WithValues("claim", pc.String())
+
+	if pc.IdentityHash == "" {
+		// NOTE(hasheddan): this is checked by admission so we should never
+		// hit this case.
+		logger.Info("permission claim is not internal and does not have an identity hash", "claim", pc)
+		return nil
+	}
+
+	logger = logger.WithValues("identity", pc.IdentityHash)
+
+	logger.V(4).Info("getting APIExports by identity")
+	exports, err := c.apiExportIndexer.ByIndex(indexers.APIExportByIdentity, pc.IdentityHash)
+	if err != nil {
+		return err
+	}
+
+	logger.V(4).Info("got APIExports", "count", len(exports))
+
+	// there might be multiple exports with the same identity hash all exporting the same GR.
+	// This is fine. Same identity means same owner. They have to ensure the schemas are compatible.
+	// The kcp server resource handlers will make sure the right structural schemas are applied. Here,
+	// we can just pick one. To make it deterministic, we sort the exports.
+	sort.Slice(exports, func(i, j int) bool {
+		a := exports[i].(*apisv1alpha2.APIExport)
+		b := exports[j].(*apisv1alpha2.APIExport)
+		return a.Name < b.Name && logicalcluster.From(a).String() < logicalcluster.From(b).String()
+	})
+
+	for _, obj := range exports {
+		export := obj.(*apisv1alpha2.APIExport)
+		logger := logger.WithValues(logging.FromPrefix("candidateAPIExport", export)...)
+		logger.V(4).Info("getting APIResourceSchemas for candidate APIExport")
+		candidates, err := c.getSchemasFromAPIExport(ctx, export)
+		if err != nil {
+			return err
+		}
+		logger.V(4).Info("got APIResourceSchemas for candidate APIExport", "count", len(candidates))
+		for _, apiResourceSchema := range candidates {
+			logger := logger.WithValues(logging.FromPrefix("candidateAPIResourceSchema", apiResourceSchema)...)
+			logger = logger.WithValues("candidateGroup", apiResourceSchema.Spec.Group, "candidateResource", apiResourceSchema.Spec.Names.Plural)
+			logger.V(4).Info("evaluating candidate APIResourceSchema")
+			if apiResourceSchema.Spec.Group != pc.Group || apiResourceSchema.Spec.Names.Plural != pc.Resource {
+				logger.V(4).Info("not a match")
+				continue
+			}
+			logger.V(4).Info("got a match!")
+			apiResourceSchemas[gr] = apiResourceSchema
+			identities[gr] = staticIdentities(pc.IdentityHash)
+			claims[gr] = pc
+		}
+	}
 	return nil
 }
 

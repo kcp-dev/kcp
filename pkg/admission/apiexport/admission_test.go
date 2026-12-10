@@ -28,12 +28,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
 	"github.com/kcp-dev/sdk/apis/apis"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 
 	"github.com/kcp-dev/kcp/pkg/admission/helpers"
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 )
 
 func createAttr(name string, obj runtime.Object, kind, resource string) admission.Attributes {
@@ -538,5 +541,79 @@ func TestValidateOverhangingPermissionClaims(t *testing.T) {
 				require.Contains(t, err.Error(), tc.expectedError)
 			}
 		})
+	}
+}
+
+// TestAdmissionIdentityAgnosticClaims covers the IdentityAgnosticPermissionClaims
+// feature gate: claims need no identityHash, and a non-empty one is rejected on
+// every served version, on create and update.
+//
+//nolint:paralleltest // flips the process-global IdentityAgnosticPermissionClaims feature gate
+func TestAdmissionIdentityAgnosticClaims(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, kcpfeatures.IdentityAgnosticPermissionClaims, true)
+
+	wantErr := "spec.permissionClaims[1].identityHash: Forbidden: " + ClaimIdentityHashForbiddenMessage
+
+	v1alpha2Export := func(identityHash string) *apisv1alpha2.APIExport {
+		return &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: "cool-something"},
+			Spec: apisv1alpha2.APIExportSpec{
+				PermissionClaims: []apisv1alpha2.PermissionClaim{
+					{GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"}, Verbs: []string{"*"}},
+					{GroupResource: apisv1alpha2.GroupResource{Group: "some", Resource: "somethings"}, Verbs: []string{"*"}, IdentityHash: identityHash},
+				},
+			},
+		}
+	}
+	v1alpha1Export := func(identityHash string) *apisv1alpha1.APIExport {
+		return &apisv1alpha1.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: "cool-something"},
+			Spec: apisv1alpha1.APIExportSpec{
+				PermissionClaims: []apisv1alpha1.PermissionClaim{
+					{GroupResource: apisv1alpha1.GroupResource{Resource: "configmaps"}, All: true},
+					{GroupResource: apisv1alpha1.GroupResource{Group: "some", Resource: "somethings"}, All: true, IdentityHash: identityHash},
+				},
+			},
+		}
+	}
+	attr := func(obj runtime.Object, version string, op admission.Operation) admission.Attributes {
+		var old runtime.Object
+		if op == admission.Update {
+			old = helpers.ToUnstructuredOrDie(obj)
+		}
+		return admission.NewAttributesRecord(
+			helpers.ToUnstructuredOrDie(obj),
+			old,
+			apisv1alpha2.Kind("APIExport").WithVersion(version),
+			"",
+			"cool-something",
+			apisv1alpha2.Resource("apiexports").WithVersion(version),
+			"",
+			op,
+			nil,
+			false,
+			&user.DefaultInfo{},
+		)
+	}
+
+	for _, op := range []admission.Operation{admission.Create, admission.Update} {
+		for _, version := range []string{"v1alpha1", "v1alpha2"} {
+			for _, identityHash := range []string{"", "coolidentityhash"} {
+				var obj runtime.Object = v1alpha2Export(identityHash)
+				if version == "v1alpha1" {
+					obj = v1alpha1Export(identityHash)
+				}
+				// isBuiltIn is false for everything: without the gate, the
+				// claim without a hash would be rejected.
+				plugin := NewAPIExportAdmission(func(apis.GroupResource) bool { return false })
+				err := plugin.Validate(context.Background(), attr(obj, version, op), nil)
+				if identityHash == "" {
+					require.NoError(t, err, "%s %s", op, version)
+					continue
+				}
+				require.Error(t, err, "%s %s", op, version)
+				require.Contains(t, err.Error(), wantErr, "%s %s", op, version)
+			}
+		}
 	}
 }
