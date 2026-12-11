@@ -23,6 +23,7 @@ import (
 )
 
 func TestWithUnauthenticatedPaths(t *testing.T) {
+	t.Parallel()
 	mark := func(name string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Served-By", name)
@@ -44,8 +45,9 @@ func TestWithUnauthenticatedPaths(t *testing.T) {
 	}
 	for path, want := range tests {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
 			if got := rec.Header().Get("X-Served-By"); got != want {
 				t.Fatalf("%s served by %q, want %q", path, got, want)
 			}
@@ -54,12 +56,13 @@ func TestWithUnauthenticatedPaths(t *testing.T) {
 }
 
 func TestWithUnauthenticatedPathsNoneConfigured(t *testing.T) {
+	t.Parallel()
 	authenticated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 	if got := WithUnauthenticatedPaths(authenticated, nil, nil); got == nil {
 		t.Fatal("nil handler")
 	}
 	rec := httptest.NewRecorder()
-	WithUnauthenticatedPaths(authenticated, nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/portal/", nil))
+	WithUnauthenticatedPaths(authenticated, nil, nil).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/services/portal/", http.NoBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}

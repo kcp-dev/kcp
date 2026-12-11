@@ -36,6 +36,7 @@ func writeMappings(t *testing.T, content string) string {
 }
 
 func TestLoadMappingsUnauthenticated(t *testing.T) {
+	t.Parallel()
 	mappings, err := loadMappings(writeMappings(t, `
 - path: /services/portal
   backend: https://hub:9443
@@ -58,11 +59,13 @@ func TestLoadMappingsUnauthenticated(t *testing.T) {
 }
 
 func TestLoadMappingsRefusesUnauthenticatedKCP(t *testing.T) {
+	t.Parallel()
 	for name, content := range map[string]string{
 		"the default mapping": "- path: /\n  backend: https://hub:9443\n  unauthenticated: true\n",
 		"the shards":          "- path: /clusters/\n  backend: https://shard:6443\n  unauthenticated: true\n",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			_, err := loadMappings(writeMappings(t, content))
 			if err == nil || !strings.Contains(err.Error(), "unauthenticated") {
 				t.Fatalf("err = %v, want a refusal", err)
@@ -72,6 +75,7 @@ func TestLoadMappingsRefusesUnauthenticatedKCP(t *testing.T) {
 }
 
 func TestUnauthenticatedPathsNone(t *testing.T) {
+	t.Parallel()
 	if got := unauthenticatedPaths([]types.PathMapping{{Path: "/services/x"}}, nil); len(got) != 0 {
 		t.Fatalf("got %v", got)
 	}
