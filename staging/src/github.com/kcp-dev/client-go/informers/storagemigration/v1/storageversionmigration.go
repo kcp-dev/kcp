@@ -63,7 +63,7 @@ func NewStorageVersionMigrationClusterInformer(client kcpkubernetes.ClusterInter
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewFilteredStorageVersionMigrationClusterInformer(client kcpkubernetes.ClusterInterface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions kcpinternalinterfaces.TweakListOptionsFunc) kcpcache.ScopeableSharedIndexInformer {
-	return kcpinformers.NewSharedIndexInformer(
+	informer := kcpinformers.NewSharedIndexInformer(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -82,6 +82,13 @@ func NewFilteredStorageVersionMigrationClusterInformer(client kcpkubernetes.Clus
 		resyncPeriod,
 		indexers,
 	)
+	_ = informer.SetClusterListFunc(func(ctx context.Context, cluster logicalcluster.Name, options metav1.ListOptions) (runtime.Object, error) {
+		if tweakListOptions != nil {
+			tweakListOptions(&options)
+		}
+		return client.Cluster(cluster.Path()).StoragemigrationV1().StorageVersionMigrations().List(ctx, options)
+	})
+	return informer
 }
 
 func (i *storageVersionMigrationClusterInformer) defaultInformer(client kcpkubernetes.ClusterInterface, resyncPeriod time.Duration) kcpcache.ScopeableSharedIndexInformer {

@@ -63,7 +63,7 @@ func NewVolumeAttributesClassClusterInformer(client kcpkubernetes.ClusterInterfa
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewFilteredVolumeAttributesClassClusterInformer(client kcpkubernetes.ClusterInterface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions kcpinternalinterfaces.TweakListOptionsFunc) kcpcache.ScopeableSharedIndexInformer {
-	return kcpinformers.NewSharedIndexInformer(
+	informer := kcpinformers.NewSharedIndexInformer(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -82,6 +82,13 @@ func NewFilteredVolumeAttributesClassClusterInformer(client kcpkubernetes.Cluste
 		resyncPeriod,
 		indexers,
 	)
+	_ = informer.SetClusterListFunc(func(ctx context.Context, cluster logicalcluster.Name, options v1.ListOptions) (runtime.Object, error) {
+		if tweakListOptions != nil {
+			tweakListOptions(&options)
+		}
+		return client.Cluster(cluster.Path()).StorageV1alpha1().VolumeAttributesClasses().List(ctx, options)
+	})
+	return informer
 }
 
 func (i *volumeAttributesClassClusterInformer) defaultInformer(client kcpkubernetes.ClusterInterface, resyncPeriod time.Duration) kcpcache.ScopeableSharedIndexInformer {

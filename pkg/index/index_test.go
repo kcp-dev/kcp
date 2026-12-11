@@ -912,3 +912,34 @@ func TestLookupMountReturnsParentShard(t *testing.T) {
 	parent, found := target.Lookup(logicalcluster.NewPath("root:org"))
 	validateLookupOutput(t, logicalcluster.NewPath("root:org"), parent.Shard, parent.Cluster, parent.URL, found, "beta", "34", "", true)
 }
+
+func TestUpsertLogicalClusterMigratesChildWorkspaceEdges(t *testing.T) {
+	t.Parallel()
+	target := New(nil)
+
+	target.UpsertShard("root", "https://root.io")
+	target.UpsertShard("origin", "https://origin.io")
+	target.UpsertShard("dest", "https://dest.io")
+
+	target.UpsertLogicalCluster("root", newLogicalCluster("root"))
+	target.UpsertWorkspace("root", newWorkspace("parent", "root", "parent-lc"))
+	target.UpsertLogicalCluster("origin", newLogicalCluster("parent-lc"))
+	target.UpsertWorkspace("origin", newWorkspace("child", "parent-lc", "child-lc"))
+	target.UpsertLogicalCluster("origin", newLogicalCluster("child-lc"))
+
+	r, found := target.LookupURL(logicalcluster.NewPath("root:parent:child"))
+	if !found || r.Shard != "origin" || r.Cluster != "child-lc" {
+		t.Fatalf("expected child on origin before migration, got found=%v %+v", found, r)
+	}
+
+	target.UpsertLogicalCluster("dest", newLogicalCluster("parent-lc"))
+
+	r, found = target.LookupURL(logicalcluster.NewPath("root:parent"))
+	if !found || r.Shard != "dest" || r.Cluster != "parent-lc" {
+		t.Fatalf("expected parent on dest after migration, got found=%v %+v", found, r)
+	}
+	r, found = target.LookupURL(logicalcluster.NewPath("root:parent:child"))
+	if !found || r.Shard != "origin" || r.Cluster != "child-lc" {
+		t.Fatalf("expected child lookup via migrated parent to succeed, got found=%v %+v", found, r)
+	}
+}

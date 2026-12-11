@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -382,7 +383,8 @@ func (s *Server) installRootCAConfigMapController(ctx context.Context, config *r
 		return fmt.Errorf("error parsing root-ca-file at %s: %w", caDataPath, err)
 	}
 
-	configMapInformers := newConfigMapByNameInformerFactory(kubeClient, rootcacertpublisher.RootCACertConfigMapName)
+	configMapInformers := newConfigMapByNameInformerFactory(kubeClient, rootcacertpublisher.RootCACertConfigMapName, isFromMigratingLogicalCluster(s.MigratingLogicalClusters))
+	s.ClusterInformers.Register("root-ca-configmaps", configMapInformers)
 	c, err := rootcacertpublisher.NewPublisher(
 		configMapInformers.Core().V1().ConfigMaps(),
 		s.KubeSharedInformerFactory.Core().V1().Namespaces(),
@@ -1101,7 +1103,21 @@ func (s *Server) installAPIBinderController(ctx context.Context, config *rest.Co
 	initializingWorkspacesKcpInformers := kcpinformers.NewSharedInformerFactoryWithOptions(
 		informerClient,
 		resyncPeriod,
+		kcpinformers.WithIgnoreFunc(isFromMigratingLogicalCluster(s.MigratingLogicalClusters)),
 	)
+	// initializingworkspaces only supports single-cluster Get, not List.
+	if err := initializingWorkspacesKcpInformers.Core().V1alpha1().LogicalClusters().Informer().SetClusterListFunc(
+		func(ctx context.Context, cluster logicalcluster.Name, _ metav1.ListOptions) (runtime.Object, error) {
+			lc, err := informerClient.Cluster(cluster.Path()).CoreV1alpha1().LogicalClusters().Get(ctx, corev1alpha1.LogicalClusterName, metav1.GetOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return &corev1alpha1.LogicalClusterList{Items: []corev1alpha1.LogicalCluster{*lc}}, nil
+		},
+	); err != nil {
+		return err
+	}
+	s.ClusterInformers.Register("initializing-workspaces", initializingWorkspacesKcpInformers)
 
 	c, err := initialization.NewAPIBinder(
 		initializingWorkspacesKcpClusterClient,
@@ -1287,7 +1303,12 @@ func (s *Server) installLogicalClusterMigrationController(ctx context.Context, c
 		s.MigratingLogicalClusters,
 		s.ClusterContextManager.Cancel,
 		s.ClusterContextManager.Delete,
-		s.PartialMetadataDDSIF,
+		s.ClusterInformers,
+		func(cluster logicalcluster.Name) {
+			if s.onOriginMigrationCleaned != nil {
+				s.onOriginMigrationCleaned(cluster)
+			}
+		},
 	)
 	if err != nil {
 		return err
@@ -1385,7 +1406,8 @@ func (s *Server) installAPIExportController(ctx context.Context, config *rest.Co
 		return err
 	}
 
-	identitySecretInformers := newSecretInNamespaceInformerFactory(kubeClusterClient, apiexport.DefaultIdentitySecretNamespace)
+	identitySecretInformers := newSecretInNamespaceInformerFactory(kubeClusterClient, apiexport.DefaultIdentitySecretNamespace, isFromMigratingLogicalCluster(s.MigratingLogicalClusters))
+	s.ClusterInformers.Register("apiexport-identity-secrets", identitySecretInformers)
 	c, err := apiexport.NewController(
 		kcpClusterClient,
 		s.KcpSharedInformerFactory.Apis().V1alpha2().APIExports(),
@@ -1880,6 +1902,7 @@ func (s *Server) installReplicationController(ctx context.Context, config *rest.
 	if err != nil {
 		return err
 	}
+	s.onOriginMigrationCleaned = controller.EnqueueCluster
 
 	return s.registerController(&controllerWrapper{
 		Name: replication.ControllerName,
@@ -2096,7 +2119,8 @@ func (s *Server) installCacheController(ctx context.Context, config *rest.Config
 	}
 
 	clusterCachedResourceInformer := s.KcpSharedInformerFactory.Cache().V1alpha1().ClusterCachedResources()
-	identitySecretInformers := newSecretInNamespaceInformerFactory(s.KubeClusterClient, clustercachedresources.DefaultIdentitySecretNamespace)
+	identitySecretInformers := newSecretInNamespaceInformerFactory(s.KubeClusterClient, clustercachedresources.DefaultIdentitySecretNamespace, isFromMigratingLogicalCluster(s.MigratingLogicalClusters))
+	s.ClusterInformers.Register("cache-identity-secrets", identitySecretInformers)
 	c, err := clustercachedresources.NewController(
 		s.Options.Extra.ShardName,
 		kcpClusterClient,
@@ -2308,22 +2332,24 @@ func (s *Server) addIndexersToInformers(_ context.Context) map[schema.GroupVersi
 	)
 }
 
-func newConfigMapByNameInformerFactory(client kcpkubernetesclientset.ClusterInterface, name string) kcpkubernetesinformers.SharedInformerFactory {
+func newConfigMapByNameInformerFactory(client kcpkubernetesclientset.ClusterInterface, name string, ignoreFunc func(any) bool) kcpkubernetesinformers.SharedInformerFactory {
 	return kcpkubernetesinformers.NewSharedInformerFactoryWithOptions(
 		client,
 		resyncPeriod,
 		kcpkubernetesinformers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fields.OneTermEqualSelector("metadata.name", name).String()
 		}),
+		kcpkubernetesinformers.WithIgnoreFunc(ignoreFunc),
 	)
 }
 
-func newSecretInNamespaceInformerFactory(client kcpkubernetesclientset.ClusterInterface, namespace string) kcpkubernetesinformers.SharedInformerFactory {
+func newSecretInNamespaceInformerFactory(client kcpkubernetesclientset.ClusterInterface, namespace string, ignoreFunc func(any) bool) kcpkubernetesinformers.SharedInformerFactory {
 	return kcpkubernetesinformers.NewSharedInformerFactoryWithOptions(
 		client,
 		resyncPeriod,
 		kcpkubernetesinformers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fields.OneTermEqualSelector("metadata.namespace", namespace).String()
 		}),
+		kcpkubernetesinformers.WithIgnoreFunc(ignoreFunc),
 	)
 }

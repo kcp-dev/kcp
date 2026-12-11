@@ -57,16 +57,16 @@ func (c *Controller) reconcile(ctx context.Context, migration *migrationv1alpha1
 	// steady state, not a deletion signal.
 	if isOrigin && migration.DeletionTimestamp.IsZero() && originOwnsLC(migration.Status.Phase) {
 		lcName := logicalcluster.Name(migration.Spec.LogicalCluster)
-		lc, err := c.logicalClusterLister.Cluster(lcName).Get(corev1alpha1.LogicalClusterName)
+		lc, err := c.getLocalLogicalCluster(ctx, lcName)
 		if err == nil && !lc.DeletionTimestamp.IsZero() {
 			logger.V(2).Info("LogicalCluster is being deleted, transitioning to Aborting", "logicalCluster", lcName)
 			migration.Status.Phase = migrationv1alpha1.LogicalClusterMigrationPhaseAborting
 			return true, nil
 		}
-		// If the LC is not found in the lister, it may have already been
+		// If the LC is not found locally, it may have already been
 		// fully deleted. Transition to Aborting to ensure cleanup.
 		if apierrors.IsNotFound(err) {
-			logger.V(2).Info("LogicalCluster not found in lister, transitioning to Aborting", "logicalCluster", lcName)
+			logger.V(2).Info("LogicalCluster not found locally, transitioning to Aborting", "logicalCluster", lcName)
 			migration.Status.Phase = migrationv1alpha1.LogicalClusterMigrationPhaseAborting
 			return true, nil
 		}
@@ -199,7 +199,7 @@ func (c *Controller) reconcilePreparing(ctx context.Context, migration *migratio
 	}
 
 	// Annotate the LC
-	lc, err := c.logicalClusterLister.Cluster(lcName).Get(corev1alpha1.LogicalClusterName)
+	lc, err := c.getLocalLogicalCluster(ctx, lcName)
 	if err != nil {
 		return true, fmt.Errorf("failed to get LogicalCluster %s: %w", lcName, err)
 	}
@@ -233,26 +233,23 @@ func (c *Controller) reconcilePreparing(ctx context.Context, migration *migratio
 		}
 	}
 
-	// Register in MigratingLogicalClusters, this causes the handler to
-	// prevent deny access and the DDSIF to ignore objects related to
-	// the LC
+	// Register in MigratingLogicalClusters so the handler denies direct
+	// access, wildcard storage filters hide the LC, and shard informers
+	// ignore events for it.
 	if !c.migratingLogicalClusters.IsMigrating(lcName) {
 		if err := c.migratingLogicalClusters.Set(lcName, migrationPath); err != nil {
 			return false, err
 		}
 	}
 
-	// Cancel per-cluster context to stop all requests to it
-	// Just passing .Path is fine since lcName is the logical cluster id.
+	// Cancel per-cluster context to stop all direct requests to this LC.
+	// Wildcard connections stay open and are filtered per cluster instead.
+	// Passing .Path is fine since lcName is the logical cluster id.
 	reason := errors.New("logical cluster is being migrated")
 	c.cancelLogicalClusterConnections(lcName.Path(), reason)
-	// Terminate wildcard connections too, as they may watch objects in
-	// this LC. The wildcard entry is deleted rather than cancelled so
-	// that new wildcard requests are not blocked.
-	c.deleteLogicalClusterContext(logicalcluster.Wildcard, reason)
 
-	// Purge informer stores for this cluster
-	c.ddsif.PurgeCluster(lcName)
+	// Purge local informer stores for this cluster.
+	c.clusterInformers.PurgeCluster(lcName)
 
 	// Phase is done, update LCMigration
 	conditions.MarkTrue(migration, migrationv1alpha1.LCMigrationOriginReady)
@@ -266,22 +263,22 @@ func (c *Controller) reconcileMigrating(ctx context.Context, migration *migratio
 	logger := klog.FromContext(ctx)
 	lcName := logicalcluster.Name(migration.Spec.LogicalCluster)
 
-	// Register in MigratingLogicalClusters to prevent reconciles
+	// Register in MigratingLogicalClusters to prevent reconciles and hide
+	// copied data from open wildcard watches until finalization.
 	migrationPath := logicalcluster.From(migration).Path().Join(migration.Name).String()
 	if !c.migratingLogicalClusters.IsMigrating(lcName) {
 		if err := c.migratingLogicalClusters.Set(lcName, migrationPath); err != nil {
 			return false, err
 		}
+		// Cancel direct connections to this LC; open wildcard watches stay
+		// up and filter out events for the migrating cluster.
 		reason := errors.New("logical cluster is being migrated to this shard")
 		c.cancelLogicalClusterConnections(lcName.Path(), reason)
-		// Terminate wildcard connections before data is copied onto
-		// this shard, as they may watch objects in this LC.
-		c.deleteLogicalClusterContext(logicalcluster.Wildcard, reason)
 	}
 
 	// Purge local informer stores - this should be a noop but just to
 	// be safe.
-	c.ddsif.PurgeCluster(lcName)
+	c.clusterInformers.PurgeCluster(lcName)
 
 	// Copy one page of data per reconcile. status.dumpContinue and
 	// status.entriesCopied are persisted after every call, so a shard
@@ -347,10 +344,9 @@ func (c *Controller) reconcileVerifying(ctx context.Context, migration *migratio
 		}
 		reason := errors.New("logical cluster is being migrated to this shard")
 		c.cancelLogicalClusterConnections(lcName.Path(), reason)
-		c.deleteLogicalClusterContext(logicalcluster.Wildcard, reason)
 	}
 
-	c.ddsif.PurgeCluster(lcName)
+	c.clusterInformers.PurgeCluster(lcName)
 
 	nextContinue, err := c.verifyPageFromOrigin(ctx, lcName, migration.Status.OriginShard, migration.Status.DumpContinue)
 	if err != nil {
@@ -413,7 +409,8 @@ func (c *Controller) reconcileOriginCleanup(ctx context.Context, migration *migr
 	logger := klog.FromContext(ctx)
 	lcName := logicalcluster.Name(migration.Spec.LogicalCluster)
 
-	if err := c.deleteOriginData(ctx, lcName); err != nil {
+	cutoffRev, err := c.deleteOriginData(ctx, lcName)
+	if err != nil {
 		conditions.MarkFalse(
 			migration,
 			migrationv1alpha1.LCMigrationOriginCleaned,
@@ -424,9 +421,9 @@ func (c *Controller) reconcileOriginCleanup(ctx context.Context, migration *migr
 		return true, err
 	}
 
-	// Drop the cancelled context so the cluster can migrate back to this shard.
 	c.deleteLogicalClusterContext(lcName.Path(), errors.New("logical cluster migrated away"))
-	c.migratingLogicalClusters.Remove(lcName)
+	c.migratingLogicalClusters.Finish(lcName, cutoffRev)
+	c.notifyOriginCleaned(lcName)
 
 	// Transition to DestinationFinalize.
 	conditions.MarkTrue(migration, migrationv1alpha1.LCMigrationOriginCleaned)
@@ -440,6 +437,24 @@ func (c *Controller) reconcileDestinationFinalize(ctx context.Context, migration
 	logger := klog.FromContext(ctx)
 	lcName := logicalcluster.Name(migration.Spec.LogicalCluster)
 
+	// Re-create bound CRDs for all APIBindings in the LC as they are not part of the dump.
+	c.deleteLogicalClusterContext(lcName.Path(), errors.New("logical cluster migration finalizing"))
+	if err := c.ensureBoundCRDs(ctx, lcName); err != nil {
+		return true, fmt.Errorf("failed to ensure bound CRDs for %s: %w", lcName, err)
+	}
+
+	cutoffRev, err := c.currentEtcdRevision(ctx)
+	if err != nil {
+		return true, fmt.Errorf("failed to get current etcd revision for %s: %w", lcName, err)
+	}
+	c.deleteLogicalClusterContext(lcName.Path(), errors.New("logical cluster migration completed"))
+	c.migratingLogicalClusters.Finish(lcName, cutoffRev)
+
+	// Sync only this cluster into local informer stores instead of triggering a full wildcard relist.
+	if err := c.clusterInformers.SyncCluster(ctx, lcName); err != nil {
+		return true, fmt.Errorf("failed to sync informers for %s: %w", lcName, err)
+	}
+
 	// While copying the data the logical cluster object was copied as
 	// well with the migration annotation which now can be dropped.
 	//
@@ -451,19 +466,13 @@ func (c *Controller) reconcileDestinationFinalize(ctx context.Context, migration
 	// cluster (much like the LogicalCluster itself), but that would
 	// require additional logic to still allow these events through for
 	// the migration reconciler to work.
-	// Bypass the lister: the local DDSIF for this shard has been ignoring
-	// objects for the migrating cluster, so the LogicalCluster that was
-	// just written to etcd via the dump is not yet visible through the
-	// lister. Read it directly from the API instead.
 	//
-	// Use the shard-local client, not the front-proxy: the origin has just
-	// deleted its copy, and the proxy's index may have dropped the route
-	// for this cluster with it (it keys routes by cluster name across
-	// shards, so the origin's last update wins and its delete removes the
-	// entry). Going through the proxy here would 403 until something on
-	// this shard writes the LogicalCluster again - which is this very
-	// update. The migrating filter lets this shard's own controllers
-	// through by design (system:masters).
+	// Drop the annotation after Finish and SyncCluster using the
+	// shard-local client, not the front-proxy: the front-proxy still
+	// routes this cluster to the origin shard until it receives this
+	// LogicalCluster update on its open wildcard watch, which then
+	// flips routing to this destination shard once local informers and
+	// bound CRDs are already synced.
 	lc, err := c.localKcpClusterClient.CoreV1alpha1().LogicalClusters().Cluster(lcName.Path()).Get(ctx, corev1alpha1.LogicalClusterName, metav1.GetOptions{})
 	if err != nil {
 		return true, fmt.Errorf("failed to get LogicalCluster %s: %w", lcName, err)
@@ -475,32 +484,6 @@ func (c *Controller) reconcileDestinationFinalize(ctx context.Context, migration
 			return true, fmt.Errorf("failed to remove migrating annotation from LogicalCluster %s: %w", lcName, err)
 		}
 	}
-
-	// We need to re-create the bound CRDs for all APIBindings
-	// in the LC as they are not part of the dump.
-	c.deleteLogicalClusterContext(lcName.Path(), errors.New("logical cluster migration finalizing"))
-	if err := c.ensureBoundCRDs(ctx, lcName); err != nil {
-		return true, fmt.Errorf("failed to ensure bound CRDs for %s: %w", lcName, err)
-	}
-
-	// Migration is done, allow access to the logical cluster.
-	// Maybe needs some targeted relisting for api sharing before
-	// allowing access so the stateful objects (*EndpointSlice) are
-	// updated?
-	c.deleteLogicalClusterContext(lcName.Path(), errors.New("logical cluster migration completed"))
-	c.migratingLogicalClusters.Remove(lcName)
-
-	// Update DDSIF for kcp reconcilers to pick the LC up.
-	// TODO(ntnn): This might be a bit expensive, especially in large
-	// clusters. Relisting every ~10h is one thing, but if a shard
-	// contains 10000 workspaces and half of them are migrated elsewhere
-	// this would mean 5000 relists.
-	// Manually filling the stores would be least expensive but would
-	// easily break and seems hacky.
-	// Maybe LCMigration allows specifying a set of LCs to migrate
-	// instead of just one? Or LCMigration allows setting whether a full
-	// relist should be triggered after finalizing?
-	c.ddsif.ForceRelist()
 
 	// Transition to Completed.
 	conditions.MarkTrue(migration, migrationv1alpha1.LCMigrationCompleted)
@@ -522,11 +505,15 @@ func (c *Controller) reconcileAborting(ctx context.Context, migration *migration
 	// Each shard cleans up its own local etcd data.
 	// deleteOriginData() is idempotent — if no data exists locally, it's a no-op.
 	if c.isOrigin(migration) || c.isDestination(migration) {
-		if err := c.deleteOriginData(ctx, lcName); err != nil {
+		cutoffRev, err := c.deleteOriginData(ctx, lcName)
+		if err != nil {
 			return true, err
 		}
 		c.deleteLogicalClusterContext(lcName.Path(), errors.New("logical cluster migration aborted"))
-		c.migratingLogicalClusters.Remove(lcName)
+		c.migratingLogicalClusters.Finish(lcName, cutoffRev)
+		if c.isOrigin(migration) {
+			c.notifyOriginCleaned(lcName)
+		}
 	}
 
 	// Track per-shard completion via conditions.
