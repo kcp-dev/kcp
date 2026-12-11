@@ -415,15 +415,23 @@ rules:
 
 1. Allows read and write access to resources created from this `APIExport` across all workspaces
 
-<!--
+## APIResourceSchema evolution and maintenance
 
-## APIResourceSchema Evolution & Maintenance
+`APIResourceSchema` objects are immutable. To change an API schema, create a new object and add it to the
+`APIExport`'s `spec.latestResourceSchemas` instead of updating the existing schema in place. Schema names commonly
+include a version or date prefix so that old and new schemas can coexist.
 
-TODO
-- conversions
-- doc when it's ok to delete "old"/no longer used APIResourceSchemas
+Changing `spec.latestResourceSchemas` affects newly bound workspaces. It does not automatically update existing
+`APIBindings`, so API providers should plan and communicate the rollout for existing bindings separately.
 
--->
+When a schema exposes multiple API versions, configure `spec.conversion` as required by API validation and make sure
+exactly one version is marked as the storage version. Review the conversion and storage settings before publishing the
+schema; these settings are part of the immutable schema definition.
+
+An `APIResourceSchema` cannot be deleted while an `APIExport` in the same workspace references it. Before deleting an
+old schema, first remove it from every export's `latestResourceSchemas` list and confirm that no existing binding or
+rollout still depends on that schema. Keeping an unused schema can be safer than deleting it while older bindings may
+still require it.
 
 ## Bind to Exported APIs
 
