@@ -168,6 +168,10 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 	// a custom workspace authenticator, i.e. the AdditionalAuthEnabled field
 	// only represents the CLI flag state.
 	failedHandler := frontproxyfilters.NewUnauthorizedHandler()
+	// What a request below --unauthenticated-paths is served by: the
+	// mappings as they are, with no user in the context, so the identity
+	// headers are cleared on the way to the backend.
+	unauthenticated := handler
 	handler = frontproxyfilters.WithOptionalAuthentication(
 		handler,
 		failedHandler,
@@ -198,6 +202,9 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 		// This middleware must happen before the authentication.
 		handler = kcpproxy.WithClusterResolver(handler, mappings, s.IndexController)
 	}
+
+	// A backend that authenticates its callers itself gets them unauthenticated.
+	handler = frontproxyfilters.WithUnauthenticatedPaths(handler, unauthenticated, unauthenticatedPaths(mappings, c.Options.UnauthenticatedPaths))
 
 	requestInfoFactory := requestinfo.NewFactory()
 	handler = kcpfilters.WithInClusterServiceAccountRequestRewrite(handler)

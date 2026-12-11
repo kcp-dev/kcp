@@ -52,9 +52,25 @@ func loadMappings(filename string) ([]types.PathMapping, error) {
 		if strings.HasPrefix(m.Path, "/clusters/") && !isShardMapping(m) {
 			return nil, fmt.Errorf("invalid mapping path %q: paths below /clusters/ are reserved", m.Path)
 		}
+		if m.Unauthenticated && (m.Path == "/" || isShardMapping(m)) {
+			return nil, fmt.Errorf("invalid mapping path %q: unauthenticated is for a backend that authenticates its callers itself, not for the default mapping or the shards", m.Path)
+		}
 	}
 
 	return mapping, nil
+}
+
+// unauthenticatedPaths are the paths whose requests the proxy forwards
+// without authenticating them: the mappings that say so, and the prefixes of
+// --unauthenticated-paths, for a mapping file one does not write oneself.
+func unauthenticatedPaths(mappings []types.PathMapping, flagged []string) []string {
+	paths := append([]string{}, flagged...)
+	for _, m := range mappings {
+		if m.Unauthenticated {
+			paths = append(paths, m.Path)
+		}
+	}
+	return paths
 }
 
 func isShardMapping(m types.PathMapping) bool {

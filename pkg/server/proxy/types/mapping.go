@@ -30,6 +30,14 @@ type PathMapping struct {
 	UserHeader        string `json:"user_header,omitempty"`
 	GroupHeader       string `json:"group_header,omitempty"`
 	ExtraHeaderPrefix string `json:"extra_header_prefix"`
+	// Unauthenticated says the backend authenticates its callers itself: a
+	// sign-in service, a UI that must load before anyone has a credential.
+	// A request below Path is forwarded as it came, Authorization header
+	// included, without being authenticated by the proxy, and with the
+	// identity headers cleared so the backend cannot take it for an
+	// authenticated caller. Not for the default mapping ("/") nor a shard
+	// mapping: kcp itself always authenticates.
+	Unauthenticated bool `json:"unauthenticated,omitempty"`
 }
 
 // httpHandlerMapping is used to route traffic to the correct backend server.
