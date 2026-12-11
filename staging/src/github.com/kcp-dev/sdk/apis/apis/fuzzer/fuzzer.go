@@ -54,6 +54,14 @@ func Funcs(codecs runtimeserializer.CodecFactory) []any {
 			r.LatestResourceSchemas = []string{
 				nonEmptyString(c.String) + "." + nonEmptyString(c.String) + "." + nonEmptyString(c.String),
 			}
+
+			// v1alpha1 requires every PermissionClaim to set All or a ResourceSelector, so do not
+			// generate claims that set neither.
+			for i := range r.PermissionClaims {
+				if !r.PermissionClaims[i].All && len(r.PermissionClaims[i].ResourceSelector) == 0 {
+					r.PermissionClaims[i].All = true
+				}
+			}
 		},
 		func(r *v1alpha2.APIExportSpec, c randfill.Continue) {
 			c.FillNoCustom(r)
