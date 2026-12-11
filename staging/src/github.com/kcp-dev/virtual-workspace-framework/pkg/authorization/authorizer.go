@@ -23,6 +23,7 @@ import (
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 
 	virtualcontext "github.com/kcp-dev/virtual-workspace-framework/pkg/context"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 )
 
@@ -39,6 +40,20 @@ type virtualWorkspaceAuthorizer struct {
 }
 
 func (a *virtualWorkspaceAuthorizer) Authorize(ctx context.Context, attrs authorizer.Attributes) (authorized authorizer.Decision, reason string, err error) {
+	// Virtual workspaces do not support impersonation. Their authorizers decide
+	// based on what the request path resolved to (the virtual workspace and e.g.
+	// its APIExport or initializer), which they read from the context, and most
+	// of them never look at the verb. The impersonation filter knows none of
+	// that: it would take such a decision for "may impersonate", and cache it
+	// under a key that is the same for every APIExport or initializer.
+	//
+	// Privileged callers, like a shard forwarding a user's request to an external
+	// virtual workspace server, are authorized by the always-allow groups before
+	// this authorizer is asked.
+	if impersonation.IsAuthorizationVerb(attrs.GetVerb()) {
+		return authorizer.DecisionDeny, "impersonation is not supported in virtual workspaces", nil
+	}
+
 	virtualWorkspaceName, _ := virtualcontext.VirtualWorkspaceNameFrom(ctx)
 	if virtualWorkspaceName == "" {
 		return authorizer.DecisionNoOpinion, "Path not resolved to a valid virtual workspace", nil

@@ -51,6 +51,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apiserver"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/handler"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 
 	rootphase0 "github.com/kcp-dev/kcp/config/root-phase0"
@@ -439,8 +440,11 @@ var _ apidefinition.APIDefinitionSetGetter = &singleResourceAPIDefinitionSetProv
 
 func authorizerWithCache(ctx context.Context, cache delegated.Cache, attr authorizer.Attributes) (authorizer.Decision, string, error) {
 	// No impersonation is allowed through this virtual workspace. Any request attempting
-	// to use the "impersonate" verb will be denied outright.
-	if attr.GetVerb() == "impersonate" {
+	// to use the "impersonate" verb, or one of the constrained impersonation verbs
+	// ("impersonate:<mode>", "impersonate-on:<mode>:<verb>"), will be denied outright.
+	// The virtual workspace framework denies these too; this is kept as this
+	// authorizer would otherwise answer them like any other verb.
+	if impersonation.IsAuthorizationVerb(attr.GetVerb()) {
 		return authorizer.DecisionDeny, "impersonation is not permitted on the initializingworkspaces virtual workspace", nil
 	}
 
