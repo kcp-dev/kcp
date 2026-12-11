@@ -70,6 +70,10 @@ func (o *reservedCRDGroups) Validate(ctx context.Context, a admission.Attributes
 		return nil
 	}
 
+	// Important: This check ensures that CRDs in the reserved group "*.kcp.io" are only created
+	// inside the system:system-crds workspace. Adding other reserved groups, could create unforeseen
+	// issues if not handled properly due to "system:bound-crds" and "system:system-crds" workspaces.
+	// Be warned!
 	if strings.HasSuffix(crd.Spec.Group, "apis.kcp.io") {
 		return admission.NewForbidden(a, fmt.Errorf("%s is a reserved group", crd.Spec.Group))
 	}

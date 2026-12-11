@@ -106,3 +106,16 @@ func TestStripsIdentityWhenThereIsNone(t *testing.T) {
 
 	require.Empty(t, header.Values(authheaders.DefaultUserHeader))
 }
+
+// The caller's credential authenticated them to this shard. It is not passed
+// on: the endpoint may be a provider's, and a token is good to whoever holds it.
+func TestDoesNotForwardTheCallersCredential(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/cluster/apis/example.dev/v1/widgets", http.NoBody)
+	req.Header.Set("Authorization", "Bearer the-callers-token")
+
+	header := forward(t, req)
+
+	require.Empty(t, header.Get("Authorization"))
+}

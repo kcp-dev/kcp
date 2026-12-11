@@ -40,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/authenticator"
 	authenticatorunion "k8s.io/apiserver/pkg/authentication/request/union"
 	"k8s.io/apiserver/pkg/endpoints/filters"
 	"k8s.io/apiserver/pkg/informerfactoryhack"
@@ -77,6 +78,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	bootstrappolicy "github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/pkg/contextmanager"
+	"github.com/kcp-dev/kcp/pkg/endpointslice"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
@@ -420,6 +422,20 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	if err := opts.Authorization.ApplyTo(ctx, c.GenericConfig, c.KubeSharedInformerFactory, c.CacheKubeSharedInformerFactory, c.KcpSharedInformerFactory, c.CacheKcpSharedInformerFactory); err != nil {
 		return nil, err
 	}
+	// The client a virtual resource's endpoint is reached with is built here, with the other
+	// things that say who is who: this server has to know it when it comes back, see below.
+	var vwClientConfig *rest.Config
+	if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.CacheAPIs) {
+		var forwarderAuthenticator authenticator.Request
+		vwClientConfig, forwarderAuthenticator, err = newVirtualResourceEndpointClientConfig(opts, c.GenericConfig)
+		if err != nil {
+			return nil, err
+		}
+		if forwarderAuthenticator != nil {
+			c.GenericConfig.Authentication.Authenticator = authenticatorunion.New(forwarderAuthenticator, c.GenericConfig.Authentication.Authenticator)
+		}
+	}
+
 	var userToken string
 	if sets.New[string](opts.Extra.BatteriesIncluded...).Has(batteries.Admin) {
 		c.kcpAdminToken, c.shardAdminToken, userToken, c.shardAdminTokenHash, err = opts.AdminAuthentication.ApplyTo(c.GenericConfig)
@@ -821,40 +837,8 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 
 	if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.CacheAPIs) {
 		// vwClientConfig is used by the aggregating CRD-version discovery server and the virtual
-		// resources server to forward requests to the virtual workspace endpoint URLs advertised
-		// in ClusterCachedResourceEndpointSlices.
-		vwClientConfig := rest.CopyConfig(c.GenericConfig.LoopbackClientConfig)
-		if opts.Extra.ShardClientCertFile != "" && opts.Extra.ShardClientKeyFile != "" {
-			// On a real, multi-component deployment the advertised endpoint URL is the serving
-			// shard's own external virtual-workspace URL (Shard.Spec.VirtualWorkspaceURL, e.g.
-			// https://shard.example:8443/services/replication/...), which is reached through the
-			// cluster ingress that routes by TLS SNI directly to that shard — not the in-cluster
-			// Service address and not loopback, even when the virtual workspace runs embedded in
-			// this shard.
-			//
-			// The loopback config therefore cannot be used: its bearer token is only valid on the
-			// loopback listener (the forwarded request would authenticate as anonymous and be
-			// denied) and its ServerName is the loopback name (so the ingress cannot SNI-route the
-			// connection and resets it). Authenticate with the shard client certificate against a
-			// CA that trusts the shard serving certificate, drop the loopback bearer token, and
-			// leave ServerName empty so the SNI is derived from the target host.
-			virtualWorkspaceCAFile := opts.Extra.ShardVirtualWorkspaceCAFile
-			if virtualWorkspaceCAFile == "" {
-				// With embedded virtual workspaces --shard-virtual-workspace-ca-file is typically
-				// not set; fall back to the root CA, which signs the shard serving certificate.
-				virtualWorkspaceCAFile = opts.Controllers.SAController.RootCAFile
-			}
-			vwClientConfig.BearerToken = ""
-			vwClientConfig.BearerTokenFile = ""
-			vwClientConfig.TLSClientConfig = rest.TLSClientConfig{
-				CAFile:   virtualWorkspaceCAFile,
-				CertFile: opts.Extra.ShardClientCertFile,
-				KeyFile:  opts.Extra.ShardClientKeyFile,
-			}
-		}
-		// Otherwise (no shard client certificate, e.g. an in-process test server) the endpoint URL
-		// points back at this same server, so the loopback config is correct and is kept as-is.
-
+		// resources server to forward requests to the endpoint URLs advertised in the endpoint
+		// slices of virtual resources. See newVirtualResourceEndpointClientConfig.
 		// We need an aggregating version discovery for CRDs that is RESTstorage-aware.
 		// The apiextensions apiserver sources its data from the apiBindingAwareCRDClusterLister.
 		// With the onset of virtual resources, not all bound CRDs use CRD storage, and as a consequence,
@@ -867,7 +851,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 			&aggregatingVersionDiscoveryConfig,
 			c.DynamicRESTMapper,
 			c.CacheDynamicClient,
-			vwClientConfig,
+			rest.CopyConfig(vwClientConfig),
 			c.Options.Extra.ShardName,
 			c.ShardVirtualWorkspaceURL,
 			thisShardLabels,
@@ -887,7 +871,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		virtualResourcesConfig.SkipOpenAPIInstallation = true
 		c.VirtualResources, err = virtualresources.NewConfig(
 			&virtualResourcesConfig,
-			vwClientConfig,
+			rest.CopyConfig(vwClientConfig),
 			c.CacheDynamicClient,
 			c.Options.Extra.ShardName,
 			c.ShardVirtualWorkspaceURL,
@@ -952,4 +936,44 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	}
 
 	return c, nil
+}
+
+// newVirtualResourceEndpointClientConfig builds the client configuration the aggregating CRD-version discovery
+// server and the virtual resources server reach the endpoint of a virtual resource with.
+//
+// The endpoint is the URL an endpoint slice advertises. For a ClusterCachedResource that is
+// one of kcp's own virtual workspaces, but an APIExport may name a slice of a kind its
+// provider defines, and then the URL is whatever the provider wrote. The shard cannot tell
+// the two apart by anything it could not be lied to about, so it does not try: every endpoint
+// is reached the same way, with nothing that is worth having.
+//
+// That rules out the loopback client configuration, whose bearer token is system:masters to
+// whoever replays it, and the shard client certificate, which is as much to any server of kcp
+// a request can be pointed back at. What is presented instead is a client certificate of its
+// own, standing for an identity that is allowed nothing in kcp but to forward
+// (bootstrap.SystemKcpVirtualResourceForwarderGroup):
+//
+//   - --virtual-resource-endpoint-client-cert-file, when set. Issue it from the client CA for
+//     the user endpointslice.ForwarderUserName in that group, and every shard and virtual
+//     workspace server knows it.
+//   - Otherwise one generated at startup, known to this process only, which the returned
+//     authenticator recognizes. That is enough while the virtual workspaces are served by
+//     the same process the request is forwarded from.
+func newVirtualResourceEndpointClientConfig(opts kcpserveroptions.CompletedOptions, genericConfig *genericapiserver.Config) (*rest.Config, authenticator.Request, error) {
+	o := endpointslice.ClientOptions{
+		CertFile: opts.Extra.VirtualResourceEndpointClientCertFile,
+		KeyFile:  opts.Extra.VirtualResourceEndpointClientKeyFile,
+		CAFile:   opts.Extra.VirtualResourceEndpointCAFile,
+		// kcp's own virtual workspaces are found at the shard's external virtual workspace URL
+		// (Shard.Spec.VirtualWorkspaceURL), not at the loopback address, so their serving
+		// certificate is verified like any other, against what signs it.
+		OwnCAFiles: []string{opts.Extra.ShardVirtualWorkspaceCAFile, opts.Controllers.SAController.RootCAFile},
+	}
+	if genericConfig.SecureServing != nil && genericConfig.SecureServing.Cert != nil {
+		// Embedded virtual workspaces are served with this server's own certificate, which
+		// nothing else may vouch for when it was generated at startup.
+		servingCert, _ := genericConfig.SecureServing.Cert.CurrentCertKeyContent()
+		o.OwnCAData = append(o.OwnCAData, servingCert)
+	}
+	return endpointslice.NewClientConfig(o)
 }

@@ -67,6 +67,16 @@ type ExtraOptions struct {
 	ShardClientCertFile         string
 	ShardClientKeyFile          string
 	ShardVirtualWorkspaceCAFile string
+	// VirtualResourceEndpointClientCertFile / VirtualResourceEndpointClientKeyFile
+	// point to the client certificate the shard presents at the endpoint an
+	// endpoint slice advertises for a virtual resource, be it one of kcp's
+	// virtual workspaces or a provider's server. When unset, one is generated
+	// that only this process knows.
+	// VirtualResourceEndpointCAFile is the CA bundle a provider's endpoint is
+	// verified against, instead of the system roots.
+	VirtualResourceEndpointClientCertFile string
+	VirtualResourceEndpointClientKeyFile  string
+	VirtualResourceEndpointCAFile         string
 	// MountProxyClientCertFile / MountProxyClientKeyFile point to a client certificate
 	// (signed by the front-proxy requestheader CA) that the local proxy presents when it
 	// forwards a request for a mounted workspace back to the front-proxy. This lets the
@@ -202,6 +212,9 @@ func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 	fs.StringVar(&o.Extra.ShardVirtualWorkspaceURL, "shard-virtual-workspace-url", o.Extra.ShardVirtualWorkspaceURL, "An external URL address of a virtual workspace server associated with this shard. Defaults to shard's base address.")
 	fs.StringVar(&o.Extra.ShardClientCertFile, "shard-client-cert-file", o.Extra.ShardClientCertFile, "Path to a client certificate file the shard uses to communicate with other system components.")
 	fs.StringVar(&o.Extra.ShardClientKeyFile, "shard-client-key-file", o.Extra.ShardClientKeyFile, "Path to a client certificate key file the shard uses to communicate with other system components.")
+	fs.StringVar(&o.Extra.VirtualResourceEndpointClientCertFile, "virtual-resource-endpoint-client-cert-file", o.Extra.VirtualResourceEndpointClientCertFile, "Path to a client certificate file the shard presents at the endpoint an endpoint slice advertises for a virtual resource: one of kcp's virtual workspaces, or a provider's server. It should be issued by the client CA for the user system:kcp:virtual-resource-forwarder in the group of the same name, an identity that is allowed nothing else, since it is presented at URLs providers choose. A provider's server should believe the forwarded identity headers only over a connection presenting it. When unset, a certificate is generated at startup that only this process knows, which does not work with virtual workspaces served by another process or replica. The loopback credentials and the shard client certificate are never presented.")
+	fs.StringVar(&o.Extra.VirtualResourceEndpointClientKeyFile, "virtual-resource-endpoint-client-key-file", o.Extra.VirtualResourceEndpointClientKeyFile, "Path to the key file for --virtual-resource-endpoint-client-cert-file.")
+	fs.StringVar(&o.Extra.VirtualResourceEndpointCAFile, "virtual-resource-endpoint-ca-file", o.Extra.VirtualResourceEndpointCAFile, "Path to a CA bundle the serving certificate of the endpoint an endpoint slice advertises for a virtual resource is verified against. Defaults to the system roots. kcp's own virtual workspaces are always verified against --shard-virtual-workspace-ca-file and the root CA as well.")
 	fs.StringVar(&o.Extra.MountProxyClientCertFile, "mount-proxy-client-cert-file", o.Extra.MountProxyClientCertFile, "Path to a client certificate file (signed by the front-proxy requestheader CA) the local proxy presents when forwarding a request for a mounted workspace back to the front-proxy.")
 	fs.StringVar(&o.Extra.MountProxyClientKeyFile, "mount-proxy-client-key-file", o.Extra.MountProxyClientKeyFile, "Path to the key file for --mount-proxy-client-cert-file.")
 	fs.StringVar(&o.Extra.MountProxyServerCAFile, "mount-proxy-server-ca-file", o.Extra.MountProxyServerCAFile, "Path to a CA bundle that is trusted in addition to the system roots when the local proxy connects to the target of a mounted workspace. Mount targets must serve https with a certificate that chains to the system roots or this bundle.")
@@ -258,6 +271,10 @@ func (o *CompletedOptions) Validate() []error {
 
 	if o.Extra.ShardName != corev1alpha1.RootShard && len(o.Cache.Client.KubeconfigFile) == 0 {
 		errs = append(errs, fmt.Errorf("--cache-kubeconfig is required for non-root shards"))
+	}
+
+	if (o.Extra.VirtualResourceEndpointClientCertFile == "") != (o.Extra.VirtualResourceEndpointClientKeyFile == "") {
+		errs = append(errs, fmt.Errorf("--virtual-resource-endpoint-client-cert-file and --virtual-resource-endpoint-client-key-file must be set together"))
 	}
 
 	if o.Extra.ShardReplicaCount < 1 {

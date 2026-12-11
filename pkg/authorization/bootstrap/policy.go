@@ -70,6 +70,15 @@ const (
 	// SystemKcpTerminatorGroupPrefix is the group prefix used by the terminating virtual
 	// workspace's content proxy. See SystemKcpInitializerGroupPrefix for semantics.
 	SystemKcpTerminatorGroupPrefix = "system:kcp:terminator:"
+	// SystemKcpVirtualResourceForwarderGroup is the group of a shard forwarding a request for
+	// a virtual resource to the endpoint an endpoint slice advertises for it. The shard has
+	// authorized the caller by then, and the endpoint serves the request on its word.
+	//
+	// The endpoint is wherever the slice says, so this identity is presented at URLs a
+	// provider chose, which may be kcp's own. It is therefore allowed nothing in kcp except
+	// by the virtual workspaces that serve virtual resources, and like the groups above it
+	// cannot be self-asserted.
+	SystemKcpVirtualResourceForwarderGroup = "system:kcp:virtual-resource-forwarder"
 )
 
 const (
@@ -79,14 +88,16 @@ const (
 )
 
 // ReservedGroupPrefixes are group-name prefixes reserved for synthetic groups
-// that only trusted kcp infrastructure may assert — today the lifecycle groups
+// that only trusted kcp infrastructure may assert — the lifecycle groups
 // (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix) injected by
 // the initializing and terminating virtual-workspace content proxies after they
 // have evaluated a request against a WorkspaceType's initializer/terminator
-// permissions.
+// permissions, and the group of a shard forwarding a virtual resource request
+// (SystemKcpVirtualResourceForwarderGroup).
 var ReservedGroupPrefixes = []string{
 	SystemKcpInitializerGroupPrefix,
 	SystemKcpTerminatorGroupPrefix,
+	SystemKcpVirtualResourceForwarderGroup,
 }
 
 // HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,
