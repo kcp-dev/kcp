@@ -387,8 +387,7 @@ func clearInboundCredentials(header http.Header) {
 		}
 	}
 
-	authheaders.ClearAuthHeaders(header,
-		authheaders.DefaultUserHeader, authheaders.DefaultGroupHeader, authheaders.DefaultExtraHeaderPrefix)
+	authheaders.Default().Clear(header)
 }
 
 // impersonationHeaders is the transport-level spelling of the impersonation the

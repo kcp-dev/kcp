@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -78,6 +79,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexport"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexportendpointslice"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexportendpointsliceurls"
+	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexporthistory"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/crdcleanup"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/extraannotationsync"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/logicalclustercleanup"
@@ -970,6 +972,7 @@ func (s *Server) installAPIBindingController(ctx context.Context, config *rest.C
 		s.KcpSharedInformerFactory.Apis().V1alpha1().APIResourceSchemas(),
 		s.CacheKcpSharedInformerFactory.Apis().V1alpha1().APIResourceSchemas(),
 		s.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters(),
+		s.ApiExtensionsSharedInformerFactory.Apiextensions().V1().CustomResourceDefinitions(),
 	)
 
 	return s.registerController(&controllerWrapper{
@@ -981,7 +984,8 @@ func (s *Server) installAPIBindingController(ctx context.Context, config *rest.C
 					s.CacheKcpSharedInformerFactory.Apis().V1alpha2().APIExports().Informer().HasSynced() &&
 					s.KcpSharedInformerFactory.Apis().V1alpha1().APIResourceSchemas().Informer().HasSynced() &&
 					s.CacheKcpSharedInformerFactory.Apis().V1alpha1().APIResourceSchemas().Informer().HasSynced() &&
-					s.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters().Informer().HasSynced(), nil
+					s.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters().Informer().HasSynced() &&
+					s.ApiExtensionsSharedInformerFactory.Apiextensions().V1().CustomResourceDefinitions().Informer().HasSynced(), nil
 			})
 		},
 		Runner: func(ctx context.Context) {
@@ -1162,6 +1166,40 @@ func (s *Server) installCRDCleanupController(ctx context.Context, config *rest.C
 					s.KcpSharedInformerFactory.Apis().V1alpha2().APIBindings().Informer().HasSynced() &&
 					s.KcpSharedInformerFactory.Apis().V1alpha2().APIExports().Informer().HasSynced() &&
 					s.CacheKcpSharedInformerFactory.Apis().V1alpha2().APIExports().Informer().HasSynced(), nil
+			})
+		},
+		Runner: func(ctx context.Context) {
+			c.Start(ctx, 2)
+		},
+	})
+}
+
+func (s *Server) installAPIExportHistoryController(ctx context.Context, config *rest.Config) error {
+	config = rest.CopyConfig(config)
+	config = rest.AddUserAgent(config, apiexporthistory.ControllerName)
+
+	kcpClusterClient, err := kcpclientset.NewForConfig(config)
+	if err != nil {
+		return err
+	}
+
+	c, err := apiexporthistory.NewController(
+		kcpClusterClient,
+		s.KcpSharedInformerFactory.Apis().V1alpha2().APIExports(),
+		s.KcpSharedInformerFactory.Apis().V1alpha1().APIResourceSchemas(),
+		s.KcpSharedInformerFactory.Admin().V1alpha1().APIExportHistories(),
+	)
+	if err != nil {
+		return err
+	}
+
+	return s.registerController(&controllerWrapper{
+		Name: apiexporthistory.ControllerName,
+		Wait: func(ctx context.Context, s *Server) error {
+			return wait.PollUntilContextCancel(ctx, waitPollInterval, true, func(ctx context.Context) (bool, error) {
+				return s.KcpSharedInformerFactory.Apis().V1alpha2().APIExports().Informer().HasSynced() &&
+					s.KcpSharedInformerFactory.Apis().V1alpha1().APIResourceSchemas().Informer().HasSynced() &&
+					s.KcpSharedInformerFactory.Admin().V1alpha1().APIExportHistories().Informer().HasSynced(), nil
 			})
 		},
 		Runner: func(ctx context.Context) {
@@ -1767,8 +1805,8 @@ func (s *Server) installKubeQuotaController(
 	const (
 		quotaResyncPeriod   = 5 * time.Minute
 		replenishmentPeriod = 12 * time.Hour
-		workers             = 4
 	)
+	workers := s.Options.Controllers.ConcurrentResourceQuotaSyncs
 
 	c, err := kubequota.NewController(
 		kubeClusterClient,
@@ -1914,16 +1952,25 @@ func (s *Server) installGarbageCollectorController(ctx context.Context, config *
 		return err
 	}
 
-	metadataClient, err := kcpmetadata.NewForConfig(config)
+	// we don't need any of the upstream clientConfig() adaptions, since we
+	// have no client builder and GC runs on shard's loopback id config.
+	// Plus we already inject user agent headers as well.
+	gcHTTPClient, err := rest.HTTPClientFor(config)
+	if err != nil {
+		return err
+	}
+	gcHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return fmt.Errorf("unexpected redirect to %q", req.URL.String())
+	}
+	metadataClient, err := kcpmetadata.NewForConfigAndClient(config, gcHTTPClient)
 	if err != nil {
 		return err
 	}
 
-	// TODO: make it configurable
 	// TODO(ntnn): would be great to scale workers by number of
 	// workspaces, e.g. start with 2 and then scale logarithmically with
 	// a configurable maximum.
-	const workers = 4
+	workers := s.Options.Controllers.ConcurrentGarbageCollectorSyncs
 
 	c, err := garbagecollector.NewController(
 		kubeClusterClient,
@@ -2197,6 +2244,8 @@ func (s *Server) addIndexersToInformers(_ context.Context) map[schema.GroupVersi
 		s.CacheKcpSharedInformerFactory.Apis().V1alpha2().APIExports(),
 	)
 	apiexport.InstallIndexers(
+		s.KcpSharedInformerFactory.Apis().V1alpha2().APIExports())
+	apiexporthistory.InstallIndexers(
 		s.KcpSharedInformerFactory.Apis().V1alpha2().APIExports())
 	apiexportendpointslice.InstallIndexers(
 		s.CacheKcpSharedInformerFactory.Apis().V1alpha2().APIExports(),

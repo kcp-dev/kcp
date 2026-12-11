@@ -25,11 +25,9 @@ import (
 	"os"
 
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/klog/v2"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
-	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 	kcpproxy "github.com/kcp-dev/kcp/pkg/server/proxy"
 )
 
@@ -54,20 +52,6 @@ func newTransport(clientCert, clientKeyFile, caFile string) (*http.Transport, er
 	}
 
 	return transport, nil
-}
-
-// WithProxyAuthHeaders does client cert termination by extracting the user and groups and
-// passing them through access headers to the shard.
-func WithProxyAuthHeaders(delegate http.Handler, userHeader, groupHeader string, extraHeaderPrefix string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if u, ok := request.UserFrom(r.Context()); ok {
-			authheaders.SetAuthHeaders(r.Header, u, userHeader, groupHeader, extraHeaderPrefix)
-		} else {
-			authheaders.ClearAuthHeaders(r.Header, userHeader, groupHeader, extraHeaderPrefix)
-		}
-
-		delegate.ServeHTTP(w, r)
-	}
 }
 
 func newShardReverseProxy(logger klog.Logger) *httputil.ReverseProxy {

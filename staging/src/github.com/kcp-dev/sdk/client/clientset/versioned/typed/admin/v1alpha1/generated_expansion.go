@@ -18,6 +18,8 @@ limitations under the License.
 
 package v1alpha1
 
+type APIExportHistoryExpansion interface{}
+
 type APIIdentityExpansion interface{}
 
 type PermissionClaimPolicyExpansion interface{}

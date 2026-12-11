@@ -30,6 +30,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
+	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 	"github.com/kcp-dev/kcp/pkg/proxy/metrics"
 	"github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
@@ -96,35 +97,7 @@ func NewHandler(ctx context.Context, mappings []types.PathMapping) (http.Handler
 			return nil, fmt.Errorf("failed to create path mapping for path %q: %w", m.Path, err)
 		}
 
-		var handler http.Handler
-		if isShardMapping(m) {
-			clusterProxy := newShardReverseProxy(logger)
-			clusterProxy.Transport = transport
-			clusterProxy.ErrorHandler = metrics.NewProxyErrorHandler()
-			handler = clusterProxy
-		} else {
-			// TODO: handle virtual workspace apiservers per shard
-			proxy := httputil.NewSingleHostReverseProxy(u)
-			proxy.Transport = transport
-			proxy.ErrorHandler = metrics.NewProxyErrorHandler()
-			proxy.ErrorLog = logging.NewReverseProxyErrorLog(logger)
-			handler = proxy
-		}
-
-		userHeader := "X-Remote-User"
-		groupHeader := "X-Remote-Group"
-		extraHeaderPrefix := "X-Remote-Extra-"
-		if m.UserHeader != "" {
-			userHeader = m.UserHeader
-		}
-		if m.GroupHeader != "" {
-			groupHeader = m.GroupHeader
-		}
-		if m.ExtraHeaderPrefix != "" {
-			extraHeaderPrefix = m.ExtraHeaderPrefix
-		}
-
-		handler = WithProxyAuthHeaders(handler, userHeader, groupHeader, extraHeaderPrefix)
+		handler := newMappingHandler(logger, m, u, transport)
 
 		logger.V(2).WithValues("path", m.Path).Info("adding handler")
 		if m.Path == "/" {
@@ -141,4 +114,32 @@ func NewHandler(ctx context.Context, mappings []types.PathMapping) (http.Handler
 	handlers.Mappings.Sort()
 
 	return &handlers, nil
+}
+
+// newMappingHandler returns the handler that reverse-proxies the requests of
+// one path mapping to its backend, forwarding the authenticated identity in the
+// mapping's request headers.
+func newMappingHandler(logger klog.Logger, m types.PathMapping, backend *url.URL, transport http.RoundTripper) http.Handler {
+	headers := authheaders.ForMapping(m)
+
+	// Stamp the identity in the transport, after httputil.ReverseProxy has
+	// removed the hop-by-hop headers the client named in its Connection header.
+	transport = headers.RoundTripper(transport)
+
+	var handler http.Handler
+	if isShardMapping(m) {
+		clusterProxy := newShardReverseProxy(logger)
+		clusterProxy.Transport = transport
+		clusterProxy.ErrorHandler = metrics.NewProxyErrorHandler()
+		handler = clusterProxy
+	} else {
+		// TODO: handle virtual workspace apiservers per shard
+		proxy := httputil.NewSingleHostReverseProxy(backend)
+		proxy.Transport = transport
+		proxy.ErrorHandler = metrics.NewProxyErrorHandler()
+		proxy.ErrorLog = logging.NewReverseProxyErrorLog(logger)
+		handler = proxy
+	}
+
+	return headers.Guard(handler)
 }

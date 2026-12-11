@@ -48,7 +48,7 @@ import (
 // Nobody has to know or enumerate identity hashes, and rotation or multiple
 // genuine producers of the same group are handled per workspace.
 type PermissionClaimPolicyApplyConfiguration struct {
-	v1.TypeMetaApplyConfiguration    `json:",inline"`
+	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
 	// spec holds the desired state.
 	Spec *PermissionClaimPolicySpecApplyConfiguration `json:"spec,omitempty"`

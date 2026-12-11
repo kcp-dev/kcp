@@ -42,7 +42,7 @@ rules:
           dirs:
             - staging/src/github.com/kcp-dev/apimachinery
       - name: release-0.34
-        go: 1.26.10
+        go: 1.26.12
         source:
           branch: release-0.34
           dirs:
@@ -92,7 +92,7 @@ rules:
           dirs:
             - staging/src/github.com/kcp-dev/code-generator
       - name: release-0.34
-        go: 1.26.10
+        go: 1.26.12
         source:
           branch: release-0.34
           dirs:
@@ -177,7 +177,7 @@ rules:
           dirs:
             - staging/src/github.com/kcp-dev/client-go
       - name: release-0.34
-        go: 1.26.10
+        go: 1.26.12
         dependencies:
           - repository: apimachinery
             branch: release-0.34
@@ -269,7 +269,7 @@ rules:
           dirs:
             - staging/src/github.com/kcp-dev/sdk
       - name: release-0.34
-        go: 1.26.10
+        go: 1.26.12
         dependencies:
           - repository: apimachinery
             branch: release-0.34
@@ -375,7 +375,7 @@ rules:
           dirs:
             - staging/src/github.com/kcp-dev/cli
       - name: release-0.34
-        go: 1.26.10
+        go: 1.26.12
         dependencies:
           - repository: apimachinery
             branch: release-0.34
@@ -445,7 +445,7 @@ rules:
           dirs:
             - staging/src/github.com/kcp-dev/virtual-workspace-framework
       - name: release-0.34
-        go: 1.26.10
+        go: 1.26.12
         dependencies:
           - repository: apimachinery
             branch: release-0.34
@@ -461,6 +461,6 @@ rules:
     library: true
 recursive-delete-patterns:
   - '*/.gitattributes'
-default-go-version: 1.26.10
+default-go-version: 1.26.12
 skip-tags: false
 skip-non-semver-tags: true
