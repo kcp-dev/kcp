@@ -28,6 +28,7 @@ import (
 	corev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/core/v1alpha1"
 	apisv1alpha2listers "github.com/kcp-dev/sdk/client/listers/apis/v1alpha2"
 
+	"github.com/kcp-dev/kcp/pkg/endpointslice"
 	"github.com/kcp-dev/kcp/pkg/reconciler/dynamicrestmapper"
 )
 
@@ -48,7 +49,9 @@ type ExtraConfig struct {
 	GlobalShardClusterInformer corev1alpha1informers.ShardClusterInformer
 
 	DynamicClusterClient kcpdynamic.ClusterInterface
-	VWClientConfig       *rest.Config
+	// VWClientConfigs is what the shard presents at a virtual resource's
+	// endpoint when asking it for discovery. See endpointslice.ClientConfigs.
+	VWClientConfigs endpointslice.ClientConfigs
 
 	ShardName                      string
 	ShardVirtualWorkspaceURLGetter func() string
@@ -91,7 +94,7 @@ func NewConfig(
 	dynamicRESTMapper *dynamicrestmapper.DynamicRESTMapper,
 
 	dynamicClusterClient kcpdynamic.ClusterInterface,
-	vwClientConfig *rest.Config,
+	vwClientConfigs endpointslice.ClientConfigs,
 	shardName string,
 	shardVirtualWorkspaceURLGetter func() string,
 	thisShardLabels func() labels.Set,
@@ -103,7 +106,8 @@ func NewConfig(
 	globalAPIExportInformer apisv1alpha2informers.APIExportClusterInformer,
 	globalShardClusterInformer corev1alpha1informers.ShardClusterInformer,
 ) (*Config, error) {
-	rest.AddUserAgent(vwClientConfig, "kcp-aggregatingcrdversiondiscovery-apiserver")
+	vwClientConfigs.Own = rest.AddUserAgent(rest.CopyConfig(vwClientConfigs.Own), "kcp-aggregatingcrdversiondiscovery-apiserver")
+	vwClientConfigs.Foreign = rest.AddUserAgent(rest.CopyConfig(vwClientConfigs.Foreign), "kcp-aggregatingcrdversiondiscovery-apiserver")
 	cfg.SkipOpenAPIInstallation = true
 
 	ret := &Config{
@@ -111,7 +115,7 @@ func NewConfig(
 		Extra: ExtraConfig{
 			DynamicRESTMapper:              dynamicRESTMapper,
 			DynamicClusterClient:           dynamicClusterClient,
-			VWClientConfig:                 vwClientConfig,
+			VWClientConfigs:                vwClientConfigs,
 			ShardName:                      shardName,
 			ShardVirtualWorkspaceURLGetter: shardVirtualWorkspaceURLGetter,
 			ThisShardLabels:                thisShardLabels,

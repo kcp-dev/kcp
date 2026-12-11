@@ -38,7 +38,7 @@ func forward(t *testing.T, req *http.Request) http.Header {
 	t.Helper()
 
 	handler, err := newVirtualResourceHandler(klog.Background(), &rest.Config{Host: "https://vw.example.com"},
-		"https://vw.example.com/services/ephemeral/cluster/export", "cluster", 0)
+		"https://vw.example.com/services/ephemeral/cluster/export", "cluster", 0, false)
 	require.NoError(t, err)
 
 	proxy, ok := handler.(*httputil.ReverseProxy)
@@ -105,4 +105,16 @@ func TestStripsIdentityWhenThereIsNone(t *testing.T) {
 	header := forward(t, req)
 
 	require.Empty(t, header.Values(authheaders.DefaultUserHeader))
+}
+
+// The caller's credential authenticated them to this shard. It is not passed
+// on: the endpoint may be a provider's, and a token is good to whoever holds it.
+func TestDoesNotForwardTheCallersCredential(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/cluster/apis/example.dev/v1/widgets", http.NoBody)
+	req.Header.Set("Authorization", "Bearer the-callers-token")
+
+	header := forward(t, req)
+
+	require.Empty(t, header.Get("Authorization"))
 }
