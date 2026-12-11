@@ -197,6 +197,42 @@ func TestShardHandlerURL(t *testing.T) {
 			url:        "/clusters/root:nope/api/v1",
 			wantStatus: http.StatusForbidden,
 		},
+		"encoded colon in workspace path": {
+			url:          "/clusters/root%3Aorg%3Aws/api/v1",
+			wantShardURL: "https://beta.example.com/clusters/" + wsClusterID + "/api/v1",
+		},
+		"encoded slash in trailing path": {
+			url:          "/clusters/" + wsClusterID + "/api/v1/namespaces/a%2Fb",
+			wantShardURL: "https://beta.example.com/clusters/" + wsClusterID + "/api/v1/namespaces/a/b",
+		},
+		"dots inside a trailing path segment": {
+			url:          "/clusters/" + wsClusterID + "/api/v1/configmaps/..a",
+			wantShardURL: "https://beta.example.com/clusters/" + wsClusterID + "/api/v1/configmaps/..a",
+		},
+		"encoded slash in cluster segment": {
+			url:        "/clusters/" + wsClusterID + "%2Fapi/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"encoded parent segment after cluster": {
+			url:        "/clusters/" + wsClusterID + "/%2e%2e/" + orgClusterID + "/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"encoded parent segment as cluster": {
+			url:        "/clusters/%2e%2e/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"encoded current segment in trailing path": {
+			url:        "/clusters/" + wsClusterID + "/api/%2E/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"parent segments behind encoded slashes": {
+			url:        "/clusters/" + wsClusterID + "/api/v1/..%2f..%2f..%2f" + orgClusterID + "/api",
+			wantStatus: http.StatusBadRequest,
+		},
+		"literal parent segment in trailing path": {
+			url:        "/clusters/" + wsClusterID + "/api/../../" + orgClusterID,
+			wantStatus: http.StatusBadRequest,
+		},
 	}
 
 	idx := newResolveIndex()
@@ -258,6 +294,14 @@ func TestWithClusterResolver(t *testing.T) {
 		"unknown cluster to shard": {
 			url:        "/clusters/root:nope/api/v1",
 			wantStatus: http.StatusForbidden,
+		},
+		"encoded parent segment after cluster": {
+			url:        "/clusters/" + wsClusterID + "/%2e%2e/" + orgClusterID + "/api/v1",
+			wantStatus: http.StatusBadRequest,
+		},
+		"encoded slash in cluster segment": {
+			url:        "/clusters/" + wsClusterID + "%2Fapi/v1",
+			wantStatus: http.StatusBadRequest,
 		},
 		"service with cluster placeholder": {
 			url:         "/services/singleton/" + wsWorkspacePath + "/api/v1",
