@@ -21,7 +21,8 @@ import (
 	"path"
 	"strings"
 
-	"gopkg.in/go-jose/go-jose.v2/jwt"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -56,8 +57,15 @@ func WithInClusterServiceAccountRequestRewrite(handler http.Handler) http.Handle
 		}
 		token = token[len(prefix):]
 
-		var claims map[string]interface{}
-		decoded, err := jwt.ParseSigned(token)
+		var claims map[string]any
+
+		// include all algorithms used by kcp/Kubernetes
+		decoded, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{
+			jose.RS256,
+			jose.ES256,
+			jose.ES384,
+			jose.ES512,
+		})
 		if err != nil { // just ignore
 			handler.ServeHTTP(w, req)
 			return
