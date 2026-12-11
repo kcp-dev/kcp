@@ -27,6 +27,9 @@ import (
 	kcpapiextensionsv1informers "github.com/kcp-dev/client-go/apiextensions/informers/apiextensions/v1"
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
+	cachev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/cache/v1alpha1"
+
+	"github.com/kcp-dev/kcp/pkg/endpointslice"
 )
 
 type Config struct {
@@ -35,7 +38,10 @@ type Config struct {
 }
 
 type ExtraConfig struct {
-	VWClientConfig       *rest.Config
+	// VWClientConfigs is what the shard presents at a virtual resource's
+	// endpoint: itself to kcp's own virtual workspaces, and nothing that
+	// authenticates to kcp to an endpoint a provider advertises.
+	VWClientConfigs      endpointslice.ClientConfigs
 	DynamicClusterClient kcpdynamic.ClusterInterface
 
 	ShardName                      string
@@ -46,6 +52,12 @@ type ExtraConfig struct {
 	APIBindingInformer      apisv1alpha2informers.APIBindingClusterInformer
 	LocalAPIExportInformer  apisv1alpha2informers.APIExportClusterInformer
 	GlobalAPIExportInformer apisv1alpha2informers.APIExportClusterInformer
+
+	// ClusterCachedResources carry the resolved group/version/resource of every
+	// object an APIExport references. They are replicated, so the global one
+	// answers for APIExports this shard does not serve.
+	LocalClusterCachedResourceInformer  cachev1alpha1informers.ClusterCachedResourceClusterInformer
+	GlobalClusterCachedResourceInformer cachev1alpha1informers.ClusterCachedResourceClusterInformer
 }
 
 type completedConfig struct {
@@ -85,7 +97,7 @@ func (c *completedConfig) WithOpenAPIAggregationController(delegatedAPIServer *g
 
 func NewConfig(
 	cfg *genericapiserver.Config,
-	vwClientConfig *rest.Config,
+	vwClientConfigs endpointslice.ClientConfigs,
 	dynamicClusterClient kcpdynamic.ClusterInterface,
 	shardName string,
 	shardVirtualWorkspaceURLGetter func() string,
@@ -94,14 +106,17 @@ func NewConfig(
 	apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer,
 	localAPIExportInformer apisv1alpha2informers.APIExportClusterInformer,
 	globalAPIExportInformer apisv1alpha2informers.APIExportClusterInformer,
+	localClusterCachedResourceInformer cachev1alpha1informers.ClusterCachedResourceClusterInformer,
+	globalClusterCachedResourceInformer cachev1alpha1informers.ClusterCachedResourceClusterInformer,
 ) (*Config, error) {
-	rest.AddUserAgent(vwClientConfig, "kcp-virtual-resources-apiserver")
+	vwClientConfigs.Own = rest.AddUserAgent(rest.CopyConfig(vwClientConfigs.Own), "kcp-virtual-resources-apiserver")
+	vwClientConfigs.Foreign = rest.AddUserAgent(rest.CopyConfig(vwClientConfigs.Foreign), "kcp-virtual-resources-apiserver")
 	cfg.SkipOpenAPIInstallation = true
 
 	ret := &Config{
 		Generic: cfg,
 		Extra: ExtraConfig{
-			VWClientConfig:       vwClientConfig,
+			VWClientConfigs:      vwClientConfigs,
 			DynamicClusterClient: dynamicClusterClient,
 
 			ShardName:                      shardName,
@@ -112,6 +127,9 @@ func NewConfig(
 			APIBindingInformer:      apiBindingInformer,
 			LocalAPIExportInformer:  localAPIExportInformer,
 			GlobalAPIExportInformer: globalAPIExportInformer,
+
+			LocalClusterCachedResourceInformer:  localClusterCachedResourceInformer,
+			GlobalClusterCachedResourceInformer: globalClusterCachedResourceInformer,
 		},
 	}
 

@@ -49,6 +49,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 
 		&APIIdentity{},
 		&APIIdentityList{},
+		&PermissionClaimPolicy{},
+		&PermissionClaimPolicyList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

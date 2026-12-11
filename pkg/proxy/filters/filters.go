@@ -18,6 +18,7 @@ package filters
 
 import (
 	"net/http"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -80,6 +81,43 @@ func WithOptionalAuthentication(handler, failed http.Handler, auth authenticator
 		req = req.WithContext(request.WithUser(req.Context(), resp.User))
 		handler.ServeHTTP(w, req)
 	})
+}
+
+// WithUnauthenticatedPaths serves a request whose path is one of prefixes,
+// or below one, with unauthenticated, and every other request with
+// authenticated. It is for mapped backends that authenticate their callers
+// themselves and must be reachable by a caller who has no credential yet: a
+// sign-in service, a UI. unauthenticated is the mapping handler with no
+// authentication in front of it, so the request reaches the backend as it
+// came, Authorization header included, and with no user in the context,
+// which clears the identity headers on the way (WithProxyAuthHeaders): the
+// backend cannot take such a request for an authenticated one.
+//
+// A prefix matches the path itself and anything below a "/" after it:
+// "/services/portal" matches "/services/portal" and "/services/portal/x",
+// not "/services/portalx". With no prefixes every request is authenticated.
+func WithUnauthenticatedPaths(authenticated, unauthenticated http.Handler, prefixes []string) http.Handler {
+	if len(prefixes) == 0 {
+		return authenticated
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		for _, prefix := range prefixes {
+			if isUnder(req.URL.Path, prefix) {
+				unauthenticated.ServeHTTP(w, req)
+				return
+			}
+		}
+		authenticated.ServeHTTP(w, req)
+	})
+}
+
+// isUnder says whether p is prefix or a path below it.
+func isUnder(p, prefix string) bool {
+	prefix = strings.TrimSuffix(prefix, "/")
+	if prefix == "" {
+		return true
+	}
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
 }
 
 func NewUnauthorizedHandler() http.Handler {

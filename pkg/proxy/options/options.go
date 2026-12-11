@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	apiserveroptions "k8s.io/apiserver/pkg/server/options"
 	cliflag "k8s.io/component-base/cli/flag"
@@ -41,6 +42,11 @@ type Options struct {
 	ShardsPeerKubeconfigs []string
 	ProfilerAddress       string
 	CorsAllowedOriginList []string
+	// UnauthenticatedPaths are path prefixes whose mapped backend
+	// authenticates callers itself. A request below one of them is
+	// forwarded without being authenticated here: as it came, Authorization
+	// header included, with the identity headers cleared.
+	UnauthenticatedPaths []string
 }
 
 func NewOptions() *Options {
@@ -72,6 +78,7 @@ func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 	fs.StringSliceVar(&o.ShardsPeerKubeconfigs, "shard-peer-kubeconfig", o.ShardsPeerKubeconfigs, "Repeatable path to a kubeconfig whose named clusters are seed peer shards; all files' clusters are merged into one seed list. The proxy discovers Shards and the identities of the core APIs through the Admin workspace (/services/admin) of the peers - requests are distributed round-robin with failover - and never talks to the root shard for them. The seeds are used for bootstrapping and as a last-resort fallback only: once shards are discovered, requests go to the discovered shards, which join and leave the peer set at runtime, so the files do not have to track short-lived shards.")
 	fs.StringVar(&o.ProfilerAddress, "profiler-address", "", "[Address]:port to bind the profiler to")
 	fs.StringSliceVar(&o.CorsAllowedOriginList, "cors-allowed-origins", o.CorsAllowedOriginList, "List of allowed origins for CORS, comma separated.  An allowed origin can be a regular expression to support subdomain matching. If this list is empty CORS will not be enabled.")
+	fs.StringSliceVar(&o.UnauthenticatedPaths, "unauthenticated-paths", o.UnauthenticatedPaths, "Path prefixes, comma separated, whose mapped backend authenticates callers itself: a sign-in service, a UI that must load before anyone has a credential. A request below one of them is forwarded as it came, Authorization header included, without being authenticated here, and with the identity headers cleared so the backend cannot take it for an authenticated caller. The same is said per mapping with \"unauthenticated: true\" in --mapping-file; this flag is for a mapping file one does not write oneself. A prefix matches the path itself and everything below it; \"/\" is refused.")
 }
 
 func (o *Options) Complete() error {
@@ -104,6 +111,14 @@ func (o *Options) Validate() []error {
 	}
 	if len(o.ShardsPeerKubeconfigs) == 0 {
 		errs = append(errs, fmt.Errorf("--shard-peer-kubeconfig is required"))
+	}
+	for _, p := range o.UnauthenticatedPaths {
+		switch {
+		case p == "/":
+			errs = append(errs, fmt.Errorf("--unauthenticated-paths: %q would turn authentication off for every request", p))
+		case !strings.HasPrefix(p, "/"):
+			errs = append(errs, fmt.Errorf("--unauthenticated-paths: %q is not a path", p))
+		}
 	}
 
 	errs = append(errs, o.SecureServing.Validate()...)
