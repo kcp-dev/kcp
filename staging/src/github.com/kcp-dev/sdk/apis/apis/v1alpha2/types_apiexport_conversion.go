@@ -98,6 +98,13 @@ func Convert_v1alpha2_APIExport_To_v1alpha1_APIExport(in *APIExport, out *apisv1
 		}
 	}
 
+	// v1alpha1 requires every PermissionClaim to have exactly one of All and ResourceSelector set. Claims that were
+	// not restored from the annotation above (an APIExport that was never a v1alpha1 object) would have neither, so
+	// they are claims on All in v1alpha1, as for APIBinding.
+	for i := range out.Spec.PermissionClaims {
+		defaultPermissionClaimToAll(&out.Spec.PermissionClaims[i])
+	}
+
 	return Convert_v1alpha2_APIExportStatus_To_v1alpha1_APIExportStatus(&in.Status, &out.Status, s)
 }
 

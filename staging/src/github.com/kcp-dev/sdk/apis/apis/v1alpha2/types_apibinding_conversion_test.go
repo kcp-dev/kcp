@@ -274,9 +274,12 @@ func TestConvertV1Alpha2APIBindingToValidV1Alpha1PermissionClaims(t *testing.T) 
 	t.Parallel()
 
 	labelSelector := PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"test": "label"}}}
-	claim := func(resource string, selector PermissionClaimSelector) ScopedPermissionClaim {
+	claim := func(resource string, selector PermissionClaimSelector, verbs ...string) ScopedPermissionClaim {
+		if len(verbs) == 0 {
+			verbs = []string{"*"}
+		}
 		return ScopedPermissionClaim{
-			PermissionClaim: PermissionClaim{GroupResource: GroupResource{Resource: resource}, Verbs: []string{"*"}},
+			PermissionClaim: PermissionClaim{GroupResource: GroupResource{Resource: resource}, Verbs: verbs},
 			Selector:        selector,
 		}
 	}
@@ -284,12 +287,12 @@ func TestConvertV1Alpha2APIBindingToValidV1Alpha1PermissionClaims(t *testing.T) 
 		Spec: APIBindingSpec{
 			Reference: BindingReference{Export: &ExportBindingReference{Path: "foo", Name: "bar"}},
 			PermissionClaims: []AcceptablePermissionClaim{
-				{ScopedPermissionClaim: claim("configmaps", labelSelector), State: ClaimAccepted},
+				{ScopedPermissionClaim: claim("configmaps", labelSelector, "get", "list"), State: ClaimAccepted},
 				{ScopedPermissionClaim: claim("secrets", PermissionClaimSelector{MatchAll: true}), State: ClaimAccepted},
 			},
 		},
 		Status: APIBindingStatus{
-			AppliedPermissionClaims: []ScopedPermissionClaim{claim("configmaps", labelSelector), claim("secrets", PermissionClaimSelector{MatchAll: true})},
+			AppliedPermissionClaims: []ScopedPermissionClaim{claim("configmaps", labelSelector, "get", "list"), claim("secrets", PermissionClaimSelector{MatchAll: true})},
 			ExportPermissionClaims:  []PermissionClaim{{GroupResource: GroupResource{Resource: "configmaps"}, Verbs: []string{"get"}}},
 		},
 	}
@@ -337,5 +340,22 @@ func TestConvertV1Alpha2APIBindingToValidV1Alpha1PermissionClaims(t *testing.T) 
 	}
 	if changes := cmp.Diff(binding.Status.AppliedPermissionClaims, back.(*APIBinding).Status.AppliedPermissionClaims); changes != "" {
 		t.Fatalf("unexpected applied claims diff after the round trip:\n%s", changes)
+	}
+	if changes := cmp.Diff(binding.Status.ExportPermissionClaims, back.(*APIBinding).Status.ExportPermissionClaims); changes != "" {
+		t.Fatalf("unexpected export claims diff after the round trip:\n%s", changes)
+	}
+
+	// Pin what happens when a v1alpha1 writer drops the annotations that carry the v1alpha2 claims: the defaulted
+	// claim on All comes back as a match-all claim with all verbs. Before the default, that write was rejected by the
+	// v1alpha1 validation rule instead.
+	stripped := v1.DeepCopy()
+	stripped.Annotations = nil
+	widened, err := scheme.ConvertToVersion(stripped, SchemeGroupVersion)
+	if err != nil {
+		t.Fatalf("Failed to convert v1alpha1 without annotations to v1alpha2: %v", err)
+	}
+	got := widened.(*APIBinding).Spec.PermissionClaims[0]
+	if !got.Selector.MatchAll || len(got.Selector.MatchLabels) != 0 || !cmp.Equal(got.Verbs, []string{"*"}) {
+		t.Fatalf("expected the claim without annotations to read as match-all with all verbs, got %+v", got)
 	}
 }

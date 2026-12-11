@@ -243,3 +243,44 @@ func TestConvertV1Alpha1APIExports(t *testing.T) {
 		})
 	}
 }
+
+// TestConvertV1Alpha2APIExportToValidV1Alpha1PermissionClaims makes sure that an APIExport created as v1alpha2, which
+// has no annotation that retains All and ResourceSelector, converts to v1alpha1 claims that satisfy the v1alpha1
+// validation rule ("exactly one of all and resourceSelector").
+func TestConvertV1Alpha2APIExportToValidV1Alpha1PermissionClaims(t *testing.T) {
+	t.Parallel()
+
+	export := &APIExport{
+		Spec: APIExportSpec{
+			PermissionClaims: []PermissionClaim{
+				{GroupResource: GroupResource{Resource: "configmaps"}, Verbs: []string{"get"}},
+				{GroupResource: GroupResource{Group: "example.io", Resource: "things"}, IdentityHash: "abc", Verbs: []string{"*"}},
+			},
+		},
+	}
+
+	scheme := runtime.NewScheme()
+	if err := AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := apisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	converted, err := scheme.ConvertToVersion(export.DeepCopy(), apisv1alpha1.SchemeGroupVersion)
+	if err != nil {
+		t.Fatalf("Failed to convert v1alpha2 to v1alpha1: %v", err)
+	}
+	v1, ok := converted.(*apisv1alpha1.APIExport)
+	if !ok {
+		t.Fatalf("unexpected type %T", converted)
+	}
+	if len(v1.Spec.PermissionClaims) != 2 {
+		t.Fatalf("expected 2 claims, got %d", len(v1.Spec.PermissionClaims))
+	}
+	for _, pc := range v1.Spec.PermissionClaims {
+		if pc.All == (len(pc.ResourceSelector) > 0) {
+			t.Errorf("claim on %s must have exactly one of all and resourceSelector: all=%v resourceSelector=%v", pc.Resource, pc.All, pc.ResourceSelector)
+		}
+	}
+}
