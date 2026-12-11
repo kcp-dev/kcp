@@ -32,26 +32,6 @@ func InitializerGroup(initializer corev1alpha1.LogicalClusterInitializer) string
 	return bootstrap.SystemKcpInitializerGroupPrefix + string(initializer)
 }
 
-// isRegisteredInitializer returns true if a group names an initializer that the
-// LogicalCluster has registered in Status.Initializers.
-func isRegisteredInitializer(groups []string, logicalCluster *corev1alpha1.LogicalCluster) bool {
-	for _, group := range groups {
-		name, found := strings.CutPrefix(group, bootstrap.SystemKcpInitializerGroupPrefix)
-		if !found {
-			continue
-		}
-		if slices.ContainsFunc(
-			logicalCluster.Status.Initializers,
-			func(i corev1alpha1.LogicalClusterInitializer) bool {
-				return string(i) == name
-			},
-		) {
-			return true
-		}
-	}
-	return false
-}
-
 // TerminatorGroup returns the synthetic group that the terminating virtual workspace's
 // content proxy injects when it has already authorized a request against the
 // WorkspaceType's terminatorPermissions.
@@ -59,24 +39,20 @@ func TerminatorGroup(terminator corev1alpha1.LogicalClusterTerminator) string {
 	return bootstrap.SystemKcpTerminatorGroupPrefix + string(terminator)
 }
 
-// isRegisteredTerminator returns true if a group names a terminator that the LogicalCluster
-// has registered in Status.Terminators.
-func isRegisteredTerminator(groups []string, logicalCluster *corev1alpha1.LogicalCluster) bool {
+// registeredLifecycleGroups returns the initializers or terminators
+// named by the groups with the prefix that are in registered.
+func registeredLifecycleGroups[T ~string](groups []string, prefix string, registered []T) []T {
+	var named []T
 	for _, group := range groups {
-		name, found := strings.CutPrefix(group, bootstrap.SystemKcpTerminatorGroupPrefix)
+		name, found := strings.CutPrefix(group, prefix)
 		if !found {
 			continue
 		}
-		if slices.ContainsFunc(
-			logicalCluster.Status.Terminators,
-			func(t corev1alpha1.LogicalClusterTerminator) bool {
-				return string(t) == name
-			},
-		) {
-			return true
+		if slices.Contains(registered, T(name)) {
+			named = append(named, T(name))
 		}
 	}
-	return false
+	return named
 }
 
 // hasLifecycleGroup returns true if any of the supplied groups is a synthetic

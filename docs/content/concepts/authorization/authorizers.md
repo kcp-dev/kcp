@@ -154,16 +154,19 @@ The `<initializer-path>` / `<terminator-path>` segment is the fully qualified pa
 WorkspaceType the controller is associated with (workspace path joined with the WST
 name), not just the short WST name.
 
-When the workspace content authorizer sees one of these groups it treats the request as **pre-authorized by the
-VW** and delegates to the next authorizer without re-evaluating workspace RBAC. This is what allows initializer
-and terminator controllers with scoped `initializerPermissions` / `terminatorPermissions` (see
-[Workspace Types](../workspaces/workspace-types.md#lifecycle-permissions)) to act with their own identity instead
+The group only identifies the initializer or terminator, it does not authorize anything by itself.
+The shard authorizes every such request against the `initializerPermissions` / `terminatorPermissions` of the
+WorkspaceType the group names (see [Workspace Types](../workspaces/workspace-types.md#lifecycle-permissions)),
+and only while the workspace is in the matching phase and has the initializer or terminator registered.
+This is what allows initializer and terminator controllers to act with their own identity instead
 of impersonating the workspace owner.
+
+These permissions are evaluated in a pre-grant authorizer, meaning they skip user-configurable RBAC and webhook
+but are still gated by structurel authorization checks. See below for
 
 These groups cannot be self-asserted by clients: the front-proxy's `--authentication-drop-groups` defaults strip
 both prefixes (`system:kcp:initializer:*` and `system:kcp:terminator:*`) from every incoming request before any
-routing happens. The only code paths that can inject them are the VW content proxies, which run inside the
-front-proxy process and add the group **after** the in-process RBAC evaluation has already allowed the request.
+routing happens. The only code paths that inject them are the VW content proxies.
 
 ##### Cross-Workspace
 
@@ -367,7 +370,7 @@ The extra field will contain the logical cluster _name_ (e.g. o43u2gh528rtfg721r
 
 ### Authorizer Order
 
-The authorizers are evaluated in four fixed groups:
+The authorizers are evaluated in five fixed groups:
 
 1. **Bypass**: These let e.g. system identities pass the authorization
    checks and grant access to the paths listed in
@@ -375,16 +378,20 @@ The authorizers are evaluated in four fixed groups:
 2. **Pre-gate**: Basic checks validating if a request is valid in the
    first place, e.g. whether the logical cluster a request is made for
    exists.
-3. **Grant**: User-configurable authorizers, namely the kube RBAC chain
+3. **Pre-grant**: Grants vital to kcp functionality, e.g. the permissions
+   a workspace type declares for its initializers and terminators.
+   When a pre-grant allows a request the grant authorizers are skipped.
+4. **Grant**: User-configurable authorizers, namely the kube RBAC chain
    (`RBAC`) and the configurable authorization webhook (`Webhook`),
    order is configurable via the `--authorization-order` flag.
-4. **Gate**: Final checks that may restrict access that was granted by
-   either RBAC or the authorization webhook.
-   This applies the filter for the required-groups annotation on
-   workspaces and the maximal permission policy of providers.
+   Identities passing through grants are additionally checked to be part
+   of groups named the required-groups annotation on a workspace if set.
+5. **Gate**: Final checks that may restrict access that was granted by
+   a pre-grant, RBAC or the authorization webhook.
+   This applies e.g. the maximal permission policy of providers.
 
-`--authorization-order` only selects and orders the grant authorizers. The bypass, pre-gate
-and gate authorizers always run in their fixed position, so an authorization webhook can
+`--authorization-order` only selects and orders the grant authorizers. The bypass, pre-gate,
+pre-grant and gate authorizers always run in their fixed position, so an authorization webhook can
 neither be moved in front of the bypass authorizers nor behind the gates.
 
 Here is an example that lets the Webhook decide before the RBAC chain:

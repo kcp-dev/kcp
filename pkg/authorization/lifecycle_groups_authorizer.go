@@ -20,32 +20,45 @@ import (
 	"context"
 	"fmt"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/kubernetes/plugin/pkg/auth/authorizer/rbac"
 
+	"github.com/kcp-dev/logicalcluster/v3"
+	"github.com/kcp-dev/sdk/apis/core"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
+	"github.com/kcp-dev/sdk/apis/tenancy/initialization"
+	"github.com/kcp-dev/sdk/apis/tenancy/termination"
+	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
+
+	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 )
 
-// NewLifecycleGroupsAuthorizer returns an authorizer that allows
-// requests for the lifecycle groups if the logical cluster is in
-// a bypass-allowed phase.
-// The virtual workspace already authorized the request against the
-// WorkspaceType's initializer/terminator permissions and impersonates
-// the respective lifecycle group.
-func NewLifecycleGroupsAuthorizer(getLogicalCluster LogicalClusterGetter) authorizer.Authorizer {
+// WorkspaceTypeGetter returns the WorkspaceType with the given name in the workspace at path.
+type WorkspaceTypeGetter func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error)
+
+// NewLifecycleGroupsAuthorizer returns an authorizer that allows requests
+// carrying a lifecycle group according to the initializer or terminator
+// permissions of the WorkspaceType the group names.
+// It only allows while the logical cluster is in the matching phase
+// and has the initializer or terminator registered.
+func NewLifecycleGroupsAuthorizer(getLogicalCluster LogicalClusterGetter, getWorkspaceType WorkspaceTypeGetter) authorizer.Authorizer {
 	return &lifecycleGroupsAuthorizer{
 		getLogicalCluster: getLogicalCluster,
+		getWorkspaceType:  getWorkspaceType,
 	}
 }
 
 type lifecycleGroupsAuthorizer struct {
 	getLogicalCluster LogicalClusterGetter
+	getWorkspaceType  WorkspaceTypeGetter
 }
 
 func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
 	if IsDeepSubjectAccessReviewFrom(ctx, attr) {
-		// a deep SAR asks what the policy would decide, not what a pre-authorized proxy may do
+		// a deep SAR asks what the policy would decide, not what a lifecycle identity may do
 		return authorizer.DecisionNoOpinion, "deep SAR request", nil
 	}
 
@@ -57,6 +70,7 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 	if attr.GetUser() == nil || !hasLifecycleGroup(attr.GetUser().GetGroups()) {
 		return authorizer.DecisionNoOpinion, "no lifecycle group", nil
 	}
+	groups := attr.GetUser().GetGroups()
 
 	logicalCluster, err := a.getLogicalCluster(cluster.Name)
 	if err != nil {
@@ -66,20 +80,66 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 		return authorizer.DecisionNoOpinion, "error getting LogicalCluster", err
 	}
 
-	// Validate that the request carries a synthetic group for a valid
-	// registered intiializer/terminator.
+	var rules []rbacv1.PolicyRule
 	switch logicalCluster.Status.Phase {
 	case corev1alpha1.LogicalClusterPhaseInitializing:
-		if isRegisteredInitializer(attr.GetUser().GetGroups(), logicalCluster) {
-			return authorizer.DecisionAllow, "initializing lifecycle VW pre-authorized access", nil
-		}
+		rules, err = lifecyclePermissions(
+			a.getWorkspaceType,
+			registeredLifecycleGroups(groups, bootstrap.SystemKcpInitializerGroupPrefix, logicalCluster.Status.Initializers),
+			initialization.TypeFrom,
+			func(workspaceType *tenancyv1alpha1.WorkspaceType) []rbacv1.PolicyRule {
+				return workspaceType.Spec.InitializerPermissions
+			},
+		)
 	case corev1alpha1.LogicalClusterPhaseTerminating, corev1alpha1.LogicalClusterPhaseDeleting:
-		if isRegisteredTerminator(attr.GetUser().GetGroups(), logicalCluster) {
-			return authorizer.DecisionAllow, "terminating lifecycle VW pre-authorized access", nil
-		}
+		rules, err = lifecyclePermissions(
+			a.getWorkspaceType,
+			registeredLifecycleGroups(groups, bootstrap.SystemKcpTerminatorGroupPrefix, logicalCluster.Status.Terminators),
+			termination.TypeFrom,
+			func(workspaceType *tenancyv1alpha1.WorkspaceType) []rbacv1.PolicyRule {
+				return workspaceType.Spec.TerminatorPermissions
+			},
+		)
+	}
+	if err != nil {
+		return authorizer.DecisionNoOpinion, "error getting WorkspaceType", err
 	}
 
-	return authorizer.DecisionNoOpinion, fmt.Sprintf("no registered lifecycle group in phase %q", logicalCluster.Status.Phase), nil
+	if rbac.RulesAllow(attr, rules...) {
+		return authorizer.DecisionAllow, fmt.Sprintf("lifecycle permissions in phase %q", logicalCluster.Status.Phase), nil
+	}
+
+	return authorizer.DecisionNoOpinion, fmt.Sprintf("not covered by lifecycle permissions in phase %q", logicalCluster.Status.Phase), nil
+}
+
+// lifecyclePermissions returns the rules the WorkspaceTypes of the initializers or terminators grant.
+// typeFrom parses an initializer or terminator into the cluster and name of its WorkspaceType.
+// permissions selects the rules of a WorkspaceType.
+// Malformed, system and unknown WorkspaceType origins grant nothing.
+func lifecyclePermissions[T ~string](
+	getWorkspaceType WorkspaceTypeGetter,
+	lifecycles []T,
+	typeFrom func(T) (logicalcluster.Name, string, error),
+	permissions func(*tenancyv1alpha1.WorkspaceType) []rbacv1.PolicyRule,
+) ([]rbacv1.PolicyRule, error) {
+	var rules []rbacv1.PolicyRule
+	for _, lifecycle := range lifecycles {
+		cluster, name, err := typeFrom(lifecycle)
+		if err != nil || cluster == core.SystemCluster {
+			continue
+		}
+
+		workspaceType, err := getWorkspaceType(cluster.Path(), name)
+		if errors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		rules = append(rules, permissions(workspaceType)...)
+	}
+	return rules, nil
 }
 
 // ConditionsAwareAuthorize. This authorizer is not conditions-aware and therefore returns unconditional Authorize decision.

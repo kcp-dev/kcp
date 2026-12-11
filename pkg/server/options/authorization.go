@@ -32,15 +32,18 @@ import (
 	"k8s.io/apiserver/pkg/informerfactoryhack"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/egressselector"
+	"k8s.io/client-go/tools/cache"
 	authzmodes "k8s.io/kubernetes/pkg/kubeapiserver/authorizer/modes"
 	kubeoptions "k8s.io/kubernetes/pkg/kubeapiserver/options"
 
 	kcpkubernetesinformers "github.com/kcp-dev/client-go/informers"
 	"github.com/kcp-dev/logicalcluster/v3"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
+	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
 	authz "github.com/kcp-dev/kcp/pkg/authorization"
+	"github.com/kcp-dev/kcp/pkg/indexers"
 )
 
 type Authorization struct {
@@ -176,7 +179,7 @@ func (s *Authorization) AddFlags(fs *pflag.FlagSet) {
 }
 
 func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Config, kubeInformers, globalKubeInformers kcpkubernetesinformers.SharedInformerFactory, kcpInformers, globalKcpInformers kcpinformers.SharedInformerFactory) error {
-	// authorizers are sorted into four distinct groups:
+	// authorizers are sorted into five distinct groups:
 	// 1. bypass: These _must_ be consulted first and if they Allow
 	//       access MUST be allowed, as they e.g. let system identities
 	//       bypass authorization checks.
@@ -186,12 +189,17 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	//       authorizers, e.g. to validate that a LogicalCluster exists.
 	//       If they Deny access MUST be denied.
 	//       Any other decision is ignored.
-	// 3. grant: These are user configurable. At the time of writing
+	// 3. pre-grant: These are kcp authored grants vital to kcp functionality.
+	//       They may only Allow or NoOpinion.
+	//       If they Allow grants are skipped.
+	// 4. grant: These are user configurable. At the time of writing
 	//       this is kube RBAC and the authz webhook.
 	//       These may Allow or Deny.
 	//       If they Deny access MUST be denied.
+	//       Grants are only valid for members of the required groups
+	//       of a workspace, otherwise access MUST be denied.
 	//       If they Allow or NoOpinion the gates are checked.
-	// 4. gates: These are vital authorization checks for kcp
+	// 5. gates: These are vital authorization checks for kcp
 	//       functionality. E.g. they protect system CRD
 	//       APIExports/-Bindings and enforce the
 	//       MaximalPermissionPolicy.
@@ -238,12 +246,33 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 			AuthorizerName: "bypass-logicalclustermanagement",
 			Authorizer:     authz.NewDecorator("bypass-logicalclustermanagement", authz.NewLogicalClusterManagementBypassAuthorizer(bootstrapAuth)).AddAuditLogging().AddAnonymization(),
 		},
-		// Allow the synthetic intializing and terminating pre-authorized requests through.
-		union.NamedAuthorizer{AuthorizerName: "bypass-lifecyclegroups", Authorizer: authz.NewLifecycleGroupsAuthorizer(getLogicalCluster)},
 	)
 
 	// pre-gates run before any grant
 	preGate := authz.NewDecorator("pregate-existence", authz.NewLogicalClusterExistenceAuthorizer(getLogicalCluster)).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
+
+	localWorkspaceTypeIndexer := kcpInformers.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer()
+	globalWorkspaceTypeIndexer := globalKcpInformers.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer()
+	indexers.AddIfNotPresentOrDie(localWorkspaceTypeIndexer, cache.Indexers{
+		indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
+	})
+	indexers.AddIfNotPresentOrDie(globalWorkspaceTypeIndexer, cache.Indexers{
+		indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
+	})
+
+	// WorkspaceTypes of other shards are only visible through the global informers
+	getWorkspaceType := func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error) {
+		return indexers.ByPathAndNameWithFallback[*tenancyv1alpha1.WorkspaceType](tenancyv1alpha1.Resource("workspacetypes"), localWorkspaceTypeIndexer, globalWorkspaceTypeIndexer, path, name)
+	}
+
+	// pre-grants are kcp authored grants, they skip grants on Allow
+	preGrants := []union.NamedAuthorizer{
+		// Initializers and terminators act according to the permissions their WorkspaceType declares.
+		{
+			AuthorizerName: "pregrant-lifecycle",
+			Authorizer:     authz.NewDecorator("pregrant-lifecycle", authz.NewLifecycleGroupsAuthorizer(getLogicalCluster, getWorkspaceType)).AddAuditLogging().AddAnonymization().AddReasonAnnotation(),
+		},
+	}
 
 	// grants are the configured authorizers.
 	// They may grant or deny access.
@@ -323,10 +352,21 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		}
 	}
 
-	// kcp gate authorizers - skipped for Deep SAR
-	var gates authorizer.Authorizer = authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+	noOpinion := authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
 		return authorizer.DecisionNoOpinion, "", nil
 	})
+
+	// workspaces are annotated to list the groups required on users wishing to access the workspace -
+	// this is mostly useful when adding a core set of groups to an org workspace and having them inherited
+	// by child workspaces; this gives administrators of an org control over which users can be given access
+	// to content in sub-workspaces
+	// requiredGroups only gates the grants if set on the logical cluster the access is checked for, since e.g.
+	// initializer or terminators cannot have the required groups.
+	requiredGroups := authz.NewRequiredGroupsAuthorizer(getLogicalCluster)(noOpinion)
+	requiredGroups = authz.NewDecorator("gate-requiredgroups", requiredGroups).AddAuditLogging().AddAnonymization()
+
+	// kcp gate authorizers - skipped for Deep SAR
+	var gates authorizer.Authorizer = noOpinion
 
 	// enforce maximal permission policy
 	gates = authz.NewMaximalPermissionPolicyAuthorizer(kubeInformers, globalKubeInformers, kcpInformers, globalKcpInformers)(gates)
@@ -336,21 +376,31 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	gates = authz.NewSystemCRDAuthorizer(gates)
 	gates = authz.NewDecorator("gate-systemcrd", gates).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
-	// workspaces are annotated to list the groups required on users wishing to access the workspace -
-	// this is mostly useful when adding a core set of groups to an org workspace and having them inherited
-	// by child workspaces; this gives administrators of an org control over which users can be given access
-	// to content in sub-workspaces
-	gates = authz.NewRequiredGroupsAuthorizer(getLogicalCluster)(gates)
-	gates = authz.NewDecorator("gate-requiredgroups", gates).AddAuditLogging().AddAnonymization()
-
 	bypassAuth, err := union.New(bypass...)
 	if err != nil {
 		return err
 	}
-	grantsAuth, err := union.New(grants...)
+	preGrantsAuth, err := union.New(preGrants...)
 	if err != nil {
 		return err
 	}
+	grantsUnion, err := union.New(grants...)
+	if err != nil {
+		return err
+	}
+	grantsAuth := authorizer.AuthorizerFunc(func(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+		dec, reason, err := grantsUnion.Authorize(ctx, attr)
+		if err != nil || dec == authorizer.DecisionDeny {
+			return dec, reason, err
+		}
+
+		gateDec, gateReason, err := requiredGroups.Authorize(ctx, attr)
+		if err != nil || gateDec == authorizer.DecisionDeny {
+			return gateDec, gateReason, err
+		}
+
+		return dec, reason, nil
+	})
 
 	config.Authorization.Authorizer = authorizer.AuthorizerFunc(func(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
 		// check allow groups/paths
@@ -367,16 +417,24 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 			return dec, reason, nil
 		}
 
-		// check grants
-		dec, reason, err := grantsAuth.Authorize(ctx, attr)
+		// check pre-grants
+		dec, reason, err := preGrantsAuth.Authorize(ctx, attr)
 		if err != nil {
 			return authorizer.DecisionNoOpinion, reason, err
 		}
-		if dec == authorizer.DecisionDeny {
-			return dec, reason, nil
+
+		// check grants, unless a pre-grant already allowed
+		if dec != authorizer.DecisionAllow {
+			dec, reason, err = grantsAuth.Authorize(ctx, attr)
+			if err != nil {
+				return authorizer.DecisionNoOpinion, reason, err
+			}
+			if dec == authorizer.DecisionDeny {
+				return dec, reason, nil
+			}
 		}
 
-		// grants either Allow or NoOpinion
+		// pre-grants and grants either Allow or NoOpinion
 
 		// gates may still Deny
 		gateDec, gateReason, err := gates.Authorize(ctx, attr)

@@ -28,6 +28,7 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/apiserver/pkg/warning"
 	"k8s.io/client-go/tools/cache"
 
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
@@ -53,6 +54,8 @@ import (
 //     a privilege escalation where unprivileged users would otherwise cause
 //     the default-apibinding-controller to create APIBindings on their behalf
 //     to APIExports they cannot bind directly.
+//
+// It warns when an initializer or terminator is set without its permissions.
 
 const (
 	PluginName = "tenancy.kcp.io/WorkspaceType"
@@ -135,7 +138,27 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 		}
 	}
 
-	return o.checkDefaultAPIBindingsPermissions(ctx, a, clusterName, wt)
+	if err := o.checkDefaultAPIBindingsPermissions(ctx, a, clusterName, wt); err != nil {
+		return err
+	}
+
+	for _, text := range deprecationWarnings(wt) {
+		warning.AddWarning(ctx, "", text)
+	}
+
+	return nil
+}
+
+// deprecationWarnings returns a warning for every deprecated use in the WorkspaceType.
+func deprecationWarnings(wt *tenancyv1alpha1.WorkspaceType) []string {
+	var warnings []string
+	if wt.Spec.Initializer && len(wt.Spec.InitializerPermissions) == 0 {
+		warnings = append(warnings, ".spec.initializer without .spec.initializerPermissions is deprecated: initializers then impersonate the workspace owner, .spec.initializerPermissions will become required")
+	}
+	if wt.Spec.Terminator && len(wt.Spec.TerminatorPermissions) == 0 {
+		warnings = append(warnings, ".spec.terminator without .spec.terminatorPermissions is deprecated: terminators then impersonate the workspace owner, .spec.terminatorPermissions will become required")
+	}
+	return warnings
 }
 
 // checkDefaultAPIBindingsPermissions ensures the user creating or updating the

@@ -97,9 +97,9 @@ The semantics mirror the [initializer](workspace-initialization.md#scoping-initi
 #### Mode 1 — Declarative scoped permissions (recommended)
 
 Set `spec.terminatorPermissions` on the `WorkspaceType` to a list of standard RBAC `PolicyRule`s. The terminating
-VW content proxy evaluates each request against these rules in-process and forwards allowed requests with the
-**controller's own identity** plus a synthetic group `system:kcp:terminator:<terminator-name>`. The shard's
-workspace content authorizer trusts the synthetic group as a "pre-authorized by VW" marker.
+VW content proxy forwards requests with the **controller's own identity** plus a synthetic group
+`system:kcp:terminator:<terminator-name>`. The group only identifies the terminator: the shard's authorizer
+allows a request if these rules cover it, and checks like the maximal permission policy of bound APIs still apply.
 
 ```yaml
 apiVersion: tenancy.kcp.io/v1alpha1
