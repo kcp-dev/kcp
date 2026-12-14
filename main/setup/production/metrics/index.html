@@ -5353,6 +5353,20 @@ to migrate paths.</p>
 <code>ClusterRoleBinding</code> in the <code>:root</code> workspace. The root workspace lives on the
 root shard, and the binding is replicated to all shards via the cache server,
 so a single binding in <code>:root</code> is sufficient to cover the entire deployment.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p><code>system:kcp:metrics-reader</code> is a special bootstrap <code>ClusterRole</code>. Like
+<code>cluster-admin</code> or <code>system:kcp:workspace:access</code>, it is created by every
+shard at startup in the <code>system:admin</code> system workspace, not in <code>:root</code>.
+<code>kubectl get clusterrole</code> in <code>:root</code> (or any other workspace) will therefore
+not list it, and you do not need to create it yourself. kcp's RBAC
+authorizers always include the <code>system:admin</code> ClusterRoles when resolving a
+<code>roleRef</code>, so a <code>ClusterRoleBinding</code> in <code>:root</code> can reference the role by
+name even though it is not visible there. To inspect the role, use the
+<code>system:admin</code> context of the shard's admin kubeconfig. See
+<a href="../../../concepts/authorization/authorizers/#bootstrap-policy-authorizer">Bootstrap Policy Authorizer</a>
+for details.</p>
+</div>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">rbac.authorization.k8s.io/v1</span>
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ClusterRoleBinding</span>
 <a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="nt">metadata</span><span class="p">:</span>
