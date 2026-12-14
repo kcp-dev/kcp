@@ -219,3 +219,12 @@ func (a recordingAuthorizer) ConditionsAwareAuthorize(ctx context.Context, attrs
 func (a recordingAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.ConditionsAwareDecision, _ authorizer.ConditionsData) (authorizer.Decision, string, error) {
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
 }
+
+func TestBindingClusterUser(t *testing.T) {
+	t.Parallel()
+
+	u := BindingClusterUser(logicalcluster.Name("abc"))
+	require.Empty(t, u.GetName(), "must not be grantable as a User subject")
+	require.Equal(t, []string{"system:kcp:apibinding:cluster:abc"}, u.GetGroups())
+	require.Empty(t, u.GetExtra(), "must not carry scopes or origin of the requesting user")
+}

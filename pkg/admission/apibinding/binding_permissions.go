@@ -85,6 +85,31 @@ func CheckDefaultAPIBindingsAccess(
 	return nil
 }
 
+const (
+	// BindingClusterGroupPrefix is the prefix of the group that stands for
+	// "an APIBinding being created in logical cluster <name>". A provider
+	// grants the 'bind' verb on an APIExport to
+	// system:kcp:apibinding:cluster:<consumer-cluster> to allow any user who
+	// may create APIBindings in that consumer workspace to bind the export
+	// there, independent of how the user authenticated.
+	//
+	// This is deliberately distinct from system:cluster:<name>, which names
+	// the origin of an identity (e.g. the workspace of a service account) and
+	// stays with that identity wherever it acts.
+	BindingClusterGroupPrefix = "system:kcp:apibinding:cluster:"
+)
+
+// BindingClusterUser returns the synthetic principal used to check whether the
+// workspace bindingCluster, rather than the requesting user, may bind an
+// APIExport. It has only the binding cluster group: no name, so it cannot be
+// granted as a User subject, and no extras, so it is in scope everywhere and
+// does not carry the scopes or origin of the requesting user.
+func BindingClusterUser(bindingCluster logicalcluster.Name) user.Info {
+	return &user.DefaultInfo{
+		Groups: []string{BindingClusterGroupPrefix + bindingCluster.String()},
+	}
+}
+
 func CheckAPIExportAccess(ctx context.Context, user user.Info, apiExportName string, authz authorizer.Authorizer) error {
 	bindAttr := authorizer.AttributesRecord{
 		User:            user,
