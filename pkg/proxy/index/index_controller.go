@@ -297,10 +297,11 @@ func (c *Controller) process(ctx context.Context, key string) error {
 }
 
 func (c *Controller) stopShard(shardName string) {
-	c.state.DeleteShard(shardName)
-
 	c.lock.Lock()
 	defer c.lock.Unlock()
+
+	// delete shard after acquiring lock to make sure informer caches are consistent
+	c.state.DeleteShard(shardName)
 
 	if stopCh, found := c.shardWorkspaceStopCh[shardName]; found {
 		close(stopCh)
@@ -349,6 +350,28 @@ func (c *Controller) Ready() error {
 		}
 	}
 	return nil
+}
+
+// LogicalClusterCount returns the number of logical clusters hosted on the
+// named shard and whether the count is complete.
+//
+// Completion refers to all informers having synched successfully.
+func (c *Controller) LogicalClusterCount(shardName string) (count int, complete bool) {
+	// controller lock is required since we access shardResourceEventHandlersSynced
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+
+	synced, found := c.shardResourceEventHandlersSynced[shardName]
+	if !found {
+		return 0, false
+	}
+	for _, hasSynced := range synced {
+		if !hasSynced() {
+			return 0, false
+		}
+	}
+
+	return c.state.LogicalClusterCount(shardName), true
 }
 
 func (c *Controller) Lookup(path logicalcluster.Path) (index.Result, bool) {

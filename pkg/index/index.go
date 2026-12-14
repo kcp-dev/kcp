@@ -92,6 +92,7 @@ type State struct {
 
 	lock                             sync.RWMutex
 	clusterShards                    map[logicalcluster.Name]string                                    // logical cluster -> shard name
+	shardClusterCount                map[string]int                                                    // shard name -> number of logical clusters on that shard
 	shardClusterWorkspaceNameCluster map[string]map[logicalcluster.Name]map[string]logicalcluster.Name // (shard name, logical cluster, workspace name) -> logical cluster
 	shardClusterWorkspaceName        map[string]map[logicalcluster.Name]string                         // (shard name, logical cluster) -> workspace name
 	shardClusterWorkspaceType        map[string]map[logicalcluster.Name]logicalcluster.Path            // (shard name, logical cluster) -> workspace type
@@ -120,6 +121,7 @@ func New(rewriters []PathRewriter) *State {
 		rewriters: rewriters,
 
 		clusterShards:                    map[logicalcluster.Name]string{},
+		shardClusterCount:                map[string]int{},
 		shardClusterWorkspaceNameCluster: map[string]map[logicalcluster.Name]map[string]logicalcluster.Name{},
 		shardClusterWorkspaceName:        map[string]map[logicalcluster.Name]string{},
 		shardClusterWorkspaceType:        map[string]map[logicalcluster.Name]logicalcluster.Path{},
@@ -299,9 +301,11 @@ func (c *State) UpsertLogicalCluster(shard string, logicalCluster *corev1alpha1.
 	if got != "" {
 		c.migratedAt.Store(clusterName, c.now())
 		c.clusterContexts.Delete(clusterName, fmt.Errorf("logical cluster %s migrated from shard %s to shard %s", clusterName, got, shard))
+		c.decrementShardClusterCount(got)
 	}
 
 	c.clusterShards[clusterName] = shard
+	c.shardClusterCount[shard]++
 
 	// LogicalClusters are annotated with "path:name" of their workspace's type.
 	typeIdent := logicalcluster.NewPath(logicalCluster.Annotations[tenancyv1alpha1.LogicalClusterTypeAnnotationKey])
@@ -375,6 +379,7 @@ func (c *State) DeleteLogicalCluster(shard string, logicalCluster *corev1alpha1.
 
 	// delete LC from shard->LC map
 	delete(c.clusterShards, clusterName)
+	c.decrementShardClusterCount(shard)
 	c.clusterContexts.Delete(clusterName, fmt.Errorf("logical cluster %s deleted from shard %s", clusterName, shard))
 
 	// This LC keyed as the cluster being addressed.
@@ -497,8 +502,30 @@ func (c *State) DeleteShard(shardName string) {
 	delete(c.shardClusterParentCluster, shardName)
 	delete(c.shardClusterWorkspaceMount, shardName)
 	delete(c.shardClusterWorkspaceNameErrorCode, shardName)
+	delete(c.shardClusterCount, shardName)
 
 	clustersOnShard.DeleteLabelValues(shardName)
+}
+
+// LogicalClusterCount returns the number of logical cluster from the index.
+//
+// Since it is a cumulative count, callers need to make sure that
+// indexes of the shards have synched before.
+func (c *State) LogicalClusterCount(shardName string) int {
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+
+	return c.shardClusterCount[shardName]
+}
+
+// decrementShardClusterCount helper function.
+// Must be called with the write lock held.
+func (c *State) decrementShardClusterCount(shardName string) {
+	if c.shardClusterCount[shardName] <= 1 {
+		delete(c.shardClusterCount, shardName)
+		return
+	}
+	c.shardClusterCount[shardName]--
 }
 
 func (c *State) Lookup(path logicalcluster.Path) (Result, bool) {

@@ -912,3 +912,123 @@ func TestLookupMountReturnsParentShard(t *testing.T) {
 	parent, found := target.Lookup(logicalcluster.NewPath("root:org"))
 	validateLookupOutput(t, logicalcluster.NewPath("root:org"), parent.Shard, parent.Cluster, parent.URL, found, "beta", "34", "", true)
 }
+
+func TestLogicalClusterCount(t *testing.T) {
+	t.Parallel()
+
+	// start with two lcs on root and one on amber
+	start := func(target *State) {
+		target.UpsertShard("root", "https://root.io")
+		target.UpsertShard("amber", "https://amber.io")
+		target.UpsertLogicalCluster("root", newLogicalCluster("root"))
+		target.UpsertLogicalCluster("root", newLogicalCluster("34"))
+		target.UpsertLogicalCluster("amber", newLogicalCluster("43"))
+	}
+
+	scenarios := []struct {
+		name      string
+		apply     func(target *State)
+		wantRoot  int
+		wantAmber int
+	}{
+		{
+			name:      "start",
+			apply:     func(target *State) {},
+			wantRoot:  2,
+			wantAmber: 1,
+		},
+		{
+			name: "repeated upsert of a known logical cluster does not count twice",
+			apply: func(target *State) {
+				target.UpsertLogicalCluster("root", newLogicalCluster("34"))
+				target.UpsertLogicalCluster("root", newLogicalCluster("34"))
+			},
+			wantRoot:  2,
+			wantAmber: 1,
+		},
+		{
+			name: "a migrating logical cluster counts towards its origin",
+			apply: func(target *State) {
+				migrating := newLogicalCluster("34")
+				migrating.Annotations["internal.kcp.io/migrating"] = "true"
+				target.UpsertLogicalCluster("amber", migrating)
+			},
+			wantRoot:  2,
+			wantAmber: 1,
+		},
+		{
+			name: "a migrated logical cluster counts towards its destination",
+			apply: func(target *State) {
+				migrating := newLogicalCluster("34")
+				migrating.Annotations["internal.kcp.io/migrating"] = "true"
+				target.UpsertLogicalCluster("amber", migrating)
+				target.UpsertLogicalCluster("amber", newLogicalCluster("34"))
+			},
+			wantRoot:  1,
+			wantAmber: 2,
+		},
+		{
+			name: "late delete from the origin shard after a migration changes nothing",
+			apply: func(target *State) {
+				target.UpsertLogicalCluster("amber", newLogicalCluster("34"))
+				target.DeleteLogicalCluster("root", newLogicalCluster("34"))
+			},
+			wantRoot:  1,
+			wantAmber: 2,
+		},
+		{
+			name: "delete reduces the count",
+			apply: func(target *State) {
+				target.DeleteLogicalCluster("root", newLogicalCluster("34"))
+			},
+			wantRoot:  1,
+			wantAmber: 1,
+		},
+		{
+			name: "deleting an unknown logical cluster changes nothing",
+			apply: func(target *State) {
+				target.DeleteLogicalCluster("root", newLogicalCluster("34"))
+				target.DeleteLogicalCluster("root", newLogicalCluster("34"))
+				target.DeleteLogicalCluster("amber", newLogicalCluster("99"))
+			},
+			wantRoot:  1,
+			wantAmber: 1,
+		},
+		{
+			name: "deleting a shard drops its count",
+			apply: func(target *State) {
+				target.DeleteShard("amber")
+			},
+			wantRoot:  2,
+			wantAmber: 0,
+		},
+		{
+			name: "a shard that comes back starts counting from zero",
+			apply: func(target *State) {
+				target.DeleteShard("amber")
+				target.UpsertShard("amber", "https://amber.io")
+				target.UpsertLogicalCluster("amber", newLogicalCluster("43"))
+			},
+			wantRoot:  2,
+			wantAmber: 1,
+		},
+	}
+
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
+			state := New(nil)
+			start(state)
+
+			scenario.apply(state)
+
+			if got := state.LogicalClusterCount("root"); got != scenario.wantRoot {
+				t.Errorf("expected %d logical clusters on root, got %d", scenario.wantRoot, got)
+			}
+			if got := state.LogicalClusterCount("amber"); got != scenario.wantAmber {
+				t.Errorf("expected %d logical clusters on amber, got %d", scenario.wantAmber, got)
+			}
+		})
+	}
+}
