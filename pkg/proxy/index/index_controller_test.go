@@ -40,13 +40,13 @@ func newTestController() *Controller {
 			workqueue.DefaultTypedControllerRateLimiter[string](),
 			workqueue.TypedRateLimitingQueueConfig[string]{Name: "test"},
 		),
-		shardIndexer:                 shardIndexer,
-		shardLister:                  corev1alpha1listers.NewShardLister(shardIndexer),
-		shardWorkspaceInformers:      map[string]cache.SharedIndexInformer{},
-		shardLogicalClusterInformers: map[string]cache.SharedIndexInformer{},
-		shardWorkspaceStopCh:         map[string]chan struct{}{},
-		shardInformersSynced:         map[string][]cache.InformerSynced{},
-		state:                        *index.New(nil),
+		shardIndexer:                     shardIndexer,
+		shardLister:                      corev1alpha1listers.NewShardLister(shardIndexer),
+		shardWorkspaceInformers:          map[string]cache.SharedIndexInformer{},
+		shardLogicalClusterInformers:     map[string]cache.SharedIndexInformer{},
+		shardWorkspaceStopCh:             map[string]chan struct{}{},
+		shardResourceEventHandlersSynced: map[string][]cache.InformerSynced{},
+		state:                            *index.New(nil),
 	}
 }
 
@@ -144,7 +144,7 @@ func TestReady(t *testing.T) {
 
 	synced := false
 	c.lock.Lock()
-	c.shardInformersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }, func() bool { return synced }}
+	c.shardResourceEventHandlersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }, func() bool { return synced }}
 	c.lock.Unlock()
 	err = c.Ready()
 	require.Error(t, err, "a shard whose informers have not synced keeps the index not ready")
@@ -175,7 +175,7 @@ func TestReadyCordonedShard(t *testing.T) {
 	alpha := shardObj("alpha", "https://alpha")
 	require.NoError(t, c.shardIndexer.Add(alpha))
 	c.lock.Lock()
-	c.shardInformersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }}
+	c.shardResourceEventHandlersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }}
 	c.lock.Unlock()
 
 	beta := shardObj("beta", "https://beta")
@@ -189,7 +189,7 @@ func TestReadyCordonedShard(t *testing.T) {
 
 	synced := false
 	c.lock.Lock()
-	c.shardInformersSynced["beta"] = []cache.InformerSynced{func() bool { return synced }}
+	c.shardResourceEventHandlersSynced["beta"] = []cache.InformerSynced{func() bool { return synced }}
 	c.lock.Unlock()
 	require.NoError(t, c.shardIndexer.Update(beta))
 	require.Error(t, c.Ready(), "an uncordoned shard counts again")
