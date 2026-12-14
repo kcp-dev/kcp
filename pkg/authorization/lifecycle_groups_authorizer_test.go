@@ -64,19 +64,26 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			wantDecision: authorizer.DecisionAllow,
 			wantReason:   "terminating lifecycle VW pre-authorized access",
 		},
-		"registered terminator in deleting phase is allowed": {
+		"unregistered terminator in terminating phase is not allowed": {
+			requested:    logicalcluster.Name("root:ws"),
+			phase:        corev1alpha1.LogicalClusterPhaseTerminating,
+			terminators:  []corev1alpha1.LogicalClusterTerminator{terminator},
+			groups:       []string{TerminatorGroup("probe")},
+			wantDecision: authorizer.DecisionNoOpinion,
+			wantReason:   `no registered lifecycle group in phase "Terminating"`,
+		},
+		"registered terminator in deleting phase is not allowed": {
 			requested:    logicalcluster.Name("root:ws"),
 			phase:        corev1alpha1.LogicalClusterPhaseDeleting,
 			terminators:  []corev1alpha1.LogicalClusterTerminator{terminator},
 			groups:       []string{TerminatorGroup(terminator)},
-			wantDecision: authorizer.DecisionAllow,
-			wantReason:   "terminating lifecycle VW pre-authorized access",
+			wantDecision: authorizer.DecisionNoOpinion,
+			wantReason:   `no registered lifecycle group in phase "Deleting"`,
 		},
-		"unregistered terminator in deleting phase is not allowed": {
+		"terminator in deleting phase with no terminators is not allowed": {
 			requested:    logicalcluster.Name("root:ws"),
 			phase:        corev1alpha1.LogicalClusterPhaseDeleting,
-			terminators:  []corev1alpha1.LogicalClusterTerminator{terminator},
-			groups:       []string{TerminatorGroup("probe")},
+			groups:       []string{TerminatorGroup(terminator)},
 			wantDecision: authorizer.DecisionNoOpinion,
 			wantReason:   `no registered lifecycle group in phase "Deleting"`,
 		},
@@ -115,7 +122,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 		},
 		"deep SAR is skipped": {
 			requested:    logicalcluster.Name("root:ws"),
-			phase:        corev1alpha1.LogicalClusterPhaseDeleting,
+			phase:        corev1alpha1.LogicalClusterPhaseTerminating,
 			terminators:  []corev1alpha1.LogicalClusterTerminator{terminator},
 			groups:       []string{TerminatorGroup(terminator)},
 			deepSAR:      true,

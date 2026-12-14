@@ -67,13 +67,16 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 	}
 
 	// Validate that the request carries a synthetic group for a valid
-	// registered intiializer/terminator.
+	// registered initializer/terminator.
+	// LogicalClusterPhaseDeleting is intentionally excluded: the phase
+	// reconciler only transitions to Deleting once Status.Terminators is
+	// empty, so no terminator operates in that phase.
 	switch logicalCluster.Status.Phase {
 	case corev1alpha1.LogicalClusterPhaseInitializing:
 		if isRegisteredInitializer(attr.GetUser().GetGroups(), logicalCluster) {
 			return authorizer.DecisionAllow, "initializing lifecycle VW pre-authorized access", nil
 		}
-	case corev1alpha1.LogicalClusterPhaseTerminating, corev1alpha1.LogicalClusterPhaseDeleting:
+	case corev1alpha1.LogicalClusterPhaseTerminating:
 		if isRegisteredTerminator(attr.GetUser().GetGroups(), logicalCluster) {
 			return authorizer.DecisionAllow, "terminating lifecycle VW pre-authorized access", nil
 		}
