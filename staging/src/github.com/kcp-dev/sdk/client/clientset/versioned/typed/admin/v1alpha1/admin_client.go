@@ -31,6 +31,7 @@ type AdminV1alpha1Interface interface {
 	RESTClient() rest.Interface
 	APIExportHistoriesGetter
 	APIIdentitiesGetter
+	PermissionClaimPoliciesGetter
 }
 
 // AdminV1alpha1Client is used to interact with features provided by the admin.kcp.io group.
@@ -44,6 +45,10 @@ func (c *AdminV1alpha1Client) APIExportHistories() APIExportHistoryInterface {
 
 func (c *AdminV1alpha1Client) APIIdentities() APIIdentityInterface {
 	return newAPIIdentities(c)
+}
+
+func (c *AdminV1alpha1Client) PermissionClaimPolicies() PermissionClaimPolicyInterface {
+	return newPermissionClaimPolicies(c)
 }
 
 // NewForConfig creates a new AdminV1alpha1Client for the given config.
