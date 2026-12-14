@@ -220,20 +220,11 @@ func (a recordingAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
 }
 
-func TestWithBindingClusterGroup(t *testing.T) {
+func TestBindingClusterUser(t *testing.T) {
 	t.Parallel()
 
-	orig := &user.DefaultInfo{Name: "alice", UID: "uid", Groups: []string{"g1"}, Extra: map[string][]string{"k": {"v"}}}
-
-	got := WithBindingClusterGroup(orig, logicalcluster.Name("abc"))
-	require.Equal(t, "alice", got.GetName())
-	require.Equal(t, "uid", got.GetUID())
-	require.Equal(t, []string{"g1", "system:cluster:abc"}, got.GetGroups())
-	require.Equal(t, orig.Extra, got.GetExtra())
-	require.Equal(t, []string{"g1"}, orig.Groups, "input must not be mutated")
-
-	require.Same(t, orig, WithBindingClusterGroup(orig, ""), "empty cluster is a no-op")
-
-	already := &user.DefaultInfo{Name: "bob", Groups: []string{"system:cluster:abc"}}
-	require.Same(t, already, WithBindingClusterGroup(already, logicalcluster.Name("abc")), "existing group is not duplicated")
+	u := BindingClusterUser(logicalcluster.Name("abc"))
+	require.Empty(t, u.GetName(), "must not be grantable as a User subject")
+	require.Equal(t, []string{"system:kcp:apibinding:cluster:abc"}, u.GetGroups())
+	require.Empty(t, u.GetExtra(), "must not carry scopes or origin of the requesting user")
 }

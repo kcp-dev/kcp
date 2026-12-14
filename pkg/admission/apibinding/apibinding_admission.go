@@ -310,11 +310,12 @@ func (o *apiBindingAdmission) Validate(ctx context.Context, a admission.Attribut
 			exportClusterName = logicalcluster.From(export)
 		}
 
-		// Access check. The user is checked as acting from the binding's
-		// workspace, so providers can grant bind to whole consumer
-		// workspaces via the system:cluster:<name> group.
-		if err := o.checkAPIExportAccess(ctx, WithBindingClusterGroup(a.GetUserInfo(), clusterName), exportClusterName, exportName); err != nil {
-			return forbidden
+		// Access check: either the user may bind, or the workspace the
+		// APIBinding lives in may bind (system:kcp:apibinding:cluster:<name>).
+		if err := o.checkAPIExportAccess(ctx, a.GetUserInfo(), exportClusterName, exportName); err != nil {
+			if err := o.checkAPIExportAccess(ctx, BindingClusterUser(clusterName), exportClusterName, exportName); err != nil {
+				return forbidden
+			}
 		}
 
 		// Verify the labels

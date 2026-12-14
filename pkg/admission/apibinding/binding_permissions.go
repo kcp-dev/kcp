@@ -85,34 +85,28 @@ func CheckDefaultAPIBindingsAccess(
 	return nil
 }
 
-// BindingClusterGroupPrefix is the prefix of the group that identifies the
-// logical cluster an APIBinding is created in. It matches the
-// system:cluster:<name> groups that scoped users get in foreign clusters.
-const BindingClusterGroupPrefix = "system:cluster:"
+const (
+	// BindingClusterGroupPrefix is the prefix of the group that stands for
+	// "an APIBinding being created in logical cluster <name>". A provider
+	// grants the 'bind' verb on an APIExport to
+	// system:kcp:apibinding:cluster:<consumer-cluster> to allow any user who
+	// may create APIBindings in that consumer workspace to bind the export
+	// there, independent of how the user authenticated.
+	//
+	// This is deliberately distinct from system:cluster:<name>, which names
+	// the origin of an identity (e.g. the workspace of a service account) and
+	// stays with that identity wherever it acts.
+	BindingClusterGroupPrefix = "system:kcp:apibinding:cluster:"
+)
 
-// WithBindingClusterGroup returns a copy of u that is additionally a member of
-// system:cluster:<bindingCluster>. It is used only for the 'bind' check on an
-// APIExport, so that a provider can grant bind to a consumer workspace as a
-// whole, independent of how the user authenticated. Users authenticated through
-// a WorkspaceAuthenticationConfiguration already get this group in foreign
-// clusters via their scope; globally authenticated users do not.
-func WithBindingClusterGroup(u user.Info, bindingCluster logicalcluster.Name) user.Info {
-	if u == nil || bindingCluster.Empty() {
-		return u
-	}
-	group := BindingClusterGroupPrefix + bindingCluster.String()
-	groups := make([]string, 0, len(u.GetGroups())+1)
-	for _, g := range u.GetGroups() {
-		if g == group {
-			return u
-		}
-		groups = append(groups, g)
-	}
+// BindingClusterUser returns the synthetic principal used to check whether the
+// workspace bindingCluster, rather than the requesting user, may bind an
+// APIExport. It has only the binding cluster group: no name, so it cannot be
+// granted as a User subject, and no extras, so it is in scope everywhere and
+// does not carry the scopes or origin of the requesting user.
+func BindingClusterUser(bindingCluster logicalcluster.Name) user.Info {
 	return &user.DefaultInfo{
-		Name:   u.GetName(),
-		UID:    u.GetUID(),
-		Groups: append(groups, group),
-		Extra:  u.GetExtra(),
+		Groups: []string{BindingClusterGroupPrefix + bindingCluster.String()},
 	}
 }
 

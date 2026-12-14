@@ -953,28 +953,38 @@ func (a *fakeAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.Cond
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
 }
 
-// TestValidateBindingClusterGroup verifies that the bind check sees the user as a
-// member of system:cluster:<binding cluster>, so a provider can grant bind to a
-// whole consumer workspace even for users without cluster scopes.
+// TestValidateBindingClusterGroup verifies that bind is allowed either for the
+// requesting user or for the workspace the APIBinding is created in, the latter
+// through system:kcp:apibinding:cluster:<cluster> on a synthetic principal.
 func TestValidateBindingClusterGroup(t *testing.T) {
 	t.Parallel()
 
 	binding := newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:org:workspaceName"), "someExport").
 		withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root-org-workspaceName:someExport")).APIBinding
+	// A service account from another workspace: it carries its origin as scope,
+	// which shows up as system:cluster:<origin> in foreign workspaces.
+	requester := &user.DefaultInfo{
+		Name:   "system:serviceaccount:default:binder",
+		Groups: []string{user.AllAuthenticated},
+		Extra:  map[string][]string{"authentication.kcp.io/scopes": {"cluster:origin"}},
+	}
 	attr := admission.NewAttributesRecord(
 		helpers.ToUnstructuredOrDie(binding), nil,
 		apisv1alpha2.Kind("APIBinding").WithVersion("v1alpha2"), "", binding.Name,
 		apisv1alpha2.Resource("apibindings").WithVersion("v1alpha2"), "",
-		admission.Create, &metav1.CreateOptions{}, false,
-		&user.DefaultInfo{Name: "alice", Groups: []string{user.AllAuthenticated}},
+		admission.Create, &metav1.CreateOptions{}, false, requester,
 	)
 
 	tests := map[string]struct {
+		allowedUser  string
 		allowedGroup string
 		wantErr      bool
 	}{
-		"bind granted to the binding cluster group passes": {allowedGroup: "system:cluster:root-org-ws"},
-		"bind granted to another cluster group fails":      {allowedGroup: "system:cluster:other", wantErr: true},
+		"bind granted to the requesting user passes":         {allowedUser: requester.Name},
+		"bind granted to the binding cluster group passes":   {allowedGroup: "system:kcp:apibinding:cluster:root-org-ws"},
+		"bind granted to another binding cluster fails":      {allowedGroup: "system:kcp:apibinding:cluster:other", wantErr: true},
+		"bind granted to system:cluster of the target fails": {allowedGroup: "system:cluster:root-org-ws", wantErr: true},
+		"nothing granted fails":                              {wantErr: true},
 	}
 
 	for name, tc := range tests {
@@ -987,8 +997,15 @@ func TestValidateBindingClusterGroup(t *testing.T) {
 						if a.GetVerb() != "bind" {
 							return authorizer.DecisionNoOpinion, "", nil
 						}
-						for _, g := range a.GetUser().GetGroups() {
-							if g == tc.allowedGroup {
+						u := a.GetUser()
+						if u.GetName() == "" && len(u.GetExtra()) > 0 {
+							return authorizer.DecisionDeny, "synthetic principal must not carry extras", nil
+						}
+						if tc.allowedUser != "" && u.GetName() == tc.allowedUser {
+							return authorizer.DecisionAllow, "", nil
+						}
+						for _, g := range u.GetGroups() {
+							if tc.allowedGroup != "" && g == tc.allowedGroup {
 								return authorizer.DecisionAllow, "", nil
 							}
 						}
