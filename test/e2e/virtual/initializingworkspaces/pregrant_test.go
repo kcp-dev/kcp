@@ -276,76 +276,81 @@ func TestInitializingWorkspacesPreGrant(t *testing.T) {
 		return client
 	}
 
-	t.Run("pre-grant Allow skips required groups", func(t *testing.T) {
-		t.Parallel()
-		t.Logf("%s is not a member of %q, but the initializer permissions allow the request through the VW", initializerUser, requiredGroup)
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			cm, err := initializerVWKube.Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
-			require.NoError(c, err)
-			require.Equal(c, "value", cm.Data["key"])
-		}, wait.ForeverTestTimeout, 100*time.Millisecond)
-	})
+	t.Log("Give both users content access to the workspace, so the only difference between them is the required group")
+	framework.AdmitWorkspaceAccess(ctx, t, masterKubeClusterClient, wsClusterName.Path(), []string{initializerUser, memberUser}, nil, false)
 
-	t.Run("pre-grant Allow is denied by the maximal permission policy", func(t *testing.T) {
-		t.Parallel()
-		t.Log("Without a maximal permission policy the initializer permissions cover sheriffs")
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			_, err := initializerVWDynamic.Cluster(wsClusterName.Path()).Resource(sheriffsGVR).List(ctx, metav1.ListOptions{})
-			require.NoError(c, err)
-		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	// Parallel subtests only run once their parent returns, the group keeps the workspace initializing until they finish.
+	t.Run("group", func(t *testing.T) {
+		t.Run("pre-grant Allow skips required groups", func(t *testing.T) {
+			t.Parallel()
+			t.Logf("%s is not a member of %q, but the initializer permissions allow the request through the VW", initializerUser, requiredGroup)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				cm, err := initializerVWKube.Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
+				require.NoError(c, err)
+				require.Equal(c, "value", cm.Data["key"])
+			}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		})
 
-		t.Log("Add a local maximal permission policy, that nobody satisfies, to the APIExport")
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			export, err := masterKcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(ctx, sheriffsGroup, metav1.GetOptions{})
-			require.NoError(c, err)
-			export.Spec.MaximalPermissionPolicy = &apisv1alpha2.MaximalPermissionPolicy{Local: &apisv1alpha2.LocalAPIExportPolicy{}}
-			_, err = masterKcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Update(ctx, export, metav1.UpdateOptions{})
-			require.NoError(c, err)
-		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		t.Run("pre-grant Allow is denied by the maximal permission policy", func(t *testing.T) {
+			t.Parallel()
+			t.Log("Without a maximal permission policy the initializer permissions cover sheriffs")
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				_, err := initializerVWDynamic.Cluster(wsClusterName.Path()).Resource(sheriffsGVR).List(ctx, metav1.ListOptions{})
+				require.NoError(c, err)
+			}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
-		t.Log("The initializer permissions still allow the request, the policy gate must deny it")
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			_, err := initializerVWDynamic.Cluster(wsClusterName.Path()).Resource(sheriffsGVR).List(ctx, metav1.ListOptions{})
-			require.Error(c, err)
-			require.True(c, errors.IsForbidden(err), "expected forbidden, got: %v", err)
-		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+			t.Log("Add a local maximal permission policy, that nobody satisfies, to the APIExport")
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				export, err := masterKcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(ctx, sheriffsGroup, metav1.GetOptions{})
+				require.NoError(c, err)
+				export.Spec.MaximalPermissionPolicy = &apisv1alpha2.MaximalPermissionPolicy{Local: &apisv1alpha2.LocalAPIExportPolicy{}}
+				_, err = masterKcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Update(ctx, export, metav1.UpdateOptions{})
+				require.NoError(c, err)
+			}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
-		t.Log("Requests the maximal permission policy does not apply to are unaffected")
-		_, err := initializerVWKube.Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
-		require.NoError(t, err)
-	})
+			t.Log("The initializer permissions still allow the request, the policy gate must deny it")
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				_, err := initializerVWDynamic.Cluster(wsClusterName.Path()).Resource(sheriffsGVR).List(ctx, metav1.ListOptions{})
+				require.Error(c, err)
+				require.True(c, errors.IsForbidden(err), "expected forbidden, got: %v", err)
+			}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
-	t.Run("no opinion still hits required groups", func(t *testing.T) {
-		t.Parallel()
-		t.Log("Give both users content access to the workspace, so the only difference between them is the required group")
-		framework.AdmitWorkspaceAccess(ctx, t, masterKubeClusterClient, wsClusterName.Path(), []string{initializerUser, memberUser}, nil, false)
+			t.Log("Requests the maximal permission policy does not apply to are unaffected")
+			_, err := initializerVWKube.Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
+			require.NoError(t, err)
+		})
 
-		t.Logf("Control: %s is a member of %q and RBAC grants access", memberUser, requiredGroup)
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			_, err := directKube(memberUser).Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
-			require.NoError(c, err)
-		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		t.Run("no opinion still hits required groups", func(t *testing.T) {
+			t.Parallel()
+			t.Logf("Control: %s is a member of %q and RBAC grants access", memberUser, requiredGroup)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				_, err := directKube(memberUser).Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
+				require.NoError(c, err)
+			}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
-		t.Logf("%s has the same RBAC grant, but is no member of %q and the request carries no lifecycle group", initializerUser, requiredGroup)
-		_, err := directKube(initializerUser).Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
-		require.Error(t, err)
-		require.True(t, errors.IsForbidden(err), "expected the required-groups gate to forbid the request, got: %v", err)
-	})
+			t.Logf("%s has the same RBAC grant, but is no member of %q and the request carries no lifecycle group", initializerUser, requiredGroup)
+			_, err := directKube(initializerUser).Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
+			require.Error(t, err)
+			require.True(t, errors.IsForbidden(err), "expected the required-groups gate to forbid the request, got: %v", err)
+		})
 
-	t.Run("initializer requests the permissions do not cover are denied", func(t *testing.T) {
-		t.Parallel()
-		t.Logf("Control: %s is a member of %q and RBAC allows reading the secret directly", memberUser, requiredGroup)
-		_, err := directKube(memberUser).Cluster(wsClusterName.Path()).CoreV1().Secrets(nsName).Get(ctx, secretName, metav1.GetOptions{})
-		require.NoError(t, err)
+		t.Run("initializer requests the permissions do not cover are denied", func(t *testing.T) {
+			t.Parallel()
+			t.Logf("Control: %s is a member of %q and RBAC allows reading the secret directly", memberUser, requiredGroup)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				_, err := directKube(memberUser).Cluster(wsClusterName.Path()).CoreV1().Secrets(nsName).Get(ctx, secretName, metav1.GetOptions{})
+				require.NoError(c, err)
+			}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
-		t.Logf("Control: the same user may read what the initializer permissions cover through the VW")
-		_, err = memberVWKube.Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
-		require.NoError(t, err)
+			t.Logf("Control: the same user may read what the initializer permissions cover through the VW")
+			_, err := memberVWKube.Cluster(wsClusterName.Path()).CoreV1().ConfigMaps(nsName).Get(ctx, cmName, metav1.GetOptions{})
+			require.NoError(t, err)
 
-		t.Log("Through the VW the request is made as initializer, RBAC and the required groups would allow it, but the initializer permissions do not")
-		_, err = memberVWKube.Cluster(wsClusterName.Path()).CoreV1().Secrets(nsName).Get(ctx, secretName, metav1.GetOptions{})
-		require.Error(t, err)
-		require.True(t, errors.IsForbidden(err), "expected the pre-grant to deny the request, got: %v", err)
+			t.Log("Through the VW the request is made as initializer, RBAC and the required groups would allow it, but the initializer permissions do not")
+			_, err = memberVWKube.Cluster(wsClusterName.Path()).CoreV1().Secrets(nsName).Get(ctx, secretName, metav1.GetOptions{})
+			require.Error(t, err)
+			require.True(t, errors.IsForbidden(err), "expected the pre-grant to deny the request, got: %v", err)
+		})
 	})
 
 	t.Log("Remove our initializer through the VW so the workspace can finish initializing")
