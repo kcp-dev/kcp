@@ -4,6 +4,16 @@ metadata:
   name: universal
 spec:
   initializer: true
+  # The universal initializer only creates the default and kube-system
+  # namespaces (see config/universal), which are annotated as create-only.
+  initializerPermissions:
+  - apiGroups:
+    - ""
+    resources:
+    - namespaces
+    verbs:
+    - get
+    - create
   defaultAPIBindings:
   - path: root
     export: tenancy.kcp.io
