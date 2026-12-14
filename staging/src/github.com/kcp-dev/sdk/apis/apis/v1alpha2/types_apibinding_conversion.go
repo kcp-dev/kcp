@@ -173,12 +173,33 @@ func Convert_v1alpha2_APIBinding_To_v1alpha1_APIBinding(in *APIBinding, out *api
 		delete(out.Annotations, StatusAppliedClaimsV1Alpha1Annotation)
 	}
 
+	// v1alpha1 requires every PermissionClaim to have exactly one of All and ResourceSelector set. v1alpha2 has
+	// neither field, and a label selector has no ResourceSelector equivalent, so claims that were not restored from
+	// an annotation above (a label selector claim, or a binding that was never a v1alpha1 object) would be invalid.
+	// They are claims on All in v1alpha1. The selector itself survives a round trip in the annotations above.
+	for i := range out.Spec.PermissionClaims {
+		defaultPermissionClaimToAll(&out.Spec.PermissionClaims[i].PermissionClaim)
+	}
+	for i := range out.Status.AppliedPermissionClaims {
+		defaultPermissionClaimToAll(&out.Status.AppliedPermissionClaims[i])
+	}
+	for i := range out.Status.ExportPermissionClaims {
+		defaultPermissionClaimToAll(&out.Status.ExportPermissionClaims[i])
+	}
+
 	// make tests for equality easier to write by turning []string into nil.
 	if len(out.Annotations) == 0 {
 		out.Annotations = nil
 	}
 
 	return nil
+}
+
+// defaultPermissionClaimToAll sets All on a v1alpha1 claim that has neither All nor a ResourceSelector.
+func defaultPermissionClaimToAll(pc *apisv1alpha1.PermissionClaim) {
+	if !pc.All && len(pc.ResourceSelector) == 0 {
+		pc.All = true
+	}
 }
 
 // Convert_v1alpha2_AcceptablePermissionClaims_To_v1alpha1_AcceptablePermissionClaims converts v1alpha2.AcceptablePermissionClaims
