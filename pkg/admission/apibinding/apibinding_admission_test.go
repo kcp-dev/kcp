@@ -952,3 +952,57 @@ func (a *fakeAuthorizer) ConditionsAwareAuthorize(ctx context.Context, attrs aut
 func (a *fakeAuthorizer) EvaluateConditions(_ context.Context, _ authorizer.ConditionsAwareDecision, _ authorizer.ConditionsData) (authorizer.Decision, string, error) {
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
 }
+
+// TestValidateBindingClusterGroup verifies that the bind check sees the user as a
+// member of system:cluster:<binding cluster>, so a provider can grant bind to a
+// whole consumer workspace even for users without cluster scopes.
+func TestValidateBindingClusterGroup(t *testing.T) {
+	t.Parallel()
+
+	binding := newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:org:workspaceName"), "someExport").
+		withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root-org-workspaceName:someExport")).APIBinding
+	attr := admission.NewAttributesRecord(
+		helpers.ToUnstructuredOrDie(binding), nil,
+		apisv1alpha2.Kind("APIBinding").WithVersion("v1alpha2"), "", binding.Name,
+		apisv1alpha2.Resource("apibindings").WithVersion("v1alpha2"), "",
+		admission.Create, &metav1.CreateOptions{}, false,
+		&user.DefaultInfo{Name: "alice", Groups: []string{user.AllAuthenticated}},
+	)
+
+	tests := map[string]struct {
+		allowedGroup string
+		wantErr      bool
+	}{
+		"bind granted to the binding cluster group passes": {allowedGroup: "system:cluster:root-org-ws"},
+		"bind granted to another cluster group fails":      {allowedGroup: "system:cluster:other", wantErr: true},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			o := &apiBindingAdmission{
+				Handler: admission.NewHandler(admission.Create, admission.Update),
+				createAuthorizer: func(clusterName logicalcluster.Name, client kcpkubernetesclientset.ClusterInterface, opts delegated.Options) (authorizer.Authorizer, error) {
+					return authorizer.AuthorizerFunc(func(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+						if a.GetVerb() != "bind" {
+							return authorizer.DecisionNoOpinion, "", nil
+						}
+						for _, g := range a.GetUser().GetGroups() {
+							if g == tc.allowedGroup {
+								return authorizer.DecisionAllow, "", nil
+							}
+						}
+						return authorizer.DecisionNoOpinion, "", nil
+					}), nil
+				},
+				getAPIExport: func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error) {
+					return newExport(logicalcluster.NewPath("root:org:workspaceName"), name).APIExport, nil
+				},
+			}
+
+			ctx := request.WithCluster(context.Background(), request.Cluster{Name: logicalcluster.Name("root-org-ws")})
+			err := o.Validate(ctx, attr, nil)
+			require.Equal(t, tc.wantErr, err != nil, "err: %v", err)
+		})
+	}
+}

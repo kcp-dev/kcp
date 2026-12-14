@@ -85,6 +85,37 @@ func CheckDefaultAPIBindingsAccess(
 	return nil
 }
 
+// BindingClusterGroupPrefix is the prefix of the group that identifies the
+// logical cluster an APIBinding is created in. It matches the
+// system:cluster:<name> groups that scoped users get in foreign clusters.
+const BindingClusterGroupPrefix = "system:cluster:"
+
+// WithBindingClusterGroup returns a copy of u that is additionally a member of
+// system:cluster:<bindingCluster>. It is used only for the 'bind' check on an
+// APIExport, so that a provider can grant bind to a consumer workspace as a
+// whole, independent of how the user authenticated. Users authenticated through
+// a WorkspaceAuthenticationConfiguration already get this group in foreign
+// clusters via their scope; globally authenticated users do not.
+func WithBindingClusterGroup(u user.Info, bindingCluster logicalcluster.Name) user.Info {
+	if u == nil || bindingCluster.Empty() {
+		return u
+	}
+	group := BindingClusterGroupPrefix + bindingCluster.String()
+	groups := make([]string, 0, len(u.GetGroups())+1)
+	for _, g := range u.GetGroups() {
+		if g == group {
+			return u
+		}
+		groups = append(groups, g)
+	}
+	return &user.DefaultInfo{
+		Name:   u.GetName(),
+		UID:    u.GetUID(),
+		Groups: append(groups, group),
+		Extra:  u.GetExtra(),
+	}
+}
+
 func CheckAPIExportAccess(ctx context.Context, user user.Info, apiExportName string, authz authorizer.Authorizer) error {
 	bindAttr := authorizer.AttributesRecord{
 		User:            user,
