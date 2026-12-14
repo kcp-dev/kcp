@@ -18,6 +18,7 @@ package authorization
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -27,13 +28,13 @@ import (
 	"k8s.io/kubernetes/plugin/pkg/auth/authorizer/rbac"
 
 	"github.com/kcp-dev/logicalcluster/v3"
-	"github.com/kcp-dev/sdk/apis/core"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/tenancy/initialization"
 	"github.com/kcp-dev/sdk/apis/tenancy/termination"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
+	virtualshared "github.com/kcp-dev/kcp/pkg/virtual/shared"
 )
 
 // WorkspaceTypeGetter returns the WorkspaceType with the given name in the workspace at path.
@@ -86,6 +87,7 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 	switch logicalCluster.Status.Phase {
 	case corev1alpha1.LogicalClusterPhaseInitializing:
 		rules, err = lifecyclePermissions(
+			"initializer",
 			a.getWorkspaceType,
 			registeredLifecycleGroups(groups, bootstrap.SystemKcpInitializerGroupPrefix, logicalCluster.Status.Initializers),
 			initialization.TypeFrom,
@@ -98,6 +100,7 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 	// empty, so no terminator operates in that phase.
 	case corev1alpha1.LogicalClusterPhaseTerminating:
 		rules, err = lifecyclePermissions(
+			"terminator",
 			a.getWorkspaceType,
 			registeredLifecycleGroups(groups, bootstrap.SystemKcpTerminatorGroupPrefix, logicalCluster.Status.Terminators),
 			termination.TypeFrom,
@@ -120,10 +123,12 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 }
 
 // lifecyclePermissions returns the rules the WorkspaceTypes of the initializers or terminators grant.
+// role is "initializer" or "terminator" and only used in errors.
 // typeFrom parses an initializer or terminator into the cluster and name of its WorkspaceType.
 // permissions selects the rules of a WorkspaceType.
 // Malformed, system and unknown WorkspaceType origins grant nothing.
 func lifecyclePermissions[T ~string](
+	role string,
 	getWorkspaceType WorkspaceTypeGetter,
 	lifecycles []T,
 	typeFrom func(T) (logicalcluster.Name, string, error),
@@ -131,17 +136,19 @@ func lifecyclePermissions[T ~string](
 ) ([]rbacv1.PolicyRule, error) {
 	var rules []rbacv1.PolicyRule
 	for _, lifecycle := range lifecycles {
-		cluster, name, err := typeFrom(lifecycle)
-		if err != nil || cluster == core.SystemCluster {
-			continue
-		}
-
-		workspaceType, err := getWorkspaceType(cluster.Path(), name)
-		if errors.IsNotFound(err) {
+		workspaceType, err := virtualshared.ResolveLifecycleWorkspaceType(
+			role, string(lifecycle),
+			func() (logicalcluster.Name, string, error) { return typeFrom(lifecycle) },
+			getWorkspaceType,
+		)
+		if goerrors.Is(err, virtualshared.ErrMalformedLifecycle) || errors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		if workspaceType == nil {
+			continue
 		}
 
 		rules = append(rules, permissions(workspaceType)...)

@@ -383,7 +383,13 @@ func resolveInitializerWorkspaceType(
 	return virtualshared.ResolveLifecycleWorkspaceType(
 		"initializer", string(initializer),
 		func() (logicalcluster.Name, string, error) { return initialization.TypeFrom(initializer) },
-		localWSTIndexer, cachedWSTIndexer,
+		func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error) {
+			return indexers.ByPathAndNameWithFallback[*tenancyv1alpha1.WorkspaceType](
+				tenancyv1alpha1.Resource("workspacetypes"),
+				localWSTIndexer, cachedWSTIndexer,
+				path, name,
+			)
+		},
 	)
 }
 

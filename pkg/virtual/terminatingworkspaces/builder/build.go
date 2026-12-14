@@ -362,7 +362,13 @@ func resolveTerminatorWorkspaceType(
 	return virtualshared.ResolveLifecycleWorkspaceType(
 		"terminator", string(terminator),
 		func() (logicalcluster.Name, string, error) { return termination.TypeFrom(terminator) },
-		localWSTIndexer, cachedWSTIndexer,
+		func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error) {
+			return indexers.ByPathAndNameWithFallback[*tenancyv1alpha1.WorkspaceType](
+				tenancyv1alpha1.Resource("workspacetypes"),
+				localWSTIndexer, cachedWSTIndexer,
+				path, name,
+			)
+		},
 	)
 }
 

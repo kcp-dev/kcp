@@ -17,16 +17,16 @@ limitations under the License.
 package shared
 
 import (
+	"errors"
 	"fmt"
-
-	"k8s.io/client-go/tools/cache"
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/core"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
-
-	"github.com/kcp-dev/kcp/pkg/indexers"
 )
+
+// ErrMalformedLifecycle is returned for an initializer or terminator that does not name a WorkspaceType.
+var ErrMalformedLifecycle = errors.New("malformed lifecycle")
 
 // ResolveLifecycleWorkspaceType resolves the WorkspaceType referenced by an
 // initializer or terminator identifier.
@@ -36,36 +36,34 @@ import (
 // per-lifecycle parser (e.g. initialization.TypeFrom / termination.TypeFrom)
 // that splits id into (wstCluster, wstName). Encapsulating these as parameters
 // keeps the two callers identical without forcing a tight coupling between
-// the initializing and terminating packages.
+// the initializing and terminating packages. getWorkspaceType looks up the
+// WorkspaceType with the given name in the workspace at path.
 //
 // Returns:
 //
-//   - (wst, nil)  — id encodes a WST reference and the WST was found in the
-//     local or cache-server indexer; the caller should evaluate the WST's
-//     lifecycle permissions (Mode 1).
+//   - (wst, nil)  — id encodes a WST reference and getWorkspaceType found
+//     the WST; the caller should evaluate the WST's lifecycle permissions
+//     (Mode 1).
 //   - (nil, nil)  — id is a known system initializer/terminator (e.g.
 //     "system:apibindings"): well-formed but intentionally not backed by a
 //     WST. Caller should fall through to owner impersonation (Mode 2).
-//   - (nil, err)  — id is malformed or it encodes a real (non-system) WST
-//     reference that neither indexer has. Both cases must fail closed:
+//   - (nil, err)  — id is malformed (err wraps ErrMalformedLifecycle) or
+//     it encodes a real (non-system) WST reference and getWorkspaceType
+//     failed, its error is returned as is. Both cases must fail closed:
 //     granting Mode 2 to a lifecycle controller we cannot validate would be a
 //     silent privilege escalation.
 func ResolveLifecycleWorkspaceType(
 	role string,
 	id string,
 	typeFrom func() (logicalcluster.Name, string, error),
-	localWSTIndexer, cachedWSTIndexer cache.Indexer,
+	getWorkspaceType func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error),
 ) (*tenancyv1alpha1.WorkspaceType, error) {
 	wstCluster, wstName, typeErr := typeFrom()
 	if typeErr != nil {
-		return nil, fmt.Errorf("malformed %s %q: %w", role, id, typeErr)
+		return nil, fmt.Errorf("%w: %s %q: %w", ErrMalformedLifecycle, role, id, typeErr)
 	}
 	if wstCluster == core.SystemCluster {
 		return nil, nil //nolint:nilnil // system lifecycle controller: intentional fall-through to owner impersonation
 	}
-	return indexers.ByPathAndNameWithFallback[*tenancyv1alpha1.WorkspaceType](
-		tenancyv1alpha1.Resource("workspacetypes"),
-		localWSTIndexer, cachedWSTIndexer,
-		wstCluster.Path(), wstName,
-	)
+	return getWorkspaceType(wstCluster.Path(), wstName)
 }
