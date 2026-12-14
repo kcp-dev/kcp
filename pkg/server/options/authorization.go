@@ -190,8 +190,11 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	//       If they Deny access MUST be denied.
 	//       Any other decision is ignored.
 	// 3. pre-grant: These are kcp authored grants vital to kcp functionality.
-	//       They may only Allow or NoOpinion.
+	//       They decide for the identities they are responsible for,
+	//       e.g. initializers and terminators, and have no opinion
+	//       on all other identities.
 	//       If they Allow grants are skipped.
+	//       If they Deny access MUST be denied.
 	// 4. grant: These are user configurable. At the time of writing
 	//       this is kube RBAC and the authz webhook.
 	//       These may Allow or Deny.
@@ -421,6 +424,9 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		dec, reason, err := preGrantsAuth.Authorize(ctx, attr)
 		if err != nil {
 			return authorizer.DecisionNoOpinion, reason, err
+		}
+		if dec == authorizer.DecisionDeny {
+			return dec, reason, nil
 		}
 
 		// check grants, unless a pre-grant already allowed

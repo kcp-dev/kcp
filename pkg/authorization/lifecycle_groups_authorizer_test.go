@@ -92,7 +92,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(initializer)},
 			verb:         "delete",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Initializing"`,
 		},
 		"registered initializer is not allowed another resource": {
@@ -102,7 +102,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(initializer)},
 			verb:         "get",
 			resource:     "secrets",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Initializing"`,
 		},
 		"registered terminator in terminating phase is allowed what its WorkspaceType permits": {
@@ -122,7 +122,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{TerminatorGroup("probe")},
 			verb:         "delete",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Terminating"`,
 		},
 		"registered terminator in deleting phase is not allowed": {
@@ -132,7 +132,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{TerminatorGroup(terminator)},
 			verb:         "delete",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Deleting"`,
 		},
 		"terminator is not granted the initializer permissions": {
@@ -142,7 +142,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{TerminatorGroup(terminator)},
 			verb:         "get",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Terminating"`,
 		},
 		"terminator in deleting phase with no terminators is not allowed": {
@@ -151,7 +151,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{TerminatorGroup(terminator)},
 			verb:         "delete",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Deleting"`,
 		},
 		"registered initializer in ready phase is not allowed": {
@@ -161,7 +161,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(initializer)},
 			verb:         "get",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Ready"`,
 		},
 		"initializer group in terminating phase is not allowed": {
@@ -172,7 +172,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(initializer)},
 			verb:         "get",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Terminating"`,
 		},
 		"name registered as terminator is not accepted as initializer group": {
@@ -182,7 +182,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(corev1alpha1.LogicalClusterInitializer(terminator))},
 			verb:         "get",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Initializing"`,
 		},
 		"system initializer grants nothing": {
@@ -192,7 +192,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(systemInitializer)},
 			verb:         "get",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Initializing"`,
 		},
 		"initializer of an unknown WorkspaceType grants nothing": {
@@ -202,7 +202,7 @@ func TestLifecycleGroupsAuthorizer(t *testing.T) {
 			groups:       []string{InitializerGroup(unknown)},
 			verb:         "get",
 			resource:     "configmaps",
-			wantDecision: authorizer.DecisionNoOpinion,
+			wantDecision: authorizer.DecisionDeny,
 			wantReason:   `not covered by lifecycle permissions in phase "Initializing"`,
 		},
 		"WorkspaceType lookup error is returned": {

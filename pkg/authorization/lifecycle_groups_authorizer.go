@@ -39,11 +39,13 @@ import (
 // WorkspaceTypeGetter returns the WorkspaceType with the given name in the workspace at path.
 type WorkspaceTypeGetter func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error)
 
-// NewLifecycleGroupsAuthorizer returns an authorizer that allows requests
+// NewLifecycleGroupsAuthorizer returns an authorizer that decides requests
 // carrying a lifecycle group according to the initializer or terminator
 // permissions of the WorkspaceType the group names.
 // It only allows while the logical cluster is in the matching phase
-// and has the initializer or terminator registered.
+// and has the initializer or terminator registered, every other request
+// of a lifecycle identity is denied.
+// Requests without a lifecycle group are not its concern and get no opinion.
 func NewLifecycleGroupsAuthorizer(getLogicalCluster LogicalClusterGetter, getWorkspaceType WorkspaceTypeGetter) authorizer.Authorizer {
 	return &lifecycleGroupsAuthorizer{
 		getLogicalCluster: getLogicalCluster,
@@ -112,7 +114,9 @@ func (a *lifecycleGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 		return authorizer.DecisionAllow, fmt.Sprintf("lifecycle permissions in phase %q", logicalCluster.Status.Phase), nil
 	}
 
-	return authorizer.DecisionNoOpinion, fmt.Sprintf("not covered by lifecycle permissions in phase %q", logicalCluster.Status.Phase), nil
+	// The request comes from an initializer or terminator, its permissions are
+	// the ceiling of what it may do, so it must not fall through to the grants.
+	return authorizer.DecisionDeny, fmt.Sprintf("not covered by lifecycle permissions in phase %q", logicalCluster.Status.Phase), nil
 }
 
 // lifecyclePermissions returns the rules the WorkspaceTypes of the initializers or terminators grant.

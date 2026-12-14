@@ -161,8 +161,16 @@ and only while the workspace is in the matching phase and has the initializer or
 This is what allows initializer and terminator controllers to act with their own identity instead
 of impersonating the workspace owner.
 
-These permissions are evaluated in a pre-grant authorizer, meaning they skip user-configurable RBAC and webhook
-but are still gated by structurel authorization checks. See below for
+These permissions are evaluated in a pre-grant authorizer, which decides every request carrying such a group.
+A request the permissions cover is allowed without consulting the user-configurable RBAC and webhook authorizers,
+and also without the required-groups check of the workspace, but it is still subject to the gate authorizers,
+e.g. the maximal permission policy of bound APIs.
+See [Authorizer Order](#authorizer-order) for the order the authorizers are evaluated in.
+
+A request the permissions do not cover is denied. It does not fall through to RBAC or the webhook, so the
+permissions of the `WorkspaceType` are the ceiling of what an initializer or terminator may do, whatever else the
+identity is granted. The same applies if the workspace is not in the matching phase or the initializer or
+terminator is not registered on it anymore.
 
 These groups cannot be self-asserted by clients: the front-proxy's `--authentication-drop-groups` defaults strip
 both prefixes (`system:kcp:initializer:*` and `system:kcp:terminator:*`) from every incoming request before any
@@ -380,7 +388,10 @@ The authorizers are evaluated in five fixed groups:
    exists.
 3. **Pre-grant**: Grants vital to kcp functionality, e.g. the permissions
    a workspace type declares for its initializers and terminators.
-   When a pre-grant allows a request the grant authorizers are skipped.
+   They decide for the identities they are responsible for and have no
+   opinion on all others.
+   When a pre-grant allows a request the grant authorizers are skipped,
+   when it denies a request the request is denied.
 4. **Grant**: User-configurable authorizers, namely the kube RBAC chain
    (`RBAC`) and the configurable authorization webhook (`Webhook`),
    order is configurable via the `--authorization-order` flag.
