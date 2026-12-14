@@ -129,6 +129,8 @@ func TestAPIBindingClusterGroup(t *testing.T) {
 		{name: "serviceaccount", client: saClient},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			t.Logf("%s binds the APIExport in consumer", tc.name)
 			kcptestinghelpers.Eventually(t, func() (bool, string) {
 				_, err := tc.client.Cluster(consumerPath).ApisV1alpha2().APIBindings().Create(t.Context(), newBinding("by-"+tc.name), metav1.CreateOptions{})
