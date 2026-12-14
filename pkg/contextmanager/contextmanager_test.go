@@ -22,9 +22,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/kcp-dev/logicalcluster/v3"
 )
+
+// testKey is a minimal fmt.Stringer key for exercising the Manager.
+type testKey string
+
+func (k testKey) String() string { return string(k) }
 
 // TestContextForCancelledKeyIsCancelledSynchronously guards against handing
 // out a live context for a key that is already cancelled. The cancellation
@@ -34,8 +37,8 @@ import (
 func TestContextForCancelledKeyIsCancelledSynchronously(t *testing.T) {
 	t.Parallel()
 
-	mgr := New[logicalcluster.Path](t.Context())
-	key := logicalcluster.NewPath("cancelled")
+	mgr := New[testKey](t.Context())
+	key := testKey("cancelled")
 	reason := errors.New("logical cluster is being migrated")
 	mgr.Cancel(key, reason)
 
@@ -51,8 +54,8 @@ func TestContextForCancelledKeyIsCancelledSynchronously(t *testing.T) {
 func TestContextCancelledWhileInUse(t *testing.T) {
 	t.Parallel()
 
-	mgr := New[logicalcluster.Path](t.Context())
-	key := logicalcluster.NewPath("live")
+	mgr := New[testKey](t.Context())
+	key := testKey("live")
 	reason := errors.New("gone")
 
 	ctx, cleanup := mgr.Context(context.Background(), key)
@@ -68,4 +71,10 @@ func TestContextCancelledWhileInUse(t *testing.T) {
 	fresh, cleanupFresh := mgr.Context(context.Background(), key)
 	t.Cleanup(cleanupFresh)
 	require.NoError(t, fresh.Err())
+
+	// The fresh context must be wired to the recreated key entry.
+	freshReason := errors.New("gone again")
+	mgr.Cancel(key, freshReason)
+	<-fresh.Done()
+	require.ErrorIs(t, context.Cause(fresh), freshReason)
 }

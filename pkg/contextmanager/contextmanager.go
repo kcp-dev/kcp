@@ -47,9 +47,11 @@ func (m *Manager[K]) Context(parent context.Context, key K) (context.Context, co
 	// once that goroutine gets scheduled, leaving a window in which handlers
 	// run and writes can be committed. Callers rely on a cancelled key
 	// yielding a context that is cancelled from the start.
+	// Checking before registering the AfterFunc also avoids spawning a
+	// goroutine that would only cancel an already-cancelled context.
 	if keyCtx.Err() != nil {
 		cancel(context.Cause(keyCtx))
-		return ctx, func() {}
+		return ctx, func() { cancel(nil) }
 	}
 
 	stop := context.AfterFunc(keyCtx, func() {
