@@ -153,13 +153,13 @@ spec:
 A `WorkspaceType` can declare the RBAC rules its initializer and terminator controllers are
 allowed to use against the content of workspaces of this type:
 
-* `spec.initializerPermissions` — `[]rbacv1.PolicyRule` evaluated by the initializing
-  virtual workspace content proxy on every request, before forwarding to the shard.
+* `spec.initializerPermissions` — `[]rbacv1.PolicyRule` evaluated by the shard on every
+  request an initializer sends through the initializing virtual workspace content proxy.
 * `spec.terminatorPermissions` — same, for the terminating virtual workspace.
 
-When set, the VW forwards allowed requests with the controller's **own identity** plus a
-synthetic group (`system:kcp:initializer:<name>` / `system:kcp:terminator:<name>`) that the
-shard's workspace content authorizer trusts as a "pre-authorized by VW" marker. When unset,
+When set, the VW forwards requests with the controller's **own identity** plus a
+synthetic group (`system:kcp:initializer:<name>` / `system:kcp:terminator:<name>`) that
+identifies the initializer or terminator to the shard's authorizer. When unset,
 the VW falls back to impersonating the workspace owner (`spec.createdBy` on the `LogicalCluster`).
 
 ```yaml
