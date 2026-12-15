@@ -5498,8 +5498,8 @@ list/watch <code>LogicalCluster</code> objects and modify <code>status.initializ
 controller is allowed to do <strong>inside</strong> the workspace it's initializing. There are two modes for that:</p>
 <h4 id="mode-1-declarative-scoped-permissions-recommended">Mode 1 — Declarative scoped permissions (recommended)<a class="headerlink" href="#mode-1-declarative-scoped-permissions-recommended" title="Permanent link">&para;</a></h4>
 <p>Set <code>spec.initializerPermissions</code> on the <code>WorkspaceType</code> to a list of standard RBAC <code>PolicyRule</code>s. The VW content
-proxy evaluates each incoming request against these rules in-process before forwarding to the shard. Allowed
-requests are forwarded with the <strong>controller's own identity</strong>; denied requests are rejected with <code>403</code> immediately.</p>
+proxy forwards requests with the <strong>controller's own identity</strong> and the shard authorizes each of them against these
+rules, requests they do not cover are rejected with <code>403</code>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">tenancy.kcp.io/v1alpha1</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WorkspaceType</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="nt">metadata</span><span class="p">:</span>
@@ -5527,13 +5527,14 @@ requests are forwarded with the <strong>controller's own identity</strong>; deni
   of that type.</li>
 </ul>
 <h5 id="how-the-trust-model-works">How the trust model works<a class="headerlink" href="#how-the-trust-model-works" title="Permanent link">&para;</a></h5>
-<p>When a request is allowed, the VW forwards it with the controller's identity <strong>plus a synthetic group</strong> of the form:</p>
+<p>The VW forwards a request with the controller's identity <strong>plus a synthetic group</strong> of the form:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>system:kcp:initializer:&lt;initializer-name&gt;
 </code></pre></div>
 <p>For example, an initializer derived from a <code>WorkspaceType</code> named <code>example</code> in the <code>root</code> workspace produces the
 group <code>system:kcp:initializer:root:example</code>.</p>
-<p>The shard's workspace content authorizer treats the presence of this group as a "pre-authorized by VW" marker and
-allows the request without re-evaluating the permissions. This is safe because clients cannot self-assert these
+<p>The group only identifies the initializer. The shard's authorizer resolves the <code>WorkspaceType</code> it names and allows
+the request if its <code>initializerPermissions</code> cover it, while the workspace is initializing and has the initializer
+registered. Checks like the maximal permission policy of bound APIs still apply. Clients cannot self-assert these
 groups: the front-proxy's <code>--authentication-drop-groups</code> defaults strip <code>system:kcp:initializer:*</code> and
 <code>system:kcp:terminator:*</code> from every incoming request before any routing happens.</p>
 <h5 id="extending-types">Extending types<a class="headerlink" href="#extending-types" title="Permanent link">&para;</a></h5>

@@ -5421,13 +5421,13 @@ type by path.</p>
 <p>A <code>WorkspaceType</code> can declare the RBAC rules its initializer and terminator controllers are
 allowed to use against the content of workspaces of this type:</p>
 <ul>
-<li><code>spec.initializerPermissions</code> — <code>[]rbacv1.PolicyRule</code> evaluated by the initializing
-  virtual workspace content proxy on every request, before forwarding to the shard.</li>
+<li><code>spec.initializerPermissions</code> — <code>[]rbacv1.PolicyRule</code> evaluated by the shard on every
+  request an initializer sends through the initializing virtual workspace content proxy.</li>
 <li><code>spec.terminatorPermissions</code> — same, for the terminating virtual workspace.</li>
 </ul>
-<p>When set, the VW forwards allowed requests with the controller's <strong>own identity</strong> plus a
-synthetic group (<code>system:kcp:initializer:&lt;name&gt;</code> / <code>system:kcp:terminator:&lt;name&gt;</code>) that the
-shard's workspace content authorizer trusts as a "pre-authorized by VW" marker. When unset,
+<p>When set, the VW forwards requests with the controller's <strong>own identity</strong> plus a
+synthetic group (<code>system:kcp:initializer:&lt;name&gt;</code> / <code>system:kcp:terminator:&lt;name&gt;</code>) that
+identifies the initializer or terminator to the shard's authorizer. When unset,
 the VW falls back to impersonating the workspace owner (<code>spec.createdBy</code> on the <code>LogicalCluster</code>).</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">tenancy.kcp.io/v1alpha1</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WorkspaceType</span>

@@ -5471,9 +5471,9 @@ terminator controller is allowed to do <strong>inside</strong> the workspace it'
 The semantics mirror the <a href="../workspace-initialization/#scoping-initializer-content-access">initializer</a> modes.</p>
 <h4 id="mode-1-declarative-scoped-permissions-recommended">Mode 1 — Declarative scoped permissions (recommended)<a class="headerlink" href="#mode-1-declarative-scoped-permissions-recommended" title="Permanent link">&para;</a></h4>
 <p>Set <code>spec.terminatorPermissions</code> on the <code>WorkspaceType</code> to a list of standard RBAC <code>PolicyRule</code>s. The terminating
-VW content proxy evaluates each request against these rules in-process and forwards allowed requests with the
-<strong>controller's own identity</strong> plus a synthetic group <code>system:kcp:terminator:&lt;terminator-name&gt;</code>. The shard's
-workspace content authorizer trusts the synthetic group as a "pre-authorized by VW" marker.</p>
+VW content proxy forwards requests with the <strong>controller's own identity</strong> plus a synthetic group
+<code>system:kcp:terminator:&lt;terminator-name&gt;</code>. The group only identifies the terminator: the shard's authorizer
+allows a request if these rules cover it, and checks like the maximal permission policy of bound APIs still apply.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">tenancy.kcp.io/v1alpha1</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WorkspaceType</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="nt">metadata</span><span class="p">:</span>

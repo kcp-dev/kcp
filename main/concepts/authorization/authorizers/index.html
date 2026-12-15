@@ -5684,15 +5684,24 @@ groups attached to the controller's identity:</p>
 <p>The <code>&lt;initializer-path&gt;</code> / <code>&lt;terminator-path&gt;</code> segment is the fully qualified path of the
 WorkspaceType the controller is associated with (workspace path joined with the WST
 name), not just the short WST name.</p>
-<p>When the workspace content authorizer sees one of these groups it treats the request as <strong>pre-authorized by the
-VW</strong> and delegates to the next authorizer without re-evaluating workspace RBAC. This is what allows initializer
-and terminator controllers with scoped <code>initializerPermissions</code> / <code>terminatorPermissions</code> (see
-<a href="../../workspaces/workspace-types/#lifecycle-permissions">Workspace Types</a>) to act with their own identity instead
+<p>The group only identifies the initializer or terminator, it does not authorize anything by itself.
+The shard authorizes every such request against the <code>initializerPermissions</code> / <code>terminatorPermissions</code> of the
+WorkspaceType the group names (see <a href="../../workspaces/workspace-types/#lifecycle-permissions">Workspace Types</a>),
+and only while the workspace is in the matching phase and has the initializer or terminator registered.
+This is what allows initializer and terminator controllers to act with their own identity instead
 of impersonating the workspace owner.</p>
+<p>These permissions are evaluated in a pre-grant authorizer, which decides every request carrying such a group.
+A request the permissions cover is allowed without consulting the user-configurable RBAC and webhook authorizers,
+and also without the required-groups check of the workspace, but it is still subject to the gate authorizers,
+e.g. the maximal permission policy of bound APIs.
+See <a href="#authorizer-order">Authorizer Order</a> for the order the authorizers are evaluated in.</p>
+<p>A request the permissions do not cover is denied. It does not fall through to RBAC or the webhook, so the
+permissions of the <code>WorkspaceType</code> are the ceiling of what an initializer or terminator may do, whatever else the
+identity is granted. The same applies if the workspace is not in the matching phase or the initializer or
+terminator is not registered on it anymore.</p>
 <p>These groups cannot be self-asserted by clients: the front-proxy's <code>--authentication-drop-groups</code> defaults strip
 both prefixes (<code>system:kcp:initializer:*</code> and <code>system:kcp:terminator:*</code>) from every incoming request before any
-routing happens. The only code paths that can inject them are the VW content proxies, which run inside the
-front-proxy process and add the group <strong>after</strong> the in-process RBAC evaluation has already allowed the request.</p>
+routing happens. The only code paths that inject them are the VW content proxies.</p>
 <h5 id="cross-workspace">Cross-Workspace<a class="headerlink" href="#cross-workspace" title="Permanent link">&para;</a></h5>
 <p>Subjects who do not originate from the workspace the request is being made to and are not global kcp
 users, are only visible as identity <code>system:anonymous</code> with groups <code>system:authenticated</code> and
@@ -5861,7 +5870,7 @@ This field is deprecated as of kcp v0.28.3 and will be removed in a future relea
 If the users authenticated against another workspace than the target of the request these fields will not be present - instead the user will be seen as <code>system:anonymous</code> with groups <code>system:authenticated</code> and <code>system:cluster:&lt;logical-cluster&gt;</code>, where <code>&lt;logical-cluster&gt;</code> is the name of the logical cluster backing the workspace they authenticated against.</p>
 </div>
 <h3 id="authorizer-order">Authorizer Order<a class="headerlink" href="#authorizer-order" title="Permanent link">&para;</a></h3>
-<p>The authorizers are evaluated in four fixed groups:</p>
+<p>The authorizers are evaluated in five fixed groups:</p>
 <ol>
 <li><strong>Bypass</strong>: These let e.g. system identities pass the authorization
    checks and grant access to the paths listed in
@@ -5869,16 +5878,23 @@ If the users authenticated against another workspace than the target of the requ
 <li><strong>Pre-gate</strong>: Basic checks validating if a request is valid in the
    first place, e.g. whether the logical cluster a request is made for
    exists.</li>
+<li><strong>Pre-grant</strong>: Grants vital to kcp functionality, e.g. the permissions
+   a workspace type declares for its initializers and terminators.
+   They decide for the identities they are responsible for and have no
+   opinion on all others.
+   When a pre-grant allows a request the grant authorizers are skipped,
+   when it denies a request the request is denied.</li>
 <li><strong>Grant</strong>: User-configurable authorizers, namely the kube RBAC chain
    (<code>RBAC</code>) and the configurable authorization webhook (<code>Webhook</code>),
-   order is configurable via the <code>--authorization-order</code> flag.</li>
+   order is configurable via the <code>--authorization-order</code> flag.
+   Identities passing through grants are additionally checked to be part
+   of groups named the required-groups annotation on a workspace if set.</li>
 <li><strong>Gate</strong>: Final checks that may restrict access that was granted by
-   either RBAC or the authorization webhook.
-   This applies the filter for the required-groups annotation on
-   workspaces and the maximal permission policy of providers.</li>
+   a pre-grant, RBAC or the authorization webhook.
+   This applies e.g. the maximal permission policy of providers.</li>
 </ol>
-<p><code>--authorization-order</code> only selects and orders the grant authorizers. The bypass, pre-gate
-and gate authorizers always run in their fixed position, so an authorization webhook can
+<p><code>--authorization-order</code> only selects and orders the grant authorizers. The bypass, pre-gate,
+pre-grant and gate authorizers always run in their fixed position, so an authorization webhook can
 neither be moved in front of the bypass authorizers nor behind the gates.</p>
 <p>Here is an example that lets the Webhook decide before the RBAC chain:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>--authorization-order<span class="o">=</span>Webhook,RBAC
