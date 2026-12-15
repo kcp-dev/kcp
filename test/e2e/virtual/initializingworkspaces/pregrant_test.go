@@ -150,6 +150,9 @@ func TestInitializingWorkspacesPreGrant(t *testing.T) {
 	t.Logf("Create a workspace of that type that requires the group %q, it stays in Initializing", requiredGroup)
 	wsTemplate := workspaceForType(wst, map[string]string{"internal.kcp.io/e2e-test": "pregrant"})
 	framework.WithRequiredGroups(requiredGroup)(wsTemplate)
+	// Every write into the workspace below goes through the root shard's
+	// system:masters client, so the workspace has to live on the root shard.
+	kcptesting.WithRootShard()(wsTemplate)
 	var ws *tenancyv1alpha1.Workspace
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		created, createErr := masterKcpClusterClient.TenancyV1alpha1().Cluster(wsPath).Workspaces().Create(ctx, wsTemplate, metav1.CreateOptions{})
