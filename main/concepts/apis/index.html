@@ -1531,6 +1531,8 @@
       
         
       
+        
+      
     
     
     
@@ -1597,6 +1599,33 @@
     
   
   Admission Webhooks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="./api-conversion/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  APIConversion
 
     
   </span>
@@ -5187,7 +5216,9 @@ versions and schemas can be entirely different. kcp makes this possible because 
 "cluster."</p>
 <p>There are currently some limitations to be aware of with CRDs in kcp:</p>
 <ul>
-<li>Conversion webhooks are not supported</li>
+<li>Conversion webhooks are not supported. For multi-version APIs shared via
+  <code>APIResourceSchema</code>/<code>APIExport</code>, use <a href="./api-conversion/"><code>APIConversion</code></a> instead
+  (CEL field rules; alpha, feature-gated).</li>
 <li><code>service</code>-based validating/mutating webhooks are not supported; you must use <code>url</code>-based  <code>clientConfigs</code> instead.</li>
 </ul>
 <p>CRDs are a fantastic way to add new APIs to a workspace, but if you want to share a CRD with other workspaces, you have
