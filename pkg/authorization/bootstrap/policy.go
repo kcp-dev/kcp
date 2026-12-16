@@ -58,14 +58,16 @@ const (
 	// so a single :root binding authorizes scraping on all shards.
 	SystemKcpMetricsReader = "system:kcp:metrics-reader"
 	// SystemKcpInitializerGroupPrefix is the group prefix used by the initializing virtual workspace's
-	// content proxy to mark a request as already authorized against the WorkspaceType's
-	// initializerPermissions. Concrete groups are formed as
+	// content proxy to mark a request as coming from an initializer. Concrete groups are formed as
 	//   system:kcp:initializer:<initializer-name>
 	// where <initializer-name> is the fully qualified initializer identifier produced by
 	// initialization.InitializerForType (e.g. "root:org:tenant"). Clients cannot self-assert
 	// these groups: the front-proxy strips them via --authentication-drop-groups before the
-	// request ever reaches a shard, so seeing one inside the workspace content authorizer is
-	// a trustworthy signal that a VW proxy has already evaluated the request.
+	// request ever reaches a shard, so seeing one on a shard is a trustworthy signal that the
+	// request was forwarded by a VW proxy on behalf of that initializer. The VW does not
+	// authorize the request itself; the shard's lifecycle groups authorizer allows it against
+	// the WorkspaceType's initializerPermissions while the logical cluster is initializing
+	// and the initializer is registered, and denies it otherwise.
 	SystemKcpInitializerGroupPrefix = "system:kcp:initializer:"
 	// SystemKcpTerminatorGroupPrefix is the group prefix used by the terminating virtual
 	// workspace's content proxy. See SystemKcpInitializerGroupPrefix for semantics.
@@ -81,9 +83,9 @@ const (
 // ReservedGroupPrefixes are group-name prefixes reserved for synthetic groups
 // that only trusted kcp infrastructure may assert — today the lifecycle groups
 // (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix) injected by
-// the initializing and terminating virtual-workspace content proxies after they
-// have evaluated a request against a WorkspaceType's initializer/terminator
-// permissions.
+// the initializing and terminating virtual-workspace content proxies to identify
+// the initializer or terminator a request is made for. The shard authorizes such
+// requests against the WorkspaceType's initializer/terminator permissions.
 var ReservedGroupPrefixes = []string{
 	SystemKcpInitializerGroupPrefix,
 	SystemKcpTerminatorGroupPrefix,
