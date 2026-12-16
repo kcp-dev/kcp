@@ -187,11 +187,22 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	//     contexts (like controller-runtime for example)
 	if kubernetesscheme.Scheme.IsGroupRegistered(requestInfo.APIGroup) {
 		supportedTypes = append(supportedTypes, string(types.StrategicMergePatchType))
-		req, err := apiextensionsapiserver.ConvertProtobufRequestsToJson(verb, req, schema.GroupVersionKind{
+		// The protobuf body has to be decoded into the kind the request carries.
+		// For subresources this can differ from the parent kind (e.g.
+		// serviceaccounts/token takes an authentication.k8s.io/v1 TokenRequest,
+		// scale takes an autoscaling/v1 Scale). Decoding such a body as the parent
+		// kind fails silently and re-encodes an empty object ({"metadata":{}}).
+		protobufGVK := schema.GroupVersionKind{
 			Group:   requestInfo.APIGroup,
 			Version: requestInfo.APIVersion,
 			Kind:    apiResourceSchema.Spec.Names.Kind,
-		})
+		}
+		if len(subresource) > 0 {
+			if subresourceScope := apiDef.GetSubResourceRequestScope(subresource); subresourceScope != nil && !subresourceScope.Kind.Empty() {
+				protobufGVK = subresourceScope.Kind
+			}
+		}
+		req, err := apiextensionsapiserver.ConvertProtobufRequestsToJson(verb, req, protobufGVK)
 		if err != nil {
 			responsewriters.ErrorNegotiated(
 				apierrors.NewInternalError(err),
