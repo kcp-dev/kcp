@@ -173,6 +173,7 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 	if err != nil {
 		return s, err
 	}
+	handler = frontproxyfilters.WithShardScheduling(handler, s.Scheduler)
 
 	// The optional auth handler will call the underlying authenticator only if
 	// auth methods are configured directly on the front-proxy *or* if there is
