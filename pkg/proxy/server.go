@@ -44,12 +44,15 @@ import (
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
+	corev1alpha1listers "github.com/kcp-dev/sdk/client/listers/core/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/authentication"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	frontproxyfilters "github.com/kcp-dev/kcp/pkg/proxy/filters"
 	"github.com/kcp-dev/kcp/pkg/proxy/index"
 	"github.com/kcp-dev/kcp/pkg/proxy/metrics"
+	"github.com/kcp-dev/kcp/pkg/proxy/scheduling"
+	"github.com/kcp-dev/kcp/pkg/proxy/scheduling/algorithm"
 	kcpfilters "github.com/kcp-dev/kcp/pkg/server/filters"
 	kcpproxy "github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/requestinfo"
@@ -67,6 +70,7 @@ type Server struct {
 	// owned by the root workspace's APIExports, through the Admin workspace
 	// of the peers. Their identities are injected into wildcard requests.
 	CoreIdentityInformerFactory kcpinformers.SharedScopedInformerFactory
+	Scheduler                   *scheduling.Scheduler
 }
 
 func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
@@ -157,6 +161,13 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 	// interface.
 	s.IndexController = index.NewController(ctx, s.KcpSharedInformerFactory.Core().V1alpha1().Shards(), getClientFunc)
 	s.CompletedConfig.ServiceAccounts.SetIndex(s.IndexController)
+
+	if c.Options.LogicalClusterScheduling == scheduling.P2CCount {
+		// The lister of the scoped informer only lists objects without a
+		// cluster, which the Shards are not, so list its whole indexer.
+		shardLister := corev1alpha1listers.NewShardClusterLister(s.KcpSharedInformerFactory.Core().V1alpha1().Shards().Informer().GetIndexer())
+		s.Scheduler = scheduling.NewScheduler(algorithm.NewP2C(), shardLister, s.IndexController)
+	}
 
 	handler, err := NewHandler(ctx, mappings)
 	if err != nil {
