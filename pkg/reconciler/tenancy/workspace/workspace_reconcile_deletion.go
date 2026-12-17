@@ -107,6 +107,19 @@ func (r *deletionReconciler) reconcile(ctx context.Context, workspace *tenancyv1
 		return reconcileStatusContinue, nil
 	}
 
+	if !ownsLogicalCluster(workspace, logicalCluster) {
+		// Refuse to delete somebody else's logical cluster, and let the Workspace
+		// go so a bogus object does not wedge the queue. The LogicalCluster its
+		// owner does point at keeps its own Workspace's finalizer.
+		logger.Error(nil, "refusing to delete LogicalCluster owned by another workspace",
+			"owner", logicalCluster.Spec.Owner)
+		if finSet.Has(corev1alpha1.LogicalClusterFinalizerName) {
+			workspace.Finalizers = sets.List(finSet.Delete(corev1alpha1.LogicalClusterFinalizerName))
+			return reconcileStatusStopAndRequeue, nil // spec change
+		}
+		return reconcileStatusContinue, nil
+	}
+
 	if logicalCluster.DeletionTimestamp.IsZero() {
 		logger.Info("Deleting LogicalCluster")
 		if err := r.deleteLogicalCluster(ctx, clusterName.Path()); err != nil {
@@ -117,4 +130,20 @@ func (r *deletionReconciler) reconcile(ctx context.Context, workspace *tenancyv1
 	// here we are waiting for the other shard to remove the finalizer of the Workspace
 
 	return reconcileStatusContinue, nil
+}
+
+// ownsLogicalCluster reports whether logicalCluster was created for workspace.
+// spec.cluster says which logical cluster to delete, and spec.owner is the only
+// back-reference that says whose it is, so a mismatch means spec.cluster points
+// at another tenant's logical cluster and deleting it would be a cross-tenant
+// deletion. A LogicalCluster without an owner predates the field and is accepted.
+func ownsLogicalCluster(workspace *tenancyv1alpha1.Workspace, logicalCluster *corev1alpha1.LogicalCluster) bool {
+	owner := logicalCluster.Spec.Owner
+	if owner == nil {
+		return true
+	}
+	if owner.Resource != "workspaces" || owner.Name != workspace.Name || owner.Cluster != logicalcluster.From(workspace).String() {
+		return false
+	}
+	return owner.UID == "" || workspace.UID == "" || owner.UID == workspace.UID
 }

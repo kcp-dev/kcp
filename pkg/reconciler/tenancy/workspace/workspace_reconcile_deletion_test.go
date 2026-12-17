@@ -150,6 +150,78 @@ func TestReconcile(t *testing.T) {
 			expLogicalClusters: map[string]*corev1alpha1.LogicalCluster{},
 		},
 		{
+			name:      "refuses to delete a logicalcluster owned by another workspace",
+			expStatus: reconcileStatusStopAndRequeue,
+			workspace: &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "ws",
+					DeletionTimestamp: ptr.To(metav1.Now()),
+					Finalizers: []string{
+						corev1alpha1.LogicalClusterFinalizerName,
+					},
+					Annotations: map[string]string{
+						logicalcluster.AnnotationKey: "elsewhere",
+					},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{Cluster: "other"},
+			},
+			logicalclusters: map[string]*corev1alpha1.LogicalCluster{
+				"other": {Spec: corev1alpha1.LogicalClusterSpec{
+					Owner: &corev1alpha1.LogicalClusterOwner{
+						APIVersion: tenancyv1alpha1.SchemeGroupVersion.String(),
+						Resource:   "workspaces",
+						Name:       "other",
+						Cluster:    "root",
+					},
+				}},
+			},
+			// the mismatched workspace is let go, the other logicalcluster stays
+			expFinalizers: []string{},
+			expLogicalClusters: map[string]*corev1alpha1.LogicalCluster{
+				"other": {Spec: corev1alpha1.LogicalClusterSpec{
+					Owner: &corev1alpha1.LogicalClusterOwner{
+						APIVersion: tenancyv1alpha1.SchemeGroupVersion.String(),
+						Resource:   "workspaces",
+						Name:       "other",
+						Cluster:    "root",
+					},
+				}},
+			},
+		},
+		{
+			name:      "deletes a logicalcluster this workspace owns",
+			expStatus: reconcileStatusContinue,
+			workspace: &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "child",
+					UID:               "child-uid",
+					DeletionTimestamp: ptr.To(metav1.Now()),
+					Finalizers: []string{
+						corev1alpha1.LogicalClusterFinalizerName,
+					},
+					Annotations: map[string]string{
+						logicalcluster.AnnotationKey: "parent",
+					},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{Cluster: "child"},
+			},
+			logicalclusters: map[string]*corev1alpha1.LogicalCluster{
+				"child": {Spec: corev1alpha1.LogicalClusterSpec{
+					Owner: &corev1alpha1.LogicalClusterOwner{
+						APIVersion: tenancyv1alpha1.SchemeGroupVersion.String(),
+						Resource:   "workspaces",
+						Name:       "child",
+						Cluster:    "parent",
+						UID:        "child-uid",
+					},
+				}},
+			},
+			expFinalizers: []string{
+				corev1alpha1.LogicalClusterFinalizerName,
+			},
+			expLogicalClusters: map[string]*corev1alpha1.LogicalCluster{},
+		},
+		{
 			name:      "workspace is marked for deletion, logicalcluster is already deleted",
 			expStatus: reconcileStatusStopAndRequeue,
 			workspace: &tenancyv1alpha1.Workspace{
