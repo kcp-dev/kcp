@@ -40,6 +40,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/kcp-dev/embeddedetcd"
+	kcptesting "github.com/kcp-dev/sdk/testing"
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
 	kcptestingserver "github.com/kcp-dev/sdk/testing/server"
 	"github.com/kcp-dev/sdk/testing/third_party/library-go/crypto"
@@ -193,6 +194,31 @@ func StartStandaloneCacheServer(ctx context.Context, t *testing.T, dataDir strin
 	t.Logf("Started cache server after %s", time.Since(start))
 
 	return cacheKubeconfigPath
+}
+
+// TODO(gman0): this doesn't support an external shared cache.
+// CreateCacheClientConfigForEnvironment is a helper function
+// for creating a rest config for the cache server depending on
+// the underlying test environment.
+func CreateCacheClientConfigForEnvironment(t *testing.T, kcpRootShardConfig *rest.Config) *rest.Config {
+	// TODO: in the future we might associate a shard instance with a cache server
+	// via some field on Shard resources, in that case we could read the value of
+	// that field for creating a rest config.
+	t.Helper()
+	cacheServerKubeConfigPath := filepath.Join(filepath.Dir(kcptesting.KubeconfigPath()), "..", ".kcp-cache", "cache.kubeconfig")
+	if _, err := os.Stat(cacheServerKubeConfigPath); err != nil {
+		// No standalone cache server (single shard with embedded cache) —
+		// use the loopback bearer token which the embedded cache already
+		// trusts.
+		return kcpRootShardConfig
+	}
+
+	// multi-shard env created by the sharded-test-server
+	cacheServerKubeConfig, err := kcptestinghelpers.LoadKubeConfig(cacheServerKubeConfigPath, "cache")
+	require.NoError(t, err)
+	cacheServerRestConfig, err := cacheServerKubeConfig.ClientConfig()
+	require.NoError(t, err)
+	return cacheServerRestConfig
 }
 
 func ClientRoundTrippersFor(cfg *rest.Config) *rest.Config {
