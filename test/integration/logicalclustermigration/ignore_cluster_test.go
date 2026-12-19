@@ -32,6 +32,7 @@ import (
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/core"
+	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	kcptesting "github.com/kcp-dev/sdk/testing"
 
 	"github.com/kcp-dev/kcp/test/integration/framework"
@@ -57,6 +58,12 @@ func TestIgnoreCluster(t *testing.T) {
 	_, err := kubeClient.Cluster(lcName.Path()).CoreV1().ConfigMaps("default").Create(t.Context(), cm, metav1.CreateOptions{})
 	require.NoError(t, err)
 
+	wt := &tenancyv1alpha1.WorkspaceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-wt"},
+	}
+	_, err = kcpClientSet.Cluster(lcName.Path()).TenancyV1alpha1().WorkspaceTypes().Create(t.Context(), wt, metav1.CreateOptions{})
+	require.NoError(t, err)
+
 	ddsif := server.Server.PartialMetadataDDSIF
 	configMapGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
 
@@ -78,36 +85,63 @@ func TestIgnoreCluster(t *testing.T) {
 		require.True(c, found, "configmap %q not found in DDSIF store", cm.Name)
 	}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
-	t.Logf("Marking logical cluster %s as migrating and purging from DDSIF", lcName)
-	err = server.Server.MigratingLogicalClusters.Set(lcName, "test-migration")
-	require.NoError(t, err)
-	ddsif.PurgeCluster(lcName)
-
-	t.Logf("Verifying ConfigMap is no longer visible in DDSIF store")
-	inf, err := ddsif.ForResource(configMapGVR)
-	require.NoError(t, err)
-
-	objs, err := inf.Lister().ByCluster(lcName).List(labels.Everything())
-	require.NoError(t, err)
-	require.Empty(t, objs)
-
-	t.Logf("Removing logical cluster %s from migration and forcing relist", lcName)
-	server.Server.MigratingLogicalClusters.Remove(lcName)
-	ddsif.ForceRelist()
-
-	t.Logf("Verifying ConfigMap reappears in DDSIF store after relist")
+	t.Logf("Verifying LogicalCluster, WorkspaceType, and default Namespace are visible in typed shard informers")
+	lcLister := server.Server.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters().Lister()
+	wtLister := server.Server.KcpSharedInformerFactory.Tenancy().V1alpha1().WorkspaceTypes().Lister()
+	nsLister := server.Server.KubeSharedInformerFactory.Core().V1().Namespaces().Lister()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		objs, err := inf.Lister().ByCluster(lcName).List(labels.Everything())
+		_, err := lcLister.Cluster(lcName).Get("cluster")
 		require.NoError(c, err)
-		require.NotEmpty(c, objs, "configmap not yet back in DDSIF store")
+		_, err = wtLister.Cluster(lcName).Get(wt.Name)
+		require.NoError(c, err)
+		_, err = nsLister.Cluster(lcName).Get("default")
+		require.NoError(c, err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+	// Repeat purge/sync multiple times so any map-order dependency between
+	// system informers (APIBindings/LogicalClusters) and bound-CRD informers
+	// (WorkspaceTypes) is caught reliably.
+	for i := range 10 {
+		t.Logf("Iteration %d: marking logical cluster %s as migrating and purging from all shard informers", i, lcName)
+		err = server.Server.MigratingLogicalClusters.Set(lcName, "test-migration")
+		require.NoError(t, err)
+		server.Server.ClusterInformers.PurgeCluster(lcName)
+
+		inf, err := ddsif.ForResource(configMapGVR)
+		require.NoError(t, err)
+
+		objs, err := inf.Lister().ByCluster(lcName).List(labels.Everything())
+		require.NoError(t, err)
+		require.Empty(t, objs)
+
+		_, err = lcLister.Cluster(lcName).Get("cluster")
+		require.Error(t, err, "LogicalCluster should be purged from KcpSharedInformerFactory")
+		_, err = wtLister.Cluster(lcName).Get(wt.Name)
+		require.Error(t, err, "WorkspaceType should be purged from KcpSharedInformerFactory")
+		_, err = nsLister.Cluster(lcName).Get("default")
+		require.Error(t, err, "default Namespace should be purged from KubeSharedInformerFactory")
+
+		server.Server.MigratingLogicalClusters.Remove(lcName)
+		require.NoError(t, server.Server.ClusterInformers.SyncCluster(t.Context(), lcName))
+
+		objs, err = inf.Lister().ByCluster(lcName).List(labels.Everything())
+		require.NoError(t, err)
+		require.NotEmpty(t, objs, "configmap not back in DDSIF store")
 		found := false
 		for _, obj := range objs {
 			accessor, err := meta.Accessor(obj)
-			require.NoError(c, err)
+			require.NoError(t, err)
 			if accessor.GetName() == cm.Name {
 				found = true
 			}
 		}
-		require.True(c, found, "configmap %q not found in DDSIF store", cm.Name)
-	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		require.True(t, found, "configmap %q not found in DDSIF store", cm.Name)
+
+		_, err = lcLister.Cluster(lcName).Get("cluster")
+		require.NoError(t, err, "LogicalCluster should be synced back into KcpSharedInformerFactory")
+		_, err = wtLister.Cluster(lcName).Get(wt.Name)
+		require.NoError(t, err, "WorkspaceType (bound CRD) should be synced back into KcpSharedInformerFactory")
+		_, err = nsLister.Cluster(lcName).Get("default")
+		require.NoError(t, err, "default Namespace should be synced back into KubeSharedInformerFactory")
+	}
 }

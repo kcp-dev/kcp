@@ -152,7 +152,7 @@ func TestEncryptionFailureDoesNotAdvanceMigration(t *testing.T) {
 		Status:     migrationv1alpha1.LogicalClusterMigrationStatus{Phase: migrationv1alpha1.LogicalClusterMigrationPhaseMigrating},
 	}
 	c := &Controller{
-		ddsif:                           newEmptyDDSIF(),
+		clusterInformers:                &fakeClusterInformerSyncer{},
 		migratingLogicalClusters:        NewMigratingLogicalClusters(),
 		cancelLogicalClusterConnections: func(logicalcluster.Path, error) {},
 		deleteLogicalClusterContext:     func(logicalcluster.Path, error) {},
