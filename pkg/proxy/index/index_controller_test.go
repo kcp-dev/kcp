@@ -18,16 +18,22 @@ package index
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
+	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
+	kcpfakeclient "github.com/kcp-dev/sdk/client/clientset/versioned/cluster/fake"
 	corev1alpha1listers "github.com/kcp-dev/sdk/client/listers/core/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/index"
@@ -40,13 +46,13 @@ func newTestController() *Controller {
 			workqueue.DefaultTypedControllerRateLimiter[string](),
 			workqueue.TypedRateLimitingQueueConfig[string]{Name: "test"},
 		),
-		shardIndexer:                 shardIndexer,
-		shardLister:                  corev1alpha1listers.NewShardLister(shardIndexer),
-		shardWorkspaceInformers:      map[string]cache.SharedIndexInformer{},
-		shardLogicalClusterInformers: map[string]cache.SharedIndexInformer{},
-		shardWorkspaceStopCh:         map[string]chan struct{}{},
-		shardInformersSynced:         map[string][]cache.InformerSynced{},
-		state:                        *index.New(nil),
+		shardIndexer:                     shardIndexer,
+		shardLister:                      corev1alpha1listers.NewShardLister(shardIndexer),
+		shardWorkspaceInformers:          map[string]cache.SharedIndexInformer{},
+		shardLogicalClusterInformers:     map[string]cache.SharedIndexInformer{},
+		shardWorkspaceStopCh:             map[string]chan struct{}{},
+		shardResourceEventHandlersSynced: map[string][]cache.InformerSynced{},
+		state:                            *index.New(nil),
 	}
 }
 
@@ -144,7 +150,7 @@ func TestReady(t *testing.T) {
 
 	synced := false
 	c.lock.Lock()
-	c.shardInformersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }, func() bool { return synced }}
+	c.shardResourceEventHandlersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }, func() bool { return synced }}
 	c.lock.Unlock()
 	err = c.Ready()
 	require.Error(t, err, "a shard whose informers have not synced keeps the index not ready")
@@ -175,7 +181,7 @@ func TestReadyCordonedShard(t *testing.T) {
 	alpha := shardObj("alpha", "https://alpha")
 	require.NoError(t, c.shardIndexer.Add(alpha))
 	c.lock.Lock()
-	c.shardInformersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }}
+	c.shardResourceEventHandlersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }}
 	c.lock.Unlock()
 
 	beta := shardObj("beta", "https://beta")
@@ -189,11 +195,98 @@ func TestReadyCordonedShard(t *testing.T) {
 
 	synced := false
 	c.lock.Lock()
-	c.shardInformersSynced["beta"] = []cache.InformerSynced{func() bool { return synced }}
+	c.shardResourceEventHandlersSynced["beta"] = []cache.InformerSynced{func() bool { return synced }}
 	c.lock.Unlock()
 	require.NoError(t, c.shardIndexer.Update(beta))
 	require.Error(t, c.Ready(), "an uncordoned shard counts again")
 
 	synced = true
+	require.NoError(t, c.Ready())
+}
+
+// TestLogicalClusterCount checks that the count of a shard is only reported
+// as complete while the informers of that shard are synced, so that a shard
+// which is still being indexed is never mistaken for an empty one.
+func TestLogicalClusterCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestController()
+
+	_, complete := c.LogicalClusterCount("alpha")
+	require.False(t, complete, "an unknown shard has no complete count")
+
+	c.onShardAdd(ctx, shardObj("alpha", "https://old"))
+	c.state.UpsertLogicalCluster("alpha", logicalClusterObj("one"))
+	c.state.UpsertLogicalCluster("alpha", logicalClusterObj("two"))
+
+	_, complete = c.LogicalClusterCount("alpha")
+	require.False(t, complete, "a shard without informers has no complete count")
+
+	synced := false
+	c.lock.Lock()
+	c.shardResourceEventHandlersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }, func() bool { return synced }}
+	c.lock.Unlock()
+
+	_, complete = c.LogicalClusterCount("alpha")
+	require.False(t, complete, "a shard whose informers are still syncing has no complete count")
+
+	synced = true
+	count, complete := c.LogicalClusterCount("alpha")
+	require.True(t, complete, "a synced shard has a complete count")
+	require.Equal(t, 2, count)
+
+	// A base URL change restarts the informers of the shard: until they have
+	// synced again the shard must not be reported as empty.
+	c.onShardUpdate(ctx, shardObj("alpha", "https://old"), shardObj("alpha", "https://new"))
+	_, complete = c.LogicalClusterCount("alpha")
+	require.False(t, complete, "a shard whose informers were restarted has no complete count")
+
+	c.lock.Lock()
+	c.shardResourceEventHandlersSynced["alpha"] = []cache.InformerSynced{func() bool { return true }}
+	c.lock.Unlock()
+	count, complete = c.LogicalClusterCount("alpha")
+	require.True(t, complete)
+	require.Equal(t, 0, count, "the count starts over after the informers were restarted")
+
+	c.onShardDelete(shardObj("alpha", "https://new"))
+	_, complete = c.LogicalClusterCount("alpha")
+	require.False(t, complete, "a deleted shard has no complete count")
+}
+
+// TestLogicalClusterCountCompleteAfterInitialEvents runs the real informers of
+// a shard against a fake client and checks that the count is not reported as
+// complete before every logical cluster of the initial list has reached the
+// index. An informer reports itself as synced as soon as its own store holds
+// the initial list, while the event handlers feeding the index are notified
+// after that.
+func TestLogicalClusterCountCompleteAfterInitialEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	const logicalClusters = 5000
+	objs := make([]runtime.Object, 0, logicalClusters)
+	for i := range logicalClusters {
+		objs = append(objs, logicalClusterObj(fmt.Sprintf("cluster-%d", i)))
+	}
+	client := kcpfakeclient.NewSimpleClientset(objs...) //nolint:staticcheck
+
+	c := newTestController()
+	c.clientGetter = func(*corev1alpha1.Shard) (kcpclientset.ClusterInterface, error) {
+		return client, nil
+	}
+
+	alpha := shardObj("alpha", "https://alpha")
+	require.NoError(t, c.shardIndexer.Add(alpha))
+	c.onShardAdd(ctx, alpha)
+	require.NoError(t, c.process(ctx, "alpha"))
+	t.Cleanup(func() { c.stopShard("alpha") })
+
+	var count int
+	require.Eventually(t, func() bool {
+		var complete bool
+		count, complete = c.LogicalClusterCount("alpha")
+		return complete
+	}, wait.ForeverTestTimeout, time.Millisecond)
+	require.Equal(t, logicalClusters, count, "the count was reported as complete before all logical clusters were indexed")
 	require.NoError(t, c.Ready())
 }

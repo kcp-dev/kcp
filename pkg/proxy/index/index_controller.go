@@ -71,10 +71,10 @@ func NewController(
 		shardIndexer: shardInformer.Informer().GetIndexer(),
 		shardLister:  shardInformer.Lister(),
 
-		shardWorkspaceInformers:      map[string]cache.SharedIndexInformer{},
-		shardLogicalClusterInformers: map[string]cache.SharedIndexInformer{},
-		shardWorkspaceStopCh:         map[string]chan struct{}{},
-		shardInformersSynced:         map[string][]cache.InformerSynced{},
+		shardWorkspaceInformers:          map[string]cache.SharedIndexInformer{},
+		shardLogicalClusterInformers:     map[string]cache.SharedIndexInformer{},
+		shardWorkspaceStopCh:             map[string]chan struct{}{},
+		shardResourceEventHandlersSynced: map[string][]cache.InformerSynced{},
 
 		state: *index.New([]index.PathRewriter{
 			indexrewriters.UserRewriter,
@@ -131,13 +131,11 @@ type Controller struct {
 	shardIndexer cache.Indexer
 	shardLister  corev1alpha1listers.ShardLister
 
-	lock                         sync.RWMutex
-	shardWorkspaceInformers      map[string]cache.SharedIndexInformer
-	shardLogicalClusterInformers map[string]cache.SharedIndexInformer
-	shardWorkspaceStopCh         map[string]chan struct{}
-	// shardInformersSynced holds, per shard, the sync state of its
-	// informers; Ready consults it.
-	shardInformersSynced map[string][]cache.InformerSynced
+	lock                             sync.RWMutex
+	shardWorkspaceInformers          map[string]cache.SharedIndexInformer
+	shardLogicalClusterInformers     map[string]cache.SharedIndexInformer
+	shardWorkspaceStopCh             map[string]chan struct{}
+	shardResourceEventHandlersSynced map[string][]cache.InformerSynced
 
 	state index.State
 }
@@ -238,7 +236,7 @@ func (c *Controller) process(ctx context.Context, key string) error {
 		}
 
 		wsInformer := tenancyv1alpha1informers.NewWorkspaceClusterInformer(client, resyncPeriod, nil)
-		_, _ = wsInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		wsHandler, err := wsInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc: func(obj interface{}) {
 				ws := obj.(*tenancyv1alpha1.Workspace)
 				c.state.UpsertWorkspace(shard.Name, ws)
@@ -255,9 +253,12 @@ func (c *Controller) process(ctx context.Context, key string) error {
 				c.state.DeleteWorkspace(shard.Name, ws)
 			},
 		})
+		if err != nil {
+			return fmt.Errorf("failed to add Workspace event handler for shard %q: %w", shard.Name, err)
+		}
 
 		twInformer := corev1alpha1informers.NewLogicalClusterClusterInformer(client, resyncPeriod, nil)
-		_, _ = twInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		twHandler, err := twInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc: func(obj interface{}) {
 				logicalCluster := obj.(*corev1alpha1.LogicalCluster)
 				c.state.UpsertLogicalCluster(shard.Name, logicalCluster)
@@ -274,12 +275,17 @@ func (c *Controller) process(ctx context.Context, key string) error {
 				c.state.DeleteLogicalCluster(shard.Name, logicalCluster)
 			},
 		})
+		if err != nil {
+			return fmt.Errorf("failed to add LogicalCluster event handler for shard %q: %w", shard.Name, err)
+		}
 
 		stopCh := make(chan struct{})
 		c.shardWorkspaceInformers[shard.Name] = wsInformer
 		c.shardLogicalClusterInformers[shard.Name] = twInformer
 		c.shardWorkspaceStopCh[shard.Name] = stopCh
-		c.shardInformersSynced[shard.Name] = []cache.InformerSynced{wsInformer.HasSynced, twInformer.HasSynced}
+		// track ResourceHandlers instead of informers, as an informer is
+		// already synced once its own store holds the initial list
+		c.shardResourceEventHandlersSynced[shard.Name] = []cache.InformerSynced{wsHandler.HasSynced, twHandler.HasSynced}
 
 		go wsInformer.Run(stopCh)
 		go twInformer.Run(stopCh)
@@ -291,10 +297,11 @@ func (c *Controller) process(ctx context.Context, key string) error {
 }
 
 func (c *Controller) stopShard(shardName string) {
-	c.state.DeleteShard(shardName)
-
 	c.lock.Lock()
 	defer c.lock.Unlock()
+
+	// delete shard after acquiring lock to make sure informer caches are consistent
+	c.state.DeleteShard(shardName)
 
 	if stopCh, found := c.shardWorkspaceStopCh[shardName]; found {
 		close(stopCh)
@@ -302,7 +309,7 @@ func (c *Controller) stopShard(shardName string) {
 	delete(c.shardWorkspaceStopCh, shardName)
 	delete(c.shardWorkspaceInformers, shardName)
 	delete(c.shardLogicalClusterInformers, shardName)
-	delete(c.shardInformersSynced, shardName)
+	delete(c.shardResourceEventHandlersSynced, shardName)
 }
 
 // Ready reports whether the index knows the workspaces and logical clusters
@@ -332,7 +339,7 @@ func (c *Controller) Ready() error {
 		if _, cordoned := shard.Annotations[corev1alpha1.ShardUnschedulableAnnotationKey]; cordoned {
 			continue
 		}
-		synced, found := c.shardInformersSynced[shard.Name]
+		synced, found := c.shardResourceEventHandlersSynced[shard.Name]
 		if !found {
 			return fmt.Errorf("informers for shard %q are not started", shard.Name)
 		}
@@ -343,6 +350,28 @@ func (c *Controller) Ready() error {
 		}
 	}
 	return nil
+}
+
+// LogicalClusterCount returns the number of logical clusters hosted on the
+// named shard and whether the count is complete.
+//
+// Completion refers to all informers having synched successfully.
+func (c *Controller) LogicalClusterCount(shardName string) (count int, complete bool) {
+	// controller lock is required since we access shardResourceEventHandlersSynced
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+
+	synced, found := c.shardResourceEventHandlersSynced[shardName]
+	if !found {
+		return 0, false
+	}
+	for _, hasSynced := range synced {
+		if !hasSynced() {
+			return 0, false
+		}
+	}
+
+	return c.state.LogicalClusterCount(shardName), true
 }
 
 func (c *Controller) Lookup(path logicalcluster.Path) (index.Result, bool) {
