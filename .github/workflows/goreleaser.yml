@@ -12,6 +12,9 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_NOTES_VERSION: v0.24.1
+
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
@@ -54,13 +57,58 @@ jobs:
       - name: Set LDFLAGS
         run: echo LDFLAGS="$(make ldflags)" >> $GITHUB_ENV
 
+      - name: Generate release notes
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            echo "unexpected tag format: $TAG"
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+
+          if [[ "$MINOR" == "0" && "$PATCH" == "0" ]]; then
+            # List all tags from the previous MAJOR and find the last one
+            PREV_TAG="$(git tag -l --sort=-v:refname \
+              | grep -E "^v$((MAJOR - 1))\.[0-9]+\.0$" \
+              | head -n1)"
+            BRANCH="main"
+          elif [[ "$PATCH" == "0" ]]; then
+            PREV_TAG="v${MAJOR}.$((MINOR - 1)).0"
+            BRANCH="main"
+          else
+            PREV_TAG="v${MAJOR}.${MINOR}.$((PATCH - 1))"
+            BRANCH="release-${MAJOR}.${MINOR}"
+          fi
+          git rev-parse --verify "refs/tags/$PREV_TAG"
+
+          go install k8s.io/release/cmd/release-notes@${RELEASE_NOTES_VERSION}
+
+          for format in markdown json; do
+            "$(go env GOPATH)/bin/release-notes" \
+              --org kcp-dev \
+              --repo kcp \
+              --repo-path "$RUNNER_TEMP/kcp-repo" \
+              --branch "$BRANCH" \
+              --start-rev "$PREV_TAG" \
+              --end-rev "$TAG" \
+              --format "$format" \
+              --output "$RUNNER_TEMP/kcp-${TAG#v}-release-notes.$format"
+          done
+
+          echo "RELEASE_NOTES=$RUNNER_TEMP/kcp-${TAG#v}-release-notes.markdown" >> "$GITHUB_ENV"
+
       - name: Run GoReleaser on tag
         if: github.event_name != 'pull_request'
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # tag=v7.3.0
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --timeout 60m
+          args: release --timeout 60m --release-notes ${{ env.RELEASE_NOTES }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KREW_GITHUB_TOKEN: ${{ secrets.KREW_GITHUB_TOKEN }}

@@ -49,7 +49,7 @@ git push "$REMOTE" "$TAG"
 If this is the first release of a new minor version (e.g. the last release was v0.7.x, and you are releasing the first
 0.8.x version), follow the following steps.
 
-Otherwise, you can skip to [Generate release notes](#generate-release-notes)
+Otherwise, you can skip to [Release Notes](#release-notes)
 
 ### Create a Release Branch
 
@@ -90,43 +90,30 @@ This will generate a temporary rules file in `/tmp/rules.yaml`. You'll need to r
 in the kcp repo with that temporary file and push it to the repo before proceeding. The new rules file will be used
 on the next publishing-bot run automatically.
 
-## Generate Release Notes
+## Release Notes
 
-To generate release notes from the information in PR descriptions you should use Kubernetes' [release-notes](https://github.com/kubernetes/release/tree/master/cmd/release-notes) tool.
-This tool will use the `release-notes` blocks in PR descriptions and the `kind/` labels on those PRs to find user-facing changes and categorize them.
-You can run the command below to install the latest version of it:
+Release notes are generated automatically by the
+[goreleaser](https://github.com/kcp-dev/kcp/actions/workflows/goreleaser.yml) workflow using Kubernetes'
+[release-notes](https://github.com/kubernetes/release/tree/master/cmd/release-notes) tool.
+This tool uses the `release-note` blocks in PR descriptions and the `kind/` labels on those PRs to find
+user-facing changes and categorize them.
 
-```shell
-go install k8s.io/release/cmd/release-notes@latest
-```
+The workflow picks the range of changes based on the tag:
 
-To use `release-notes` you will need to generate a GitHub API token (Settings -> Developers settings -> Personal access tokens -> Fine-grained tokens). A token with _Public Repositories (read-only)_ repository access and no further permissions is sufficient. Store the token somewhere safe and export it as `GITHUB_TOKEN` environment variable.
+- For a new major version `vX.0.0`, changes on `main` since the latest `v(X-1).Y.0` are included.
+- For a new minor version `vX.Y.0`, changes on `main` since `vX.(Y-1).0` are included.
+- For a patch version `vX.Y.Z`, changes on `release-X.Y` since `vX.Y.(Z-1)` are included.
 
-Then, run run the `release-notes` tool (set `PREV_VERSION` to the version released before the one you have just released).
-
-```shell
-TAG=v1.2.3
-PREV_TAG=v1.2.2
-release-notes \
-  --required-author='' \
-  --org kcp-dev \
-  --repo kcp \
-  --branch main \
-  --start-rev $PREV_TAG \
-  --end-rev $TAG \
-  --output CHANGELOG.md
-```
-
-Don't commit the `CHANGELOG.md` to the repository, just keep it around to update the release on GitHub (next step).
+The generated Markdown is used as the body of the draft GitHub release, and the same notes are attached
+to the release in JSON format as `kcp-<version>-release-notes.json`.
 
 ## Review/Edit/Publish the Release in GitHub
 
 The [goreleaser](https://github.com/kcp-dev/kcp/actions/workflows/goreleaser.yml) workflow automatically creates a draft GitHub release for each tag.
 
 1. Navigate to the draft release for the tag you just pushed. You'll be able to find it under the [releases](https://github.com/kcp-dev/kcp/releases) page.
-2. If the release notes have been pre-populated, delete them.
-3. Copy release notes from the `CHANGELOG.md` file you generated in the previous step.
-4. Publish the release.
+2. Review the generated release notes and edit them if needed.
+3. Publish the release.
 
 ## Trigger Documentation Deployment
 
