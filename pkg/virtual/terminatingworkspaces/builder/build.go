@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	authenticationv1 "k8s.io/api/authentication/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -264,29 +263,14 @@ func BuildVirtualWorkspace(
 					return
 				}
 
-				// Owner-impersonation fallback (mode 2).
-				if logicalCluster.Spec.CreatedBy == nil {
-					http.Error(writer, fmt.Sprintf("LogicalCluster %s|%s had no createdBy recorded", cluster, corev1alpha1.LogicalClusterName), http.StatusInternalServerError)
+				impersonate, err := virtualshared.OwnerImpersonationConfig(logicalCluster.Spec.CreatedBy)
+				if err != nil {
+					http.Error(writer, fmt.Sprintf("LogicalCluster %s|%s: %v", cluster, corev1alpha1.LogicalClusterName, err), http.StatusForbidden)
 					return
-				}
-				info := authenticationv1.UserInfo{
-					Username: logicalCluster.Spec.CreatedBy.Username,
-					UID:      logicalCluster.Spec.CreatedBy.UID,
-					Groups:   logicalCluster.Spec.CreatedBy.Groups,
-					Extra:    logicalCluster.Spec.CreatedBy.Extra,
-				}
-				extra := map[string][]string{}
-				for k, v := range info.Extra {
-					extra[k] = v
 				}
 
 				thisCfg := rest.CopyConfig(cfg)
-				thisCfg.Impersonate = rest.ImpersonationConfig{
-					UserName: info.Username,
-					UID:      info.UID,
-					Groups:   info.Groups,
-					Extra:    extra,
-				}
+				thisCfg.Impersonate = impersonate
 				authenticatingTransport, err := rest.TransportFor(thisCfg)
 				if err != nil {
 					http.Error(writer, fmt.Sprintf("could not create round-tripper: %v", err), http.StatusInternalServerError)

@@ -328,6 +328,89 @@ func TestValidate(t *testing.T) {
 		expectedErrors  []string
 	}{
 		{
+			name: "rejects owner annotation change by non-privileged users",
+			a: updateAttr(&tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice","groups":["system:masters"]}`},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}, &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice"}`},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}),
+			expectedErrors: []string{"annotation experimental.tenancy.kcp.io/owner can only be changed by system privileged users"},
+		},
+		{
+			name: "rejects owner annotation removal by non-privileged users",
+			a: updateAttr(&tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}, &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice"}`},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}),
+			expectedErrors: []string{"annotation experimental.tenancy.kcp.io/owner can only be changed by system privileged users"},
+		},
+		{
+			name: "rejects required groups annotation change by non-privileged users",
+			a: updateAttr(&tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice"}`},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}, &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice"}`, "authorization.kcp.io/required-groups": "team"},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}),
+			expectedErrors: []string{"annotation authorization.kcp.io/required-groups can only be changed by system privileged users"},
+		},
+		{
+			name: "allows owner annotation change by system privileged users",
+			a: updateAttrWithUser(&tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice","groups":["team"]}`},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}, &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test",
+					Annotations: map[string]string{"experimental.tenancy.kcp.io/owner": `{"username":"alice"}`},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Type: &tenancyv1alpha1.WorkspaceTypeReference{Name: "foo", Path: "root:org"},
+				},
+			}, &kuser.DefaultInfo{Groups: []string{kuser.SystemPrivilegedGroup}}),
+		},
+		{
 			name: "rejects type mutations",
 			logicalClusters: []*corev1alpha1.LogicalCluster{
 				newLogicalCluster(logicalcluster.NewPath("root:org")).LogicalCluster,
