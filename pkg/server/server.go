@@ -27,7 +27,6 @@ import (
 
 	extensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -92,6 +91,8 @@ type Server struct {
 	// They are reserved for controllers that only maintain per-process, in-memory state (and
 	// never write to storage) which that replica's own API server depends on.
 	controllersWithoutLeaderElection map[string]*controllerWrapper
+
+	onOriginMigrationCleaned func(logicalcluster.Name)
 }
 
 func (s *Server) AddPostStartHook(name string, hook genericapiserver.PostStartHookFunc) error {
@@ -185,22 +186,12 @@ func NewServer(c CompletedConfig) (*Server, error) {
 		return nil, err
 	}
 
-	isFromMigratingLogicalCluster := func(obj any) bool {
-		if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-			obj = d.Obj
-		}
-		accessor, err := meta.Accessor(obj)
-		if err != nil {
-			return false
-		}
-		clusterName := logicalcluster.From(accessor)
-		return c.MigratingLogicalClusters.IsMigrating(clusterName)
-	}
+	ignoreMigrating := isFromMigratingLogicalCluster(c.MigratingLogicalClusters)
 
 	s.PartialMetadataDDSIF, err = informer.NewDiscoveringPartialMetadataSharedInformerFactory(
 		metadataClusterClient,
 		func(obj any) bool { return true },
-		isFromMigratingLogicalCluster,
+		ignoreMigrating,
 		nil,
 		crdGVRSource,
 		cache.Indexers{},
@@ -208,6 +199,7 @@ func NewServer(c CompletedConfig) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.ClusterInformers.Register("partial-metadata-ddsif", s.PartialMetadataDDSIF)
 
 	cacheCrdGVRSource, err := informer.NewCRDGVRSource(s.CacheApiExtensionsSharedInformerFactory.Apiextensions().V1().CustomResourceDefinitions().Informer())
 	if err != nil {
@@ -224,7 +216,7 @@ func NewServer(c CompletedConfig) (*Server, error) {
 	s.CachePartialMetadataDDSIF, err = informer.NewDiscoveringPartialMetadataSharedInformerFactory(
 		cacheMetadataClusterClient,
 		func(obj interface{}) bool { return true },
-		isFromMigratingLogicalCluster,
+		ignoreMigrating,
 		nil,
 		cacheCrdGVRSource,
 		cache.Indexers{},

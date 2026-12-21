@@ -125,6 +125,7 @@ func (g *informerGenerator) GenerateType(c *generator.Context, t *types.Type, w 
 		"runtimeObject":                            c.Universe.Type(runtimeObject),
 		"timeDuration":                             c.Universe.Type(timeDuration),
 		"metav1ListOptions":                        c.Universe.Type(metav1ListOptions),
+		"metav1NamespaceAll":                       c.Universe.Type(metav1NamespaceAll),
 		"version":                                  namer.IC(g.groupVersion.Version.String()),
 		"watchInterface":                           c.Universe.Type(watchInterface),
 		"logicalclusterName":                       c.Universe.Type(logicalclusterName),
@@ -180,7 +181,7 @@ var typeFilteredInformerPublicConstructor = `
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewFiltered$.type|public$ClusterInformer(client $.clientSetClusterInterface|raw$, resyncPeriod $.timeDuration|raw$, indexers $.cacheIndexers|raw$, tweakListOptions $.interfacesTweakListOptionsFunc|raw$) $.scopeableCacheSharedIndexInformer|raw$ {
-	return $.kcpinformersNewSharedIndexInformer|raw$(
+	informer := $.kcpinformersNewSharedIndexInformer|raw$(
 		$.cacheToListWatcherWithWatchListSemantics|raw$(&$.cacheListWatch|raw${
 			ListFunc: func(options $.metav1ListOptions|raw$) ($.runtimeObject|raw$, error) {
 				if tweakListOptions != nil {
@@ -199,6 +200,13 @@ func NewFiltered$.type|public$ClusterInformer(client $.clientSetClusterInterface
 		resyncPeriod,
 		indexers,
 	)
+	_ = informer.SetClusterListFunc(func(ctx $.contextContext|raw$, cluster $.logicalclusterName|raw$, options $.metav1ListOptions|raw$) ($.runtimeObject|raw$, error) {
+		if tweakListOptions != nil {
+			tweakListOptions(&options)
+		}
+		return client.Cluster(cluster.Path()).$.group$$.version$().$.type|publicPlural$($if .namespaced$$.metav1NamespaceAll|raw$$end$).List(ctx, options)
+	})
+	return informer
 }
 `
 

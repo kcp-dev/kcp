@@ -101,13 +101,14 @@ func (c *Controller) reconcileCancellationCleanup(ctx context.Context, m *migrat
 	if err := c.registerCancellation(m); err != nil {
 		return true, err
 	}
-	if err := c.deleteOriginData(ctx, lcName); err != nil {
+	cutoffRev, err := c.deleteOriginData(ctx, lcName)
+	if err != nil {
 		conditions.MarkFalse(m, migrationv1alpha1.LCMigrationCancelled, "CancellationCleanupFailed", conditionsv1alpha1.ConditionSeverityError, "%v", err)
 		return true, err
 	}
 	c.releaseOriginClient(lcName, m.Status.OriginShard)
 	c.deleteLogicalClusterContext(lcName.Path(), errors.New("migration cancelled"))
-	c.migratingLogicalClusters.Remove(lcName)
+	c.migratingLogicalClusters.Finish(lcName, cutoffRev)
 	m.Status.Phase = migrationv1alpha1.LogicalClusterMigrationPhaseCancellationFinalize
 	return true, nil
 }
@@ -124,8 +125,7 @@ func (c *Controller) registerCancellation(m *migrationv1alpha1.LogicalClusterMig
 	// forward copying registers the destination without cancelling its context.
 	c.cancelLogicalClusterConnections(lcName.Path(), errors.New("logical cluster migration is being cancelled"))
 	if !registered {
-		c.deleteLogicalClusterContext(logicalcluster.Wildcard, errors.New("logical cluster migration is being cancelled"))
-		c.ddsif.PurgeCluster(lcName)
+		c.clusterInformers.PurgeCluster(lcName)
 	}
 	return nil
 }
@@ -182,22 +182,29 @@ func (c *Controller) finalizeCancellation(ctx context.Context, m *migrationv1alp
 				return true, err
 			}
 		}
-		lc = lc.DeepCopy()
-		delete(lc.Annotations, MigratingAnnotationKey)
-		// Write even if the annotation was removed on a previous attempt:
-		// the origin's update must republish its route after destination deletion.
-		if _, err := client.Update(ctx, lc, metav1.UpdateOptions{}); err != nil {
-			return true, err
-		}
 	}
 	if owner, ok := c.migratingLogicalClusters.Get(lcName); ok && owner != path {
 		return true, fmt.Errorf("logical cluster is owned by migration %q", owner)
 	}
+	cutoffRev, revErr := c.currentEtcdRevision(ctx)
+	if revErr != nil {
+		return true, fmt.Errorf("failed to get current etcd revision for %s: %w", lcName, revErr)
+	}
 	c.deleteLogicalClusterContext(lcName.Path(), errors.New("migration cancellation completed"))
-	relist := conditions.IsTrue(m, migrationv1alpha1.LCMigrationOriginReady) || c.migratingLogicalClusters.IsMigrating(lcName)
-	c.migratingLogicalClusters.Remove(lcName)
-	if relist {
-		c.ddsif.ForceRelist()
+	needsSync := conditions.IsTrue(m, migrationv1alpha1.LCMigrationOriginReady) || c.migratingLogicalClusters.IsMigrating(lcName)
+	c.migratingLogicalClusters.Finish(lcName, cutoffRev)
+	if needsSync && err == nil {
+		if syncErr := c.clusterInformers.SyncCluster(ctx, lcName); syncErr != nil {
+			return true, syncErr
+		}
+	}
+	if err == nil {
+		lc = lc.DeepCopy()
+		delete(lc.Annotations, MigratingAnnotationKey)
+		// Update after Finish so front-proxy receives the event.
+		if _, err := client.Update(ctx, lc, metav1.UpdateOptions{}); err != nil {
+			return true, err
+		}
 	}
 	m.Status.Phase = migrationv1alpha1.LogicalClusterMigrationPhaseCancelled
 	conditions.MarkTrue(m, migrationv1alpha1.LCMigrationCancelled)
