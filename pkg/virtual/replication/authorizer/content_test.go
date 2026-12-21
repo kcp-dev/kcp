@@ -35,6 +35,7 @@ import (
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
+	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 )
 
@@ -473,4 +474,81 @@ func (a *alwaysAllowAuthrizer) ConditionsAwareAuthorize(ctx context.Context, att
 // EvaluateConditions fails closed because this authorizer is not conditions-aware.
 func (a *alwaysAllowAuthrizer) EvaluateConditions(_ context.Context, _ authorizer.ConditionsAwareDecision, _ authorizer.ConditionsData) (authorizer.Decision, string, error) {
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
+}
+
+// A shard forwarding a request for the virtual resource is admitted on the
+// strength of the binding in the caller's workspace, and of nothing else.
+func TestContentAuthorizerForwarder(t *testing.T) {
+	t.Parallel()
+
+	forwarder := &user.DefaultInfo{
+		Name:   "system:kcp:virtual-resource-forwarder",
+		Groups: []string{bootstrap.SystemKcpVirtualResourceForwarderGroup, user.AllAuthenticated},
+	}
+	newAuthorizer := func(bound bool) contentAuthorizer {
+		return contentAuthorizer{
+			getClusterCachedResourceEndpointSlice: func(cluster logicalcluster.Name, name string) (*cachev1alpha1.ClusterCachedResourceEndpointSlice, error) {
+				return &cachev1alpha1.ClusterCachedResourceEndpointSlice{
+					ObjectMeta: metav1.ObjectMeta{Name: "clustercachedresource-1"},
+					Spec: cachev1alpha1.ClusterCachedResourceEndpointSliceSpec{
+						APIExport: cachev1alpha1.ExportBindingReference{Path: "root:provider", Name: "apiexport-1"},
+					},
+				}, nil
+			},
+			getAPIExportByPath: func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error) {
+				return &apisv1alpha2.APIExport{
+					Spec: apisv1alpha2.APIExportSpec{Resources: []apisv1alpha2.ResourceSchema{{
+						Group: "group",
+						Name:  "resource",
+						Storage: apisv1alpha2.ResourceSchemaStorage{Virtual: &apisv1alpha2.ResourceSchemaStorageVirtual{
+							Reference: corev1.TypedLocalObjectReference{
+								APIGroup: &cachev1alpha1.SchemeGroupVersion.Group,
+								Kind:     "ClusterCachedResourceEndpointSlice",
+								Name:     "clustercachedresource-1",
+							},
+						}},
+					}}},
+				}, nil
+			},
+			getLogicalCluster: func(clusterName logicalcluster.Name) (*corev1alpha1.LogicalCluster, error) {
+				lc := &corev1alpha1.LogicalCluster{}
+				if bound {
+					lc.Annotations = map[string]string{apibinding.ResourceBindingsAnnotationKey: `{"resource.group": {"n": "apibinding-1"}}`}
+				}
+				return lc, nil
+			},
+			getAPIBinding: func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIBinding, error) {
+				return &apisv1alpha2.APIBinding{}, nil
+			},
+			// The forwarder holds no apiexports/content, and is not asked for it.
+			newDelegatedAuthorizer: func(cluster logicalcluster.Name) (authorizer.Authorizer, error) {
+				return &alwaysDenyAuthrizer{}, nil
+			},
+		}
+	}
+	ctx := dynamiccontext.WithAPIDomainKey(
+		genericapirequest.WithCluster(context.Background(), genericapirequest.Cluster{Name: "TargetCluster"}),
+		"ClusterCachedResourceCluster/clustercachedresource-1",
+	)
+	attr := func(verb string, u user.Info) authorizer.Attributes {
+		return authorizer.AttributesRecord{Verb: verb, User: u, APIGroup: "group", APIVersion: "v1", Resource: "resources", ResourceRequest: true}
+	}
+
+	a := newAuthorizer(true)
+	dec, _, err := a.Authorize(ctx, attr("list", forwarder))
+	require.NoError(t, err)
+	require.Equal(t, authorizer.DecisionAllow, dec, "the workspace is bound to the export")
+
+	dec, _, err = a.Authorize(ctx, attr("list", &user.DefaultInfo{Name: forwarder.Name}))
+	require.NoError(t, err)
+	require.Equal(t, authorizer.DecisionDeny, dec, "the name alone is not the forwarder")
+
+	dec, _, err = a.Authorize(ctx, attr("update", forwarder))
+	require.NoError(t, err)
+	require.Equal(t, authorizer.DecisionDeny, dec, "the virtual workspace is read-only to everybody")
+
+	a = newAuthorizer(false)
+	dec, _, err = a.Authorize(ctx, attr("list", forwarder))
+	require.NoError(t, err)
+	require.Equal(t, authorizer.DecisionDeny, dec, "the workspace is not bound to the export")
 }

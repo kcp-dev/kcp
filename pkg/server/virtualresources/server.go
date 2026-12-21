@@ -414,16 +414,19 @@ func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clus
 		ErrorLog:  logging.NewReverseProxyErrorLog(logger),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(scopedURL)
+			// The caller's credential is for this shard and stops here. The
+			// endpoint learns who asked from the identity headers below, and
+			// authenticates the shard by the certificate the transport presents.
+			r.Out.Header.Del("Authorization")
 			hops.SetHeader(r.Out.Header, inboundHops+1)
 			// Say who asked.
 			//
-			// The connection to the virtual workspace authenticates as this shard,
-			// so without this the virtual workspace sees the shard and authorizes
-			// that instead of the caller -- and a provider's backend is told the
-			// shard's identity rather than the user's. The virtual workspace
-			// believes these headers only over a connection whose client
-			// certificate its --requestheader-client-ca-file trusts, which is the
-			// same arrangement the front proxy already uses to reach shards.
+			// The connection authenticates as this shard forwarding a request
+			// (see endpointslice.NewClientConfig), so without this a provider's backend
+			// is told the forwarder's identity rather than the user's. It should
+			// believe these headers only over a connection presenting the
+			// forwarder's client certificate. kcp's own virtual workspaces go by
+			// that certificate alone: this shard has authorized the caller.
 			//
 			// Stamping strips any inbound copies first, so a client cannot assert
 			// an identity by setting the headers itself.
