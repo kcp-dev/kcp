@@ -1335,6 +1335,39 @@ func (s *Server) installLogicalClusterMigrationController(ctx context.Context, c
 	})
 }
 
+// installLogicalClusterMigrationReplicaStateController starts the read-only
+// controller that keeps this replica's in-memory migration state in sync. It
+// runs on every replica independent of leader election so non-leader and
+// restarted replicas enforce migration blocks and serve migration dumps.
+func (s *Server) installLogicalClusterMigrationReplicaStateController(_ context.Context) error {
+	c, err := logicalclustermigration.NewReplicaStateController(
+		s.Options.Extra.ShardName,
+		s.CacheKcpSharedInformerFactory.Migration().V1alpha1().LogicalClusterMigrations(),
+		s.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters(),
+		s.MigratingLogicalClusters,
+		s.ClusterContextManager.Cancel,
+		s.ClusterContextManager.Delete,
+		s.PartialMetadataDDSIF.PurgeCluster,
+		s.PartialMetadataDDSIF.ForceRelist,
+	)
+	if err != nil {
+		return err
+	}
+
+	return s.registerControllerWithoutLeaderElection(&controllerWrapper{
+		Name: logicalclustermigration.ReplicaStateControllerName,
+		Wait: func(ctx context.Context, s *Server) error {
+			return wait.PollUntilContextCancel(ctx, waitPollInterval, true, func(ctx context.Context) (bool, error) {
+				return s.CacheKcpSharedInformerFactory.Migration().V1alpha1().LogicalClusterMigrations().Informer().HasSynced() &&
+					s.KcpSharedInformerFactory.Core().V1alpha1().LogicalClusters().Informer().HasSynced(), nil
+			})
+		},
+		Runner: func(ctx context.Context) {
+			c.Start(ctx)
+		},
+	})
+}
+
 // installObjectCountScanner starts the periodic etcd scan feeding the
 // per-logical-cluster object count registry used by the
 // core.kcp.io/LogicalClusterObjectCountLimit admission plugin. It runs on

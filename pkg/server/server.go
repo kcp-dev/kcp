@@ -750,6 +750,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.installObjectCountScanner(ctx); err != nil {
 		return err
 	}
+	if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.LogicalClusterMigration) {
+		if err := s.installLogicalClusterMigrationReplicaStateController(ctx); err != nil {
+			return err
+		}
+	}
 
 	if err := s.AddPostStartHook("kcp-start-controllers", func(hookContext genericapiserver.PostStartHookContext) error {
 		logger := klog.FromContext(ctx).WithValues("postStartHook", "kcp-start-controllers")
