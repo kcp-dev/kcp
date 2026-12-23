@@ -662,3 +662,96 @@ func TestReconcilePhase(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcilePhaseDeletionRequeueBackoff(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		wsDeletionAge time.Duration
+		lcDeletionAge *time.Duration
+		wantMin       time.Duration
+		wantMax       time.Duration
+	}{
+		{
+			name:          "old logical cluster just deleted clamps to 1s floor",
+			wsDeletionAge: 0,
+			wantMin:       time.Second,
+			wantMax:       time.Second,
+		},
+		{
+			name:          "future deletion timestamp clamps to 1s floor",
+			wsDeletionAge: -30 * time.Second,
+			wantMin:       time.Second,
+			wantMax:       time.Second,
+		},
+		{
+			name:          "deleting for 30s backs off to ~6s",
+			wsDeletionAge: 30 * time.Second,
+			wantMin:       5 * time.Second,
+			wantMax:       7 * time.Second,
+		},
+		{
+			name:          "stuck deletion caps at 5m",
+			wsDeletionAge: time.Hour,
+			wantMin:       5 * time.Minute,
+			wantMax:       5 * time.Minute,
+		},
+		{
+			name:          "prefers logicalCluster DeletionTimestamp when workspace waited on other finalizers",
+			wsDeletionAge: time.Hour,
+			lcDeletionAge: new(time.Duration(0)),
+			wantMin:       time.Second,
+			wantMax:       time.Second,
+		},
+		{
+			name:          "uses logicalCluster DeletionTimestamp for backoff when set",
+			wsDeletionAge: time.Hour,
+			lcDeletionAge: new(30 * time.Second),
+			wantMin:       5 * time.Second,
+			wantMax:       7 * time.Second,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			now := time.Now()
+			ws := &tenancyv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{
+					DeletionTimestamp: &metav1.Time{Time: now.Add(-tc.wsDeletionAge)},
+				},
+				Spec: tenancyv1alpha1.WorkspaceSpec{
+					Cluster: "cluster-1",
+				},
+				Status: tenancyv1alpha1.WorkspaceStatus{
+					Phase: corev1alpha1.LogicalClusterPhaseDeleting,
+				},
+			}
+
+			lc := &corev1alpha1.LogicalCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+				},
+			}
+			if tc.lcDeletionAge != nil {
+				lc.DeletionTimestamp = &metav1.Time{Time: now.Add(-*tc.lcDeletionAge)}
+			}
+
+			var gotAfter time.Duration
+			reconciler := phaseReconciler{
+				getLogicalCluster: func(ctx context.Context, cluster logicalcluster.Path) (*corev1alpha1.LogicalCluster, error) {
+					return lc, nil
+				},
+				requeueAfter: func(_ *tenancyv1alpha1.Workspace, after time.Duration) {
+					gotAfter = after
+				},
+			}
+
+			status, err := reconciler.reconcile(context.Background(), ws)
+			require.NoError(t, err)
+			require.Equal(t, reconcileStatusContinue, status)
+			require.GreaterOrEqual(t, gotAfter, tc.wantMin)
+			require.LessOrEqual(t, gotAfter, tc.wantMax)
+		})
+	}
+}
