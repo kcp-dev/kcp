@@ -185,17 +185,26 @@ func (r *phaseReconciler) reconcile(ctx context.Context, workspace *tenancyv1alp
 				}
 
 				if !conditions.IsTrue(workspace, tenancyv1alpha1.WorkspaceContentDeleted) {
-					// Adaptive requeue: poll at 1/5 of the LogicalCluster's age, capped at 5 minutes.
-					// Young clusters get checked quickly (fast feedback when deletion finishes),
-					// older/stuck ones back off to reduce reconciler load.
+					// Adaptive requeue: poll at 1/5 of the time since deletion started,
+					// clamped to [1s, 5m]. Prefer logicalCluster.DeletionTimestamp once set
+					// so a workspace delayed by other finalizers still polls fast when
+					// LogicalCluster deletion begins, and fall back to
+					// workspace.DeletionTimestamp before that.
 					// If the LogicalCluster never finishes deleting, the workspace stays in this
 					// branch indefinitely, requeuing every 5 minutes. There is no timeout or
 					// force-delete path here: exit only happens when getLogicalCluster returns
 					// NotFound, or something else sets WorkspaceContentDeleted=True. The mirrored
 					// condition reason/message below is the only signal of why it's stuck.
-					after := time.Since(logicalCluster.CreationTimestamp.Time) / 5
-					if max := time.Minute * 5; after > max {
-						after = max
+					deletionStart := workspace.DeletionTimestamp.Time
+					if !logicalCluster.DeletionTimestamp.IsZero() {
+						deletionStart = logicalCluster.DeletionTimestamp.Time
+					}
+					after := time.Since(deletionStart) / 5
+					if minDuration := 1 * time.Second; after < minDuration {
+						after = minDuration
+					}
+					if maxDuration := 5 * time.Minute; after > maxDuration {
+						after = maxDuration
 					}
 					cond := conditions.Get(logicalCluster, tenancyv1alpha1.WorkspaceContentDeleted)
 					if cond != nil {
