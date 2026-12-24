@@ -17,6 +17,7 @@ limitations under the License.
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,8 @@ import (
 )
 
 func TestMergeCRDsIntoCoreGroupMissingCluster(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name        string
 		accept      string
@@ -65,7 +68,9 @@ func TestMergeCRDsIntoCoreGroupMissingCluster(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/widgets", nil)
+			t.Parallel()
+
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/widgets", http.NoBody)
 			req.Header.Set("Accept", tt.accept)
 
 			info := &request.RequestInfo{
