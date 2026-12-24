@@ -151,6 +151,7 @@ func CreatedByFromUserInfo(user kuser.Info) *corev1alpha1.OwnerUserInfo {
 // - the cluster is not removed
 // - the user is recorded in annotations on create
 // - the required groups match with the LogicalCluster
+// - the owner and required groups annotations are only changed by system privileged users
 // - only system privileged users can set both spec.Type and spec.Mount.
 func (o *workspace) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) (err error) {
 	clusterName, err := genericapirequest.ClusterNameFrom(ctx)
@@ -182,6 +183,17 @@ func (o *workspace) Validate(ctx context.Context, a admission.Attributes, _ admi
 		old := &tenancyv1alpha1.Workspace{}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, old); err != nil {
 			return fmt.Errorf("failed to convert unstructured to Workspace: %w", err)
+		}
+
+		if !isSystemPrivileged {
+			for _, key := range []string{
+				authorization.RequiredGroupsAnnotationKey,
+				tenancyv1alpha1.ExperimentalWorkspaceOwnerAnnotationKey,
+			} {
+				if ws.Annotations[key] != old.Annotations[key] {
+					return admission.NewForbidden(a, fmt.Errorf("annotation %s can only be changed by system privileged users", key))
+				}
+			}
 		}
 
 		// Unsetting spec.cluster would orphan the logical cluster behind the
