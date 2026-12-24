@@ -5590,11 +5590,13 @@ initializer name is <code>root:org:example</code>.</p>
 <div class="property-description">
 <p>initializerPermissions are the RBAC rules granted to initializer controllers when they
 access workspace content through the initializing virtual workspace&rsquo;s content proxy.
-Rules are evaluated in-process by the VW proxy on each request; no ClusterRole or
+Rules are evaluated by the shard on each request; no ClusterRole or
 ClusterRoleBinding objects are created inside the workspace.</p>
 
 <p>When empty (the default), the VW content proxy falls back to impersonating the
-workspace owner (full cluster-admin), preserving the historical behavior.</p>
+workspace owner (full cluster-admin), preserving the historical behavior.
+Setting initializer without initializerPermissions is deprecated,
+initializerPermissions will become required for initializers.</p>
 
 <p>Changes take effect immediately for all workspaces of this type.</p>
 
@@ -6046,11 +6048,13 @@ terminator name is <code>root:org:example</code>.</p>
 <div class="property-description">
 <p>terminatorPermissions are the RBAC rules granted to terminator controllers when they
 access workspace content through the terminating virtual workspace&rsquo;s content proxy.
-Rules are evaluated in-process by the VW proxy on each request; no ClusterRole or
+Rules are evaluated by the shard on each request; no ClusterRole or
 ClusterRoleBinding objects are created inside the workspace.</p>
 
 <p>When empty (the default), the VW content proxy falls back to impersonating the
-workspace owner (full cluster-admin), preserving the historical behavior.</p>
+workspace owner (full cluster-admin), preserving the historical behavior.
+Setting terminator without terminatorPermissions is deprecated,
+terminatorPermissions will become required for terminators.</p>
 
 <p>Changes take effect immediately for all workspaces of this type.</p>
 
