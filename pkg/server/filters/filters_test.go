@@ -17,6 +17,8 @@ limitations under the License.
 package filters
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +36,7 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/kcp-dev/logicalcluster/v3"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 var (
@@ -216,6 +219,71 @@ func TestWithClusterNameShapeInvariant(t *testing.T) {
 
 			require.Equal(t, tt.wantStatus, rr.Code, "status code; body=%s", rr.Body.String())
 			require.Equal(t, tt.wantCalled, called, "downstream called")
+		})
+	}
+}
+
+func TestWithPartialMetadata(t *testing.T) {
+	t.Parallel()
+
+	const partial = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
+
+	// The segments WithPartialMetadata is put around.
+	toCluster := func(ctx context.Context, value string) (context.Context, error) {
+		return request.WithCluster(ctx, request.Cluster{Name: logicalcluster.Name(value)}), nil
+	}
+	toNoCluster := func(ctx context.Context, _ string) (context.Context, error) {
+		return ctx, nil
+	}
+	rejecting := func(context.Context, string) (context.Context, error) {
+		return nil, errors.New("rejected")
+	}
+
+	tests := []struct {
+		name        string
+		segment     routing.Segment
+		accept      string
+		wantCluster *request.Cluster
+		wantErr     bool
+	}{
+		{
+			name:        "partial metadata request",
+			segment:     toCluster,
+			accept:      partial,
+			wantCluster: &request.Cluster{Name: "abc", PartialMetadataRequest: true},
+		},
+		{
+			name:        "other request",
+			segment:     toCluster,
+			accept:      "application/json",
+			wantCluster: &request.Cluster{Name: "abc"},
+		},
+		{
+			// A mounted workspace has no cluster.
+			name:    "segment that sets no cluster",
+			segment: toNoCluster,
+			accept:  partial,
+		},
+		{
+			name:    "segment that rejects",
+			segment: rejecting,
+			accept:  partial,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.WithValue(t.Context(), acceptHeaderContextKey, tc.accept)
+			ctx, err := WithPartialMetadata(tc.segment)(ctx, "abc")
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCluster, request.ClusterFrom(ctx))
 		})
 	}
 }

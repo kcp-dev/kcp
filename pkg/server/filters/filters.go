@@ -38,6 +38,7 @@ import (
 	"github.com/kcp-dev/sdk/apis/core"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	corev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/core/v1alpha1"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 type (
@@ -233,6 +234,29 @@ func IsPartialMetadataRequest(ctx context.Context) bool {
 	}
 
 	return isPartialMetadataHeader(accept)
+}
+
+// WithPartialMetadata returns the cluster segment extended to tell the
+// storage layer whether the request is for partial object metadata.
+// The storage layer needs that to read the cluster name from the
+// storage keys of a request for the cluster wildcard.
+func WithPartialMetadata(cluster routing.Segment) routing.Segment {
+	return func(ctx context.Context, value string) (context.Context, error) {
+		ctx, err := cluster(ctx, value)
+		if err != nil {
+			return nil, err
+		}
+
+		// A mounted workspace has no cluster.
+		scoped := request.ClusterFrom(ctx)
+		if scoped == nil {
+			return ctx, nil
+		}
+
+		withPartial := *scoped
+		withPartial.PartialMetadataRequest = IsPartialMetadataRequest(ctx)
+		return request.WithCluster(ctx, withPartial), nil
+	}
 }
 
 func isPartialMetadataHeader(accept string) bool {
