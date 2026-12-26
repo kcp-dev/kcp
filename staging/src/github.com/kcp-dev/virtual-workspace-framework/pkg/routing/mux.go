@@ -109,6 +109,26 @@ func (mux *Mux) Handle(pattern string, segments map[string]Segment, handler http
 	mux.mux.Handle(pattern+"/{"+framework.TrailWildcard+"...}", handler)
 }
 
+// Route is a helper to group a pattern and its segments.
+type Route struct {
+	// Pattern is the path pattern.
+	Pattern string
+	// Segments validate the path wildcards of Pattern, by name.
+	Segments map[string]Segment
+}
+
+// HandleRoute is a wrapper combining [Route] and [Mux.Handle].
+func (mux *Mux) HandleRoute(route Route, handler http.Handler) {
+	mux.Handle(route.Pattern, route.Segments, handler)
+}
+
+// HandleRoutes is a wrapper around [Mux.HandleRoute] adding multiple [Route] on the same handler.
+func (mux *Mux) HandleRoutes(routes []Route, handler http.Handler) {
+	for _, route := range routes {
+		mux.HandleRoute(route, handler)
+	}
+}
+
 // ServeHTTP routes the request to the handler of the pattern it matches.
 func (mux *Mux) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if !hasPlainElements(req.URL) {
