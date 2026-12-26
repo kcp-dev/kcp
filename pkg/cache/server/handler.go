@@ -17,43 +17,28 @@ limitations under the License.
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
-	"net/url"
-	"regexp"
-	"strings"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apiserver/pkg/audit"
-	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/shardpaths"
+	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
 
-var (
-	shardNameRegExp = regexp.MustCompile(`^[a-z0-9-:]{0,61}$`)
+// servicePrefix is the path the cache server is also reached below,
+// when it runs inside a shard.
+const servicePrefix = "/services/cache"
 
-	errorScheme = runtime.NewScheme()
-	errorCodecs = serializer.NewCodecFactory(errorScheme)
-)
-
-func init() {
-	errorScheme.AddUnversionedTypes(metav1.Unversioned,
-		&metav1.Status{},
-	)
-}
-
-// WithShardScope reads a shard name from the URL path and puts it into the context.
-// It also trims "/shards/" prefix from the URL.
-// If the path doesn't contain the shard name then a 404 error is returned.
+// WithScope routes requests by shard and cluster and puts both into the context.
+// The handler gets the path below the cluster.
 //
 // For example:
 //
@@ -61,94 +46,44 @@ func init() {
 //
 // /shards/amber/clusters/*/apis/apis.kcp.io/v1alpha1/apiexports
 //
-// /shards/sapphire/clusters/system:sapphire/apis/apis.kcp.io/v1alpha1/apiexports
+// /services/cache/shards/amber/clusters/system:amber/apis/apis.kcp.io/v1alpha1/apiexports
 //
-// /shards/amber/clusters/system:amber/apis/apis.kcp.io/v1alpha1/apiexports
-//
-// Note:
-// not all paths require to have a valid shard name,
-// as of today the following paths pass through: "/livez", "/readyz", "/healthz",
-// and any path declared shard-level in pkg/authorization/shardpaths (e.g. /metrics)
-// so that prometheus-style scrapers can hit the cache server directly without
-// constructing a /shards/<sh>/ prefix.
-func WithShardScope(handler http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if path := req.URL.Path; path == "/livez" || path == "/readyz" || path == "/healthz" || shardpaths.Paths.Has(path) {
-			handler.ServeHTTP(w, req)
-			return
-		}
-		var shardName string
-		if path := req.URL.Path; strings.HasPrefix(path, "/shards/") {
-			path = strings.TrimPrefix(path, "/shards/")
+// Without shard and cluster only the health endpoints and the paths declared
+// shard-level in pkg/authorization/shardpaths (e.g. /metrics) are served,
+// so that probes and scrapers can reach the cache server directly.
+// Every other request is rejected with 403.
+func WithScope(handler http.Handler) http.Handler {
+	mux := routing.NewMux(routing.MuxOptions{StripPrefix: true})
+	segments := map[string]routing.Segment{
+		"shard": shardSegment,
+		framework.ClusterWildcard: filters.WithPartialMetadata(
+			routing.ClusterSegment(routing.ClusterOptions{AllowWildcard: true}),
+		),
+	}
 
-			i := strings.Index(path, "/")
-			if i == -1 {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewBadRequest(fmt.Sprintf("unable to parse shard: no `/` found in path %s", path)),
-					errorCodecs, schema.GroupVersion{},
-					w, req)
-				return
-			}
-			shardName, path = path[:i], path[i:]
-			req.URL.Path = path
-			newURL, err := url.Parse(req.URL.String())
-			if err != nil {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewInternalError(fmt.Errorf("unable to resolve %s, err %w", req.URL.Path, err)),
-					errorCodecs, schema.GroupVersion{},
-					w, req)
-				return
-			}
-			req.URL = newURL
-		}
+	unscoped := append([]string{"/livez", "/readyz", "/healthz"}, shardpaths.Paths.UnsortedList()...)
 
-		var shard request.Shard
-		switch {
-		case shardName == "*":
-			shard = "*"
-		case len(shardName) == 0:
-			responsewriters.ErrorNegotiated(
-				apierrors.NewBadRequest("a shard name is required"),
-				errorCodecs, schema.GroupVersion{},
-				w, req)
-			return
-		default:
-			if !shardNameRegExp.MatchString(shardName) {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewBadRequest(fmt.Sprintf("invalid shard: %q does not match the regex", shardName)),
-					errorCodecs, schema.GroupVersion{},
-					w, req)
-				return
-			}
-			shard = request.Shard(shardName)
-		}
+	mux.Handle("/shards/{shard}/clusters/{cluster}", segments, handler)
+	mux.Handle(servicePrefix+"/shards/{shard}/clusters/{cluster}", segments, handler)
+	for _, path := range unscoped {
+		mux.Handle(path, nil, handler)
+		mux.Handle(servicePrefix+path, nil, http.StripPrefix(servicePrefix, handler))
+	}
 
-		ctx := request.WithShard(req.Context(), shard)
-		handler.ServeHTTP(w, req.WithContext(ctx))
-	})
+	return mux
 }
 
-// WithServiceScope an HTTP filter that trims "/services/cache" prefix from the URL.
-//
-// for example: /services/cache/shards/amber/clusters/*/apis/apis.kcp.io/v1alpha1/apiexports
-// is truncated to /shards/amber/clusters/*/apis/apis.kcp.io/v1alpha1/apiexports.
-func WithServiceScope(handler http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if path := req.URL.Path; strings.HasPrefix(path, "/services/cache") {
-			path = strings.TrimPrefix(path, "/services/cache")
-			req.URL.Path = path
-			newURL, err := url.Parse(req.URL.String())
-			if err != nil {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewInternalError(fmt.Errorf("unable to resolve %s, err %w", req.URL.Path, err)),
-					errorCodecs, schema.GroupVersion{},
-					w, req)
-				return
-			}
-			req.URL = newURL
-		}
-		handler.ServeHTTP(w, req)
-	})
+// shardSegment puts the shard of a request into the context.
+// A shard is named like a logical cluster, or is `*` for every shard.
+func shardSegment(ctx context.Context, value string) (context.Context, error) {
+	shard, ok := routing.Parse(value)
+	if ok {
+		_, ok = routing.Cluster(shard)
+	}
+	if !ok {
+		return nil, fmt.Errorf("shard %q is malformed", value)
+	}
+	return request.WithShard(ctx, request.Shard(value)), nil
 }
 
 // WithCacheShardLevelPaths enforces that shard-level URLs (see
@@ -157,7 +92,7 @@ func WithServiceScope(handler http.Handler) http.Handler {
 // /services/cache/shards/<sh>/clusters/<ws>/metrics. The data exposed at these
 // paths is process-wide and has no per-shard or per-workspace meaning.
 //
-// Must run AFTER WithClusterScope and WithShardScope so the request context
+// Must run AFTER WithScope so the request context
 // reflects whether either prefix was present in the original URL.
 func WithCacheShardLevelPaths(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

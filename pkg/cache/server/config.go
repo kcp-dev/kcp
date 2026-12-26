@@ -160,17 +160,15 @@ func NewConfig(opts *cacheserveroptions.CompletedOptions, optionalLocalShardRest
 		apiHandler = filters.WithResourceIdentity(apiHandler, genericConfig.RequestInfoResolver)
 
 		apiHandler = filters.WithAuditEventClusterAnnotation(apiHandler, nil)
-		// Defense-in-depth: after WithClusterScope has put the cluster on the
+		// Defense-in-depth: after WithScope has put the cluster on the
 		// request context, reject any request whose cluster.Name is path-shaped
 		// so a bogus name cannot leak into etcd keys.
 		apiHandler = filters.WithClusterNameShapeInvariant(apiHandler)
-		// After WithClusterScope and WithShardScope have populated the request
-		// context, reject shard-level URLs that arrived through a workspace-
-		// or shard-scoped prefix (e.g. /services/cache/shards/X/clusters/Y/metrics).
+		// After WithScope has populated the request context, reject
+		// shard-level URLs that arrived through a workspace- or shard-scoped
+		// prefix (e.g. /services/cache/shards/X/clusters/Y/metrics).
 		apiHandler = WithCacheShardLevelPaths(apiHandler)
-		apiHandler = filters.WithClusterScope(apiHandler)
-		apiHandler = WithShardScope(apiHandler)
-		apiHandler = WithServiceScope(apiHandler)
+		apiHandler = WithScope(apiHandler)
 		apiHandler = WithSyntheticDelay(apiHandler, opts.SyntheticDelay)
 
 		apiHandler = filters.WithAcceptHeader(apiHandler)
