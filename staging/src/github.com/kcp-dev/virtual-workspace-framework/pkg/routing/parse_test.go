@@ -37,7 +37,7 @@ func TestParse(t *testing.T) {
 			segment: "",
 			valid:   false,
 		},
-		"wildcard": {
+		"cluster wildcard": {
 			segment: "*",
 			valid:   true,
 		},
@@ -65,7 +65,7 @@ func TestParse(t *testing.T) {
 			segment: "system:Bad!",
 			valid:   false,
 		},
-		"wildcard in a path": {
+		"cluster wildcard in a workspace path": {
 			segment: "root:*",
 			valid:   false,
 		},
@@ -125,7 +125,7 @@ func TestCluster(t *testing.T) {
 		expected request.Cluster
 		ok       bool
 	}{
-		"wildcard": {
+		"cluster wildcard": {
 			segment:  "*",
 			expected: request.Cluster{Wildcard: true},
 			ok:       true,
