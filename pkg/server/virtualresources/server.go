@@ -277,7 +277,7 @@ func (s *Server) handleResource(w http.ResponseWriter, r *http.Request) {
 	// has already travelled: the virtual workspace it is on its way to may
 	// serve it by delegating back here, and only the count says whether that is
 	// one leg of a legitimate chain or a lap of a cycle.
-	inboundHops := hops.FromHeader(r.Header)
+	inboundHops := hops.From(r.Header)
 	if hops.Exceeded(inboundHops) {
 		err := fmt.Errorf("request for %s has been forwarded %d times without being served: "+
 			"the virtual workspace advertised for it delegates it back to this shard. "+
@@ -414,7 +414,7 @@ func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clus
 		ErrorLog:  logging.NewReverseProxyErrorLog(logger),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(scopedURL)
-			hops.SetHeader(r.Out.Header, inboundHops+1)
+			hops.Set(r.Out.Header, inboundHops+1)
 			// Say who asked.
 			//
 			// The connection to the virtual workspace authenticates as this shard,

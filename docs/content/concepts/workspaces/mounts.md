@@ -52,7 +52,7 @@ sequenceDiagram
 
       Note over C,EK: Routing determined by workspace mount configuration
 ```
-    
+
 
 ### Workspace Tree Structure
 
@@ -68,7 +68,7 @@ root/
         ├── spec.mount.ref            # ✗ No LogicalCluster object
         │   └── "external-k8s"        # → References mount object
         ├── /api/v1/configmaps       # → Proxied to https://ext-k8s.com/api/v1/configmaps . kcp does not have configmaps, but this is a mount.
-        └── /api/v1/secrets          # → Proxied to https://ext-k8s.com/api/v1/secrets    
+        └── /api/v1/secrets          # → Proxied to https://ext-k8s.com/api/v1/secrets
 ```
 
 ## How it Works
@@ -252,11 +252,12 @@ mounting machinery therefore enforces the following:
   the parent workspace, otherwise the request is rejected with `403`.
 - **Impersonation is not supported** for mounted workspaces and is rejected with `403`.
 - **Loops are bounded.** A mount target may be kcp itself, which is how a workspace is mounted onto
-  another workspace, so a mount can be pointed at a path that resolves back to a mount. kcp counts the
-  mount hops a request has taken in the `X-Kcp-Mount-Hops` header and refuses a request that has taken
-  too many with `508 Loop Detected`. A short chain of mounted workspaces still works. The header is
-  replaced on every hop, so a value sent by a client is ignored. Components that are never a legitimate
-  mount target, such as the cache server, reject any request carrying that header outright.
+  another workspace, so a mount can be pointed at a path that resolves back to a mount. kcp counts how
+  often a request was forwarded between its components in the `X-Kcp-Hops` header and refuses a request
+  that has taken too many hops with `508 Loop Detected`. A short chain of mounted workspaces still works.
+  The header is replaced on every hop, so a value sent by a client only counts against that client's
+  own request. Components that are never a legitimate target of forwarding, such as the cache server,
+  reject any request carrying that header outright.
 - **Targets must serve https** and present a certificate the shard trusts: either one chaining to the
   system roots or to the bundle given with `--mount-proxy-server-ca-file`. TLS verification cannot be
   disabled. `status.URL` values that are not `https://`, carry user info, a query or a fragment are

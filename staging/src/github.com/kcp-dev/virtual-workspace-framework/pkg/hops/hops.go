@@ -14,8 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package hops bounds how far a request may travel between a shard and the
-// virtual workspaces serving its virtual resources.
+// Package hops bounds how often a request is forwarded between kcp components.
+//
+// Every forwarder counts in the same header, whatever it forwards for.
+//
+// What follows is the case the count was built for, virtual resources.
 //
 // A shard serves a virtual resource by forwarding to the virtual workspace
 // advertised for it, and a virtual workspace may serve a resource by delegating
@@ -53,27 +56,32 @@ import (
 //
 // A client may set it, but only against itself: an inflated value fails that
 // one request, which is why it is not stripped at the edge.
-const Header = "X-Kcp-Virtual-Resource-Hops"
+const Header = "X-Kcp-Hops"
 
 // Max is how deep forwarding may go before a request is refused.
 //
-// The longest legitimate chain observed is two hops -- a client reaching an
-// APIExport virtual workspace, which delegates to the shard, which forwards to
-// the replication virtual workspace. The limit leaves room above that; a cycle
-// exceeds any finite limit.
+// The longest legitimate chain observed is four hops:
+// A client reaching a mounted workspace targeting another workspace via the
+// front-proxy, which then proxies to the targeted workspace.
 const Max = 4
 
 type contextKey int
 
 const hopsKey contextKey = iota
 
-// FromHeader reports how many times the request carrying these headers has
-// been forwarded. Anything unparsable counts as Max, so that a malformed header
-// cannot buy more hops than a well-formed one.
-func FromHeader(h http.Header) int {
+// From reports how many times the request carrying these headers has been forwarded between kcp components.
+// If the header is unset the count is considered 0.
+// If the header is empty or contains unparseable content it is considered [Max].
+//
+// This is mostly a safeguard in case a header can be emptied or
+// overwritten with random bytes to bypass the hop count.
+func From(h http.Header) int {
+	if _, ok := h[Header]; !ok {
+		return 0
+	}
 	raw := h.Get(Header)
 	if raw == "" {
-		return 0
+		return Max
 	}
 	hops, err := strconv.Atoi(raw)
 	if err != nil || hops < 0 {
@@ -82,9 +90,23 @@ func FromHeader(h http.Header) int {
 	return hops
 }
 
-// SetHeader records a hop count on an outgoing request.
-func SetHeader(h http.Header, hops int) {
+// Set records a hop count on an outgoing request, replacing any count it carries.
+func Set(h http.Header, hops int) {
 	h.Set(Header, strconv.Itoa(hops))
+}
+
+// Exceeded reports whether a request that has been forwarded this many times
+// has reached the limit and must not be forwarded again.
+func Exceeded(hops int) bool {
+	return hops >= Max
+}
+
+// Forwarded reports whether the request carrying these headers was forwarded
+// by a kcp server, i.e. carries the hop header, whatever it says.
+// A server that is never a legitimate target of forwarding refuses such requests.
+func Forwarded(h http.Header) bool {
+	_, found := h[Header]
+	return found
 }
 
 // WithHops returns a context carrying a hop count.
@@ -101,17 +123,11 @@ func FromContext(ctx context.Context) int {
 	return hops
 }
 
-// Exceeded reports whether a request that has been forwarded this many times
-// has reached the limit and must not be forwarded again.
-func Exceeded(hops int) bool {
-	return hops >= Max
-}
-
 // WithRequestHops records the inbound hop count in the request context, so that
 // work done on behalf of this request can carry it onwards.
 func WithRequestHops(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		hops := FromHeader(req.Header)
+		hops := From(req.Header)
 		if hops > 0 {
 			req = req.WithContext(WithHops(req.Context(), hops))
 		}
@@ -138,7 +154,7 @@ type roundTripper struct {
 func (r roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if hops := FromContext(req.Context()); hops > 0 {
 		req = req.Clone(req.Context())
-		SetHeader(req.Header, hops)
+		Set(req.Header, hops)
 	}
 	return r.delegate.RoundTrip(req)
 }
