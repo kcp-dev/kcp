@@ -44,14 +44,6 @@ import (
 	"github.com/kcp-dev/kcp/pkg/apiidentity"
 )
 
-func TestPathPatterns(t *testing.T) {
-	t.Parallel()
-
-	require.Equal(t,
-		[]string{"/services/admin", "/services/admin/clusters/{cluster}"},
-		pathPatterns("/services/admin"))
-}
-
 func TestResolveRootPath(t *testing.T) {
 	t.Parallel()
 

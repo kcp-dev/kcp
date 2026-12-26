@@ -34,6 +34,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apidefinition"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/apiidentity"
 	"github.com/kcp-dev/kcp/pkg/authorization"
@@ -44,16 +45,6 @@ import (
 // apiDomainKey is the single, static API domain of the Admin workspace: the
 // VW serves one fixed API set regardless of the caller.
 const apiDomainKey = dynamiccontext.APIDomainKey(admin.VirtualWorkspaceName)
-
-// pathPatterns returns the mux patterns of the virtual workspace:
-// rootPathPrefix itself and, for cluster-aware clients, below an optional
-// clusters/<cluster> segment. The views are identical for every value.
-func pathPatterns(rootPathPrefix string) []string {
-	return []string{
-		path.Clean(rootPathPrefix),
-		path.Join(rootPathPrefix, "clusters/{cluster}"),
-	}
-}
 
 // BuildVirtualWorkspace builds the Admin workspace virtual workspace. It
 // serves two cache-backed, installation-wide views: every shard's Shard
@@ -107,7 +98,21 @@ func BuildVirtualWorkspace(
 	}
 
 	return []rootapiserver.NamedVirtualWorkspace{
-		{Name: admin.VirtualWorkspaceName, Patterns: pathPatterns(rootPathPrefix), VirtualWorkspace: vw},
+		{
+			Name:             admin.VirtualWorkspaceName,
+			VirtualWorkspace: vw,
+			Routes: []routing.Route{
+				{
+					Pattern: path.Clean(rootPathPrefix),
+				},
+				{
+					Pattern: path.Join(rootPathPrefix, "clusters/{cluster}"),
+					Segments: map[string]routing.Segment{
+						framework.ClusterWildcard: routing.ClusterSegment(routing.ClusterOptions{AllowWildcard: true}),
+					},
+				},
+			},
+		},
 	}, nil
 }
 
