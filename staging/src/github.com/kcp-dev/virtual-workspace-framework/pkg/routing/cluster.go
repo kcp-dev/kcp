@@ -86,3 +86,36 @@ func ClusterSegment(opts ClusterOptions) Segment {
 		return request.WithCluster(withResult(ctx, result), cluster), nil
 	}
 }
+
+// ClusterNameSegment returns the Segment for a path wildcard that holds a logical
+// cluster name which is not the cluster of the request, e.g. the cluster of an object
+// a virtual workspace is about.
+//
+// Unlike [ClusterSegment] it accepts neither a workspace path nor the cluster
+// wildcard and does not write the cluster name into the context.
+//
+// The consumer reads the value with [http.Request.PathValue].
+//
+// If index is non-nil the logical cluster has to be known to it.
+// If index is nil, only the form of the name is checked.
+func ClusterNameSegment(index Index) Segment {
+	return func(ctx context.Context, value string) (context.Context, error) {
+		path, ok := Parse(value)
+		if !ok || path == logicalcluster.Wildcard {
+			return nil, fmt.Errorf("%q is not a logical cluster name", value)
+		}
+		cluster, ok := Cluster(path)
+		if !ok {
+			return nil, fmt.Errorf("%q is not a logical cluster name", value)
+		}
+
+		if index == nil {
+			return ctx, nil
+		}
+		result, ok := index.Lookup(path)
+		if !ok || result.Mount != nil || result.Cluster != cluster.Name {
+			return nil, fmt.Errorf("logical cluster %q is not in the index", value)
+		}
+		return ctx, nil
+	}
+}
