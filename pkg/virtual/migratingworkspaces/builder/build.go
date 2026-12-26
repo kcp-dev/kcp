@@ -34,16 +34,12 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/handler"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	bootstrappolicy "github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/virtual/migratingworkspaces"
 )
-
-// pathPattern returns the mux pattern of the virtual workspace below rootPathPrefix.
-func pathPattern(rootPathPrefix string) string {
-	return path.Join(rootPathPrefix, "clusters/{cluster}")
-}
 
 func BuildVirtualWorkspace(
 	cfg *rest.Config,
@@ -74,8 +70,15 @@ func BuildVirtualWorkspace(
 	return []rootapiserver.NamedVirtualWorkspace{
 		{
 			Name:             migratingworkspaces.VirtualWorkspaceName,
-			Patterns:         []string{pathPattern(rootPathPrefix)},
 			VirtualWorkspace: vw,
+			Routes: []routing.Route{
+				{
+					Pattern: path.Join(rootPathPrefix, "clusters/{cluster}"),
+					Segments: map[string]routing.Segment{
+						framework.ClusterWildcard: routing.ClusterSegment(routing.ClusterOptions{}),
+					},
+				},
+			},
 		},
 	}, nil
 }
