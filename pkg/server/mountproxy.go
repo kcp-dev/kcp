@@ -36,10 +36,10 @@ import (
 	"k8s.io/klog/v2"
 
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
-	"github.com/kcp-dev/kcp/pkg/mounts"
 	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
@@ -139,17 +139,17 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 			return
 		}
 
-		hops := mounts.HopsFrom(req.Header)
-		if hops >= mounts.MaxHops {
-			logger.WithValues("hops", hops).Info("refusing to forward request to mount target: too many mount hops, the mount targets likely form a loop")
-			audit.AddAuditAnnotation(ctx, mountLoopAuditAnnotation, strconv.Itoa(hops))
+		inboundHops := hops.From(req.Header)
+		if hops.Exceeded(inboundHops) {
+			logger.WithValues("hops", inboundHops).Info("refusing to forward request to mount target: too many mount hops, the mount targets likely form a loop")
+			audit.AddAuditAnnotation(ctx, mountLoopAuditAnnotation, strconv.Itoa(inboundHops))
 			responsewriters.ErrorNegotiated(
 				&apierrors.StatusError{ErrStatus: metav1.Status{
 					Status: metav1.StatusFailure,
 					// 508 Loop Detected. No metav1 reason describes this, and an
 					// unrelated one would mislead clients, so only the code is set.
 					Code:    http.StatusLoopDetected,
-					Message: fmt.Sprintf("request for workspace %q was forwarded through %d mount targets; the mount targets form a loop", target.Workspace.String(), hops),
+					Message: fmt.Sprintf("request for workspace %q was forwarded through %d mount targets; the mount targets form a loop", target.Workspace.String(), inboundHops),
 				}},
 				errorCodecs, schema.GroupVersion{}, w, req,
 			)
@@ -185,7 +185,7 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 			ErrorLog:  logging.NewReverseProxyErrorLog(logger),
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target.URL)
-				setMountProxyHeaders(pr.Out.Header, u, hops+1)
+				setMountProxyHeaders(pr.Out.Header, u, inboundHops+1)
 			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				if logging.IsClientDisconnect(r.Context(), err) {
@@ -217,10 +217,10 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 // target: the caller's own credentials and impersonation headers are removed,
 // and the identity the shard authenticated replaces any inbound identity
 // headers. Anonymous callers are forwarded without identity headers.
-func setMountProxyHeaders(header http.Header, u user.Info, hops int) {
+func setMountProxyHeaders(header http.Header, u user.Info, outboundHops int) {
 	// Set, not Add: this replaces any value the client sent, so only a count this
 	// shard or another kcp shard wrote is ever forwarded.
-	header.Set(mounts.HopsHeader, strconv.Itoa(hops))
+	hops.Set(header, outboundHops)
 
 	header.Del("Authorization")
 	impersonation.ScrubHeaders(header)

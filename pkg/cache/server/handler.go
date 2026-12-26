@@ -33,8 +33,9 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+
 	"github.com/kcp-dev/kcp/pkg/authorization/shardpaths"
-	"github.com/kcp-dev/kcp/pkg/mounts"
 )
 
 var (
@@ -175,14 +176,14 @@ func WithCacheShardLevelPaths(handler http.Handler) http.Handler {
 	})
 }
 
-// WithRejectMountForwardedRequests rejects any request that arrived through a
-// workspace mount proxy, which a request carrying the mount hop header did.
-// Used in places where mounts traffic should not be forwarded.
-func WithRejectMountForwardedRequests(handler http.Handler) http.Handler {
+// WithRejectForwardedRequests rejects any request that a kcp component forwarded,
+// which a request carrying a hop header was, e.g. through a workspace mount.
+// The cache server is never a legitimate target of forwarding.
+func WithRejectForwardedRequests(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if mounts.IsForwardedByMountProxy(req.Header) {
+		if hops.Forwarded(req.Header) {
 			audit.AddAuditAnnotation(req.Context(), "mount.tenancy.kcp.io/rejected", req.URL.Path)
-			http.Error(w, "the cache server cannot be the target of a workspace mount", http.StatusBadRequest)
+			http.Error(w, "the cache server cannot be the target of forwarding, such as a workspace mount", http.StatusBadRequest)
 			return
 		}
 		handler.ServeHTTP(w, req)

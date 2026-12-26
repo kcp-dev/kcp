@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFromHeader(t *testing.T) {
+func TestFrom(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -43,7 +43,7 @@ func TestFromHeader(t *testing.T) {
 			if tc.value != "" {
 				h.Set(Header, tc.value)
 			}
-			require.Equal(t, tc.want, FromHeader(h),
+			require.Equal(t, tc.want, From(h),
 				"a header a client can forge must never yield fewer hops than it claims")
 		})
 	}
@@ -58,7 +58,7 @@ func TestCountSurvivesReOrigination(t *testing.T) {
 	var forwarded http.Header
 	var delegateErr error
 	inbound := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/apis/s3.dev/v1alpha1/bucketinfos", http.NoBody)
-	SetHeader(inbound.Header, 2)
+	Set(inbound.Header, 2)
 
 	WithRequestHops(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
 		// What a virtual workspace's client-go delegation looks like: a new
@@ -77,7 +77,7 @@ func TestCountSurvivesReOrigination(t *testing.T) {
 	})).ServeHTTP(httptest.NewRecorder(), inbound)
 
 	require.NoError(t, delegateErr)
-	require.Equal(t, 2, FromHeader(forwarded),
+	require.Equal(t, 2, From(forwarded),
 		"the delegated request must carry the count of the request it serves")
 }
 
@@ -88,8 +88,8 @@ func TestCycleTerminates(t *testing.T) {
 
 	h := http.Header{}
 	laps := 0
-	for !Exceeded(FromHeader(h)) {
-		SetHeader(h, FromHeader(h)+1)
+	for !Exceeded(From(h)) {
+		Set(h, From(h)+1)
 		laps++
 		require.Less(t, laps, 100, "forwarding did not terminate")
 	}
@@ -108,6 +108,47 @@ func TestLegitimateChainFits(t *testing.T) {
 
 	require.False(t, Exceeded(vwToShard), "the shard must accept the delegated request")
 	require.False(t, Exceeded(shardToReplication), "the replication VW must be reachable")
+}
+
+func TestForwarded(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		header   http.Header
+		expected bool
+	}{
+		"no header": {
+			header:   http.Header{},
+			expected: false,
+		},
+		"other headers": {
+			header: http.Header{
+				"X-Kcp-Something": {"1"},
+				"X-Other-Hops":    {"1"},
+			},
+			expected: false,
+		},
+		"a count": {
+			header:   http.Header{Header: {"1"}},
+			expected: true,
+		},
+		"not a count": {
+			header:   http.Header{Header: {"nonsense"}},
+			expected: true,
+		},
+		"empty value": {
+			header:   http.Header{Header: {""}},
+			expected: true,
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, cas.expected, Forwarded(cas.header))
+		})
+	}
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)

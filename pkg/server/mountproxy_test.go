@@ -36,9 +36,9 @@ import (
 	"github.com/kcp-dev/logicalcluster/v3"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
 
 	"github.com/kcp-dev/kcp/pkg/index"
-	"github.com/kcp-dev/kcp/pkg/mounts"
 	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
 
@@ -491,12 +491,12 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 		},
 		{
 			name:       "a request at the limit is refused as a loop",
-			inbound:    []string{strconv.Itoa(mounts.MaxHops)},
+			inbound:    []string{strconv.Itoa(hops.Max)},
 			wantStatus: http.StatusLoopDetected,
 		},
 		{
 			name:       "a request past the limit is refused as a loop",
-			inbound:    []string{strconv.Itoa(mounts.MaxHops + 7)},
+			inbound:    []string{strconv.Itoa(hops.Max + 7)},
 			wantStatus: http.StatusLoopDetected,
 		},
 		{
@@ -508,16 +508,15 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 			wantHops:   "1",
 		},
 		{
-			name:       "an unparsable value counts as no hops",
+			// A malformed value must not buy more hops than a well-formed one.
+			name:       "an unparsable value counts as the limit",
 			inbound:    []string{"not-a-number"},
-			wantStatus: http.StatusOK,
-			wantHops:   "1",
+			wantStatus: http.StatusLoopDetected,
 		},
 		{
-			name:       "a negative value counts as no hops",
+			name:       "a negative value counts as the limit",
 			inbound:    []string{"-5"},
-			wantStatus: http.StatusOK,
-			wantHops:   "1",
+			wantStatus: http.StatusLoopDetected,
 		},
 	}
 
@@ -541,7 +540,7 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
 			for _, v := range tc.inbound {
-				req.Header.Add(mounts.HopsHeader, v)
+				req.Header.Add(hops.Header, v)
 			}
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
@@ -552,7 +551,7 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 				return
 			}
 			got := <-forwarded
-			require.Equal(t, []string{tc.wantHops}, got.Values(mounts.HopsHeader), "hop count forwarded to the mount target")
+			require.Equal(t, []string{tc.wantHops}, got.Values(hops.Header), "hop count forwarded to the mount target")
 		})
 	}
 }
