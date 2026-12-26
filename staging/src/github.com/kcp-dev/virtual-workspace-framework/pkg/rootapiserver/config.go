@@ -23,11 +23,23 @@ import (
 
 	corev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/core/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 // NamedVirtualWorkspace is a virtual workspace served at a path pattern.
 type NamedVirtualWorkspace struct {
 	Name string
+
+	// Routes are the paths the virtual workspace serves, e.g.
+	// /services/apiexport/{exportCluster}/{exportName}/clusters/{cluster},
+	// each with the [routing.Segment] that validate its path wildcards.
+	// No other virtual workspace may have a route with the same pattern.
+	//
+	// A pattern must not end in a path wildcard like {trail...}: the
+	// framework registers each pattern as is and with a trailing
+	// /{trail...} for the kube-like API path.
+	Routes []routing.Route
+
 	// Patterns are the http.ServeMux patterns of the paths the virtual
 	// workspace serves, e.g.
 	// /services/apiexport/{exportCluster}/{exportName}/clusters/{cluster}.
@@ -36,7 +48,10 @@ type NamedVirtualWorkspace struct {
 	// a trailing /{trail...} for the kube-like API path.
 	// The framework.ClusterWildcard, if present, sets the logical cluster.
 	// Virtual workspaces sharing a pattern are tried in order.
+	//
+	// Deprecated: use Routes. A virtual workspace sets either Routes or Patterns.
 	Patterns []string
+
 	framework.VirtualWorkspace
 }
 
