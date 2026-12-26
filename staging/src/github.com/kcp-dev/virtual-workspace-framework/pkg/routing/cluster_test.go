@@ -196,3 +196,74 @@ func TestClusterSegment_AllowMounts(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterNameSegment(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		// index is what the segment looks the name up in, nothing if nil.
+		index   Index
+		value   string
+		wantErr bool
+	}{
+		"logical cluster name": {
+			value: "abc",
+		},
+		"system cluster name": {
+			value: "system:admin",
+		},
+		"cluster wildcard": {
+			value:   "*",
+			wantErr: true,
+		},
+		"workspace path": {
+			value:   "root:org",
+			wantErr: true,
+		},
+		"invalid characters": {
+			value:   "Bad!",
+			wantErr: true,
+		},
+		"parent": {
+			value:   "..",
+			wantErr: true,
+		},
+		"empty": {
+			value:   "",
+			wantErr: true,
+		},
+		"name the index knows": {
+			index: testIndex(t),
+			value: "abc",
+		},
+		"name the index does not know": {
+			index:   testIndex(t),
+			value:   "def",
+			wantErr: true,
+		},
+		"workspace path the index knows": {
+			index:   testIndex(t),
+			value:   "root:org",
+			wantErr: true,
+		},
+		"cluster wildcard with an index": {
+			index:   testIndex(t),
+			value:   "*",
+			wantErr: true,
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, err := ClusterNameSegment(cas.index)(t.Context(), cas.value)
+			if cas.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, t.Context(), ctx, "the context must be left alone")
+		})
+	}
+}
