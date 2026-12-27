@@ -17,7 +17,9 @@ limitations under the License.
 package proxy
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -29,23 +31,32 @@ import (
 
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+
+	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 )
 
-// adminWorkspacePath is the path of the Admin workspace virtual workspace on
-// every shard, serving the aggregated view of all Shard objects.
+// adminWorkspacePath is the path of the Admin workspace virtual workspace,
+// serving the aggregated view of all Shard objects.
 const adminWorkspacePath = "/services/admin"
+
+// localShardsPath is where a shard serves its own Shard object.
+const localShardsPath = "/clusters/system:shard/apis/core.kcp.io/v1alpha1/shards"
+
+// maxShardListBytes bounds what is read of the answer to localShardsPath.
+const maxShardListBytes = 1 << 20
 
 // peerCooldown is how long a peer is skipped after a transport-level
 // failure before it is tried again.
 const peerCooldown = 30 * time.Second
 
-// Peers is the failover set of shard endpoints serving the Admin workspace.
+// Peers is the failover set of endpoints serving the Admin workspace.
 // It consists of two tiers:
 //
-//   - dynamic peers: every discovered shard (UpsertShard/RemoveShard). This
-//     is the primary tier and follows the observed shards, so decommissioned
-//     or moved shards stop receiving traffic.
-//   - seed peers: the endpoints from the peer kubeconfigs. They bootstrap
+//   - dynamic peers: the virtual workspace URL of every discovered shard
+//     (UpsertShard/RemoveShard). This is the primary tier and follows the
+//     observed shards, so decommissioned or moved shards stop receiving traffic.
+//   - seed peers: the shards from the peer kubeconfigs. A seed is asked where
+//     its Admin workspace is served, it is not asked for it. They bootstrap
 //     discovery while no shard has been observed yet, and are a last-resort
 //     fallback when every dynamic peer fails (e.g. a fully stale dynamic set
 //     after a partition). They are never part of the round-robin ring while
@@ -277,9 +288,20 @@ func (rt *peerFailoverRoundTripper) RoundTrip(req *http.Request) (*http.Response
 
 	var lastErr error
 	for _, u := range order {
+		endpoint := u
+		if rt.peers.isSeed(u) {
+			var err error
+			endpoint, err = rt.adminWorkspaceOf(req, u)
+			if err != nil {
+				rt.peers.markFailed(u)
+				lastErr = err
+				continue
+			}
+		}
+
 		r := req.Clone(req.Context())
-		r.URL.Scheme = u.Scheme
-		r.URL.Host = u.Host
+		r.URL.Scheme = endpoint.Scheme
+		r.URL.Host = endpoint.Host
 		r.Host = ""
 
 		resp, err := rt.delegate.RoundTrip(r)
@@ -294,4 +316,63 @@ func (rt *peerFailoverRoundTripper) RoundTrip(req *http.Request) (*http.Response
 		}
 	}
 	return nil, fmt.Errorf("all %d attempted shard peers failed, last error: %w", len(order), lastErr)
+}
+
+// isSeed reports whether u is a shard from the peer kubeconfigs
+// and not the endpoint of a discovered shard.
+func (p *Peers) isSeed(u *url.URL) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, d := range p.dynamic {
+		if d.String() == u.String() {
+			return false
+		}
+	}
+	return slices.ContainsFunc(p.seeds, func(seed *url.URL) bool {
+		return seed.String() == u.String()
+	})
+}
+
+// adminWorkspaceOf asks the seed shard where its Admin workspace is served:
+// the virtual workspace URL of its own Shard object.
+// A shard must never be asked for a virtual workspace it does not serve itself.
+//
+// The request is made with the credentials of req.
+func (rt *peerFailoverRoundTripper) adminWorkspaceOf(req *http.Request, seed *url.URL) (*url.URL, error) {
+	lookup, err := http.NewRequestWithContext(req.Context(), http.MethodGet, seed.JoinPath(localShardsPath).String(), http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	lookup.Header.Set("Accept", "application/json")
+	if authorization := req.Header.Get("Authorization"); authorization != "" {
+		lookup.Header.Set("Authorization", authorization)
+	}
+
+	resp, err := rt.delegate.RoundTrip(lookup)
+	if err != nil {
+		return nil, fmt.Errorf("asking shard %s for its Shard object: %w", seed, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("asking shard %s for its Shard object: %s", seed, resp.Status)
+	}
+
+	var shards corev1alpha1.ShardList
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxShardListBytes)).Decode(&shards); err != nil {
+		return nil, fmt.Errorf("reading the Shard object of shard %s: %w", seed, err)
+	}
+	if len(shards.Items) != 1 {
+		return nil, fmt.Errorf("shard %s has %d Shard objects of its own, expected one", seed, len(shards.Items))
+	}
+
+	endpoint, err := url.Parse(shards.Items[0].Spec.VirtualWorkspaceURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid virtual workspace URL of shard %s: %w", seed, err)
+	}
+	// Only scheme and host of a peer are used.
+	if endpoint.Scheme != "https" || endpoint.Host == "" || (endpoint.Path != "" && endpoint.Path != "/") {
+		return nil, fmt.Errorf("virtual workspace URL %q of shard %s must be an https URL without a path", endpoint, seed)
+	}
+	return endpoint, nil
 }

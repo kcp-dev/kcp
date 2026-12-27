@@ -19,6 +19,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,10 +33,29 @@ import (
 
 type fakeTransport struct {
 	downHosts map[string]bool
-	seen      []string
+	// virtualWorkspaces maps the host of a shard to the virtual workspace URL
+	// in its own Shard object. A shard that is not listed serves them itself.
+	virtualWorkspaces map[string]string
+	// seen are the hosts asked for the Admin workspace.
+	seen []string
+	// asked are the hosts asked for their own Shard object.
+	asked []string
 }
 
 func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == localShardsPath {
+		f.asked = append(f.asked, req.URL.Host)
+		if f.downHosts[req.URL.Host] {
+			return nil, errors.New("connection refused")
+		}
+		virtualWorkspaceURL, ok := f.virtualWorkspaces[req.URL.Host]
+		if !ok {
+			virtualWorkspaceURL = "https://" + req.URL.Host
+		}
+		body := `{"items":[{"spec":{"virtualWorkspaceURL":"` + virtualWorkspaceURL + `"}}]}`
+		return &http.Response{StatusCode: http.StatusOK, Request: req, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+
 	f.seen = append(f.seen, req.URL.Host)
 	if f.downHosts[req.URL.Host] {
 		return nil, errors.New("connection refused")
@@ -92,6 +112,62 @@ func TestPeerFailoverAdvancesOnConnectionError(t *testing.T) {
 	_, err = roundTrip(t, rt)
 	require.NoError(t, err)
 	require.Equal(t, []string{"b:6443"}, transport.seen, "expected a single attempt against b:6443")
+}
+
+// A shard must not be asked for a virtual workspace it does not serve itself:
+// a seed is asked where its Admin workspace is, and that server is asked for it.
+func TestPeerSeedIsAskedForItsVirtualWorkspaceURL(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// virtualWorkspaceURL is what the Shard object of the seed says.
+		virtualWorkspaceURL string
+		// wantHost is the host asked for the Admin workspace, none if empty.
+		wantHost string
+	}{
+		{
+			name:                "virtual workspaces on a server of their own",
+			virtualWorkspaceURL: "https://virtual-workspaces:6443",
+			wantHost:            "virtual-workspaces:6443",
+		},
+		{
+			name:                "virtual workspaces in the shard",
+			virtualWorkspaceURL: "https://seed:6443",
+			wantHost:            "seed:6443",
+		},
+		{
+			name:                "not https",
+			virtualWorkspaceURL: "http://virtual-workspaces:6443",
+		},
+		{
+			name:                "with a path",
+			virtualWorkspaceURL: "https://virtual-workspaces:6443/elsewhere",
+		},
+		{
+			name:                "no URL",
+			virtualWorkspaceURL: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			transport := &fakeTransport{virtualWorkspaces: map[string]string{"seed:6443": tc.virtualWorkspaceURL}}
+			rt := &peerFailoverRoundTripper{delegate: transport, peers: testPeers(t, "https://seed:6443")}
+
+			host, err := roundTrip(t, rt)
+			require.Equal(t, []string{"seed:6443"}, transport.asked, "the seed must be asked for its own Shard object")
+			if tc.wantHost == "" {
+				require.Error(t, err)
+				require.Empty(t, transport.seen, "nobody may be asked for the Admin workspace")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantHost, host)
+		})
+	}
 }
 
 func TestPeerFailoverAllPeersDown(t *testing.T) {
