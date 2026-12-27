@@ -149,10 +149,6 @@ func privateMigrationServerWithRestart(t *testing.T, shardArgs map[string][]stri
 			Path: "/clusters/", Backend: rootURL, BackendServerCA: servingCAFile,
 			ProxyClientCert: proxyCert, ProxyClientKey: proxyKey,
 		},
-		{
-			Path: "/services/admin", Backend: rootURL, BackendServerCA: servingCAFile,
-			ProxyClientCert: proxyCert, ProxyClientKey: proxyKey,
-		},
 	})
 	require.NoError(t, err)
 	mappingFile := filepath.Join(dataDir, "mapping.json")

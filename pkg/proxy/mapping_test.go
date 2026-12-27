@@ -68,6 +68,20 @@ func Test_validateMappings(t *testing.T) {
 			paths:   []string{"/clusters/abc"},
 			wantErr: true,
 		},
+		{
+			name:    "Admin workspace",
+			paths:   []string{"/services/admin"},
+			wantErr: true,
+		},
+		{
+			name:    "path below the Admin workspace",
+			paths:   []string{"/services/admin/clusters/{cluster}"},
+			wantErr: true,
+		},
+		{
+			name:  "virtual workspace whose name starts like the Admin workspace",
+			paths: []string{"/services/administration"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -90,7 +104,7 @@ func Test_validateMappings(t *testing.T) {
 			identity := func(handler http.Handler) http.Handler { return handler }
 			unused := func(string, string, string) (http.RoundTripper, error) { return http.DefaultTransport, nil }
 			require.NotPanics(t, func() {
-				_, err = NewHandler(t.Context(), mappings, newTestIndex(), identity, unused)
+				_, err = NewHandler(t.Context(), mappings, newTestIndex(), identity, unused, testPeers(t))
 			})
 			require.NoError(t, err)
 		})

@@ -196,7 +196,7 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 		return handler
 	}
 
-	handler, err := NewHandler(ctx, mappings, s.IndexController, authenticate, NewTransport)
+	handler, err := NewHandler(ctx, mappings, s.IndexController, authenticate, NewTransport, s.CompletedConfig.Peers)
 	if err != nil {
 		return s, err
 	}

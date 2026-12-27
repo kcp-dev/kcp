@@ -56,6 +56,11 @@ func validateMappings(mappings []types.PathMapping) error {
 		if strings.HasPrefix(path, "/clusters/") {
 			return fmt.Errorf("invalid mapping path %q: paths below /clusters/ are reserved", path)
 		}
+		// The Admin workspace is routed by the front-proxy itself, to the virtual
+		// workspace servers of the shards.
+		if strings.HasPrefix(path+"/", adminWorkspacePath+"/") {
+			return fmt.Errorf("invalid mapping path %q: %s is reserved", path, adminWorkspacePath)
+		}
 
 		wildcards := strings.Count(path, "{")
 		if wildcards == 0 {

@@ -59,6 +59,7 @@ func NewHandler(
 	idx index.Index,
 	authenticate func(http.Handler) http.Handler,
 	newTransport func(clientCert, clientKeyFile, caFile string) (http.RoundTripper, error),
+	peers *Peers,
 ) (http.Handler, error) {
 	logger := klog.FromContext(ctx)
 
@@ -91,6 +92,12 @@ func NewHandler(
 			// credentials may learn that a cluster was migrated.
 			handler := authenticate(withMigration(idx, forwarder))
 			mux.Handle("/clusters/"+clusterWildcard, segments, withResolved(handler))
+
+			admin, err := newForwarder(logger, m, adminWorkspaceTarget, &peerFailoverRoundTripper{delegate: transport, peers: peers})
+			if err != nil {
+				return nil, fmt.Errorf("failed to create the Admin workspace route: %w", err)
+			}
+			mux.Handle(adminWorkspacePath, nil, authenticate(admin))
 			continue
 		}
 
@@ -147,6 +154,20 @@ func newForwarder(
 		}
 		zeroTrust.ServeHTTP(w, req)
 	}), nil
+}
+
+// adminWorkspaceHost stands for the server of the Admin workspace in a target:
+// which one a request goes to is decided when it is sent, see peerFailoverRoundTripper.
+const adminWorkspaceHost = "admin-workspace.invalid"
+
+// adminWorkspaceTarget returns the target of a request for the Admin workspace.
+func adminWorkspaceTarget(req *http.Request) (*url.URL, error) {
+	return &url.URL{
+		Scheme:   "https",
+		Host:     adminWorkspaceHost,
+		Path:     req.URL.Path,
+		RawQuery: req.URL.RawQuery,
+	}, nil
 }
 
 // backendTarget returns the target of a request on the backend of a mapping:

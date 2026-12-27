@@ -153,7 +153,11 @@ func serve(t *testing.T, idx index.Index, caller user.Info, requestURL string) (
 		return recordingTransport{got: &got}, nil
 	}
 
-	handler, err := NewHandler(t.Context(), mappings, idx, authenticate, newTransport)
+	// The virtual workspace server of the one shard that was discovered.
+	peers := testPeers(t, "https://seed.example.io")
+	require.NoError(t, peers.UpsertShard("one", "https://virtual-workspaces.example.io"))
+
+	handler, err := NewHandler(t.Context(), mappings, idx, authenticate, newTransport, peers)
 	require.NoError(t, err)
 
 	// A client that tries to pass for bob in every way a backend could believe.
@@ -232,6 +236,12 @@ func TestNewHandler(t *testing.T) {
 			wantCluster:       &request.Cluster{Name: "abc"},
 			wantShard:         "one",
 			wantWorkspaceType: logicalcluster.NewPath("root:organization"),
+		},
+		{
+			// Never to a shard: a shard must not proxy to a virtual workspace server.
+			name:       "Admin workspace goes to the virtual workspace server of a shard",
+			url:        "/services/admin/clusters/root/apis/core.kcp.io/v1alpha1/shards?limit=5",
+			wantTarget: "https://virtual-workspaces.example.io/services/admin/clusters/root/apis/core.kcp.io/v1alpha1/shards?limit=5",
 		},
 		{
 			name:       "mapping that names no cluster gets none, whatever its path says",
