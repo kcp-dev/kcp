@@ -308,6 +308,31 @@ func TestLookup(t *testing.T) {
 			expectedShard:   "beta",
 			expectedURL:     "https://kcp.dev.local/services/custom-url/proxy",
 		},
+		{
+			name: "a system cluster is found by its name",
+			initialShardsToUpsert: []shardStub{{
+				name: "root",
+				url:  "https://root.kcp.dev",
+			}},
+			initialLogicalClustersToUpsert: map[string][]*corev1alpha1.LogicalCluster{
+				"root": {newLogicalCluster("system:shard")},
+			},
+			targetPath:      logicalcluster.NewPath("system:shard"),
+			expectFound:     true,
+			expectedCluster: "system:shard",
+			expectedShard:   "root",
+		},
+		{
+			name: "an unknown system cluster is not found",
+			initialShardsToUpsert: []shardStub{{
+				name: "root",
+				url:  "https://root.kcp.dev",
+			}},
+			initialLogicalClustersToUpsert: map[string][]*corev1alpha1.LogicalCluster{
+				"root": {newLogicalCluster("system:shard")},
+			},
+			targetPath: logicalcluster.NewPath("system:unknown"),
+		},
 	}
 
 	for _, scenario := range scenarios {

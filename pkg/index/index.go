@@ -561,6 +561,10 @@ func (c *State) DeleteShard(shardName string) {
 
 func (c *State) Lookup(path logicalcluster.Path) (Result, bool) {
 	segments := strings.Split(path.String(), ":")
+	// system:<x> is the name of a logical cluster, not a workspace below system.
+	if name, isName := path.Name(); isName {
+		segments = []string{name.String()}
+	}
 
 	for _, rewriter := range c.rewriters {
 		segments = rewriter(segments)
