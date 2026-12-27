@@ -567,6 +567,9 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		authorizerWithAudit := authorization.WithAuditLogging("request.auth.kcp.io", genericConfig.Authorization.Authorizer)
 		genericConfig.Authorization.Authorizer = authorizerWithAudit
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromAuthzToCompletion(apiHandler, genericConfig)
+		// A caller that may not enter a workspace gets the answer of a workspace
+		// that does not exist, also from the authorization.
+		apiHandler = kcpfilters.WithUniformEntryRefusal(apiHandler, authorizerWithoutAudit)
 		// reset authorizer chain with audit logging disabled.
 		genericConfig.Authorization.Authorizer = authorizerWithoutAudit
 
