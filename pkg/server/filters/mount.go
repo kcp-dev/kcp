@@ -18,7 +18,6 @@ package filters
 
 import (
 	"context"
-	"net/http"
 	"net/url"
 
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -53,19 +52,4 @@ func WithMountTarget(parent context.Context, target *MountTarget) context.Contex
 func MountTargetFrom(ctx context.Context) *MountTarget {
 	target, _ := ctx.Value(mountTargetContextKey).(*MountTarget)
 	return target
-}
-
-// WithMountBypass sends requests for mounted workspaces straight into chain
-// and everything else through mux. The mux in front of the shard's handler
-// chain registers path prefixes (e.g. /services/ for the embedded virtual
-// workspace server) that must not capture a request whose remaining path, after
-// the mounted workspace prefix was stripped, happens to start with one of them.
-func WithMountBypass(mux, chain http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if MountTargetFrom(req.Context()) != nil {
-			chain.ServeHTTP(w, req)
-			return
-		}
-		mux.ServeHTTP(w, req)
-	})
 }

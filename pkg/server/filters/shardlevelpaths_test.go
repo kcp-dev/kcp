@@ -148,26 +148,3 @@ func TestWithShardLevelPaths_MountPassesThrough(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code)
 	require.True(t, nextCalled, "a shard-level path on a mounted workspace belongs to the mount target")
 }
-
-func TestWithMountBypass(t *testing.T) {
-	t.Parallel()
-
-	var muxCalled, chainCalled bool
-	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { muxCalled = true })
-	chain := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { chainCalled = true })
-	h := WithMountBypass(mux, chain)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/services/foo", http.NoBody)
-	h.ServeHTTP(httptest.NewRecorder(), req)
-	require.True(t, muxCalled, "non-mount requests go through the mux")
-	require.False(t, chainCalled)
-
-	muxCalled, chainCalled = false, false
-	target, err := url.Parse("https://mount.example.com")
-	require.NoError(t, err)
-	ctx := WithMountTarget(t.Context(), &MountTarget{URL: target, Workspace: logicalcluster.NewPath("root:mnt"), ParentCluster: core.RootCluster})
-	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/services/foo", http.NoBody)
-	h.ServeHTTP(httptest.NewRecorder(), req)
-	require.True(t, chainCalled, "mount requests bypass the mux, even when the remaining path matches a registered prefix")
-	require.False(t, muxCalled)
-}
