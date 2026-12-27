@@ -184,16 +184,11 @@ func (r localRoutingIndex) Lookup(path logicalcluster.Path) (routing.Result, boo
 			return index.ResolveMount(r.index, path, result)
 		}
 		if result.Shard == r.shard {
-			resolved := routing.Result{
+			return routing.Result{
 				Cluster: result.Cluster,
 				Shard:   result.Shard,
-			}
-			// The workspace authentication of a shard is only for requests by
-			// workspace path; those by name come from a front-proxy that did it.
-			if _, isName := path.Name(); !isName {
-				resolved.Type = result.Type
-			}
-			return resolved, true
+				Type:    result.Type,
+			}, true
 		}
 	}
 	if name, isName := path.Name(); isName {

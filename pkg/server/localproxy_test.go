@@ -410,10 +410,9 @@ func Test_localRoutingIndex_Lookup(t *testing.T) {
 			want: &routing.Result{Cluster: "abc", Shard: "here", Type: logicalcluster.NewPath("root:organization")},
 		},
 		{
-			// The workspace authentication of a shard is only for requests by workspace path.
 			name: "cluster name on the shard",
 			path: "abc",
-			want: &routing.Result{Cluster: "abc", Shard: "here"},
+			want: &routing.Result{Cluster: "abc", Shard: "here", Type: logicalcluster.NewPath("root:organization")},
 		},
 		{
 			name: "unknown workspace path",
