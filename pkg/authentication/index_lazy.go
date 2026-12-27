@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	authenticatorunion "k8s.io/apiserver/pkg/authentication/request/union"
 	"k8s.io/client-go/tools/cache"
@@ -187,6 +188,10 @@ func (idx *lazyIndex) buildUnionAuthenticator(clusterPath logicalcluster.Path, w
 		idx.localWSTIndexer, idx.cacheWSTIndexer,
 		clusterPath, wstName,
 	)
+	// A WorkspaceType that does not exist configures no authentication.
+	if apierrors.IsNotFound(err) {
+		return authenticatorState{}, errCauseEmpty
+	}
 	if err != nil {
 		return authenticatorState{}, err
 	}
