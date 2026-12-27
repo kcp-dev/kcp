@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/munnerz/goautoneg"
@@ -34,7 +33,6 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
 
-	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/core"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	corev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/core/v1alpha1"
@@ -87,94 +85,6 @@ func WithAuditEventClusterAnnotation(handler http.Handler, kcpClusterClient core
 
 		handler.ServeHTTP(w, req)
 	}
-}
-
-// WithClusterScope reads a cluster name from the URL path and puts it into the context.
-// It also trims "/clusters/" prefix from the URL.
-func WithClusterScope(apiHandler http.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		cl, err := request.ValidClusterFrom(req.Context())
-		if err == nil {
-			// This is a failsafe - this should not happen.
-			// If a cluste is already set in the request context it
-			// should not be present in the URL path.
-			responsewriters.ErrorNegotiated(
-				apierrors.NewBadRequest(
-					fmt.Sprintf("found cluster %q in the request context, when trying to read cluster from URL", cl.Name.String()),
-				),
-				errorCodecs, schema.GroupVersion{},
-				w, req)
-			return
-		}
-
-		path, newURL, found, err := ClusterPathFromAndStrip(req)
-		if err != nil {
-			responsewriters.ErrorNegotiated(
-				apierrors.NewBadRequest(err.Error()),
-				errorCodecs, schema.GroupVersion{}, w, req,
-			)
-			return
-		}
-		if found {
-			req.URL = newURL
-		}
-
-		var cluster request.Cluster
-
-		// This is necessary so wildcard (cross-cluster) partial metadata requests can succeed. The storage layer needs
-		// to know if a request is for partial metadata to be able to extract the cluster name from storage keys
-		// properly.
-		cluster.PartialMetadataRequest = IsPartialMetadataRequest(req.Context())
-
-		switch {
-		case path == logicalcluster.Wildcard:
-			// HACK: just a workaround for testing
-			cluster.Wildcard = true
-		case !path.Empty():
-			if !path.IsValid() {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewBadRequest(fmt.Sprintf("invalid cluster: %q does not match the regex", path)),
-					errorCodecs, schema.GroupVersion{},
-					w, req)
-				return
-			}
-			if name, ok := path.Name(); !ok {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewBadRequest(fmt.Sprintf("invalid cluster: %q is not a logical cluster name", path)),
-					errorCodecs, schema.GroupVersion{},
-					w, req)
-				return
-			} else {
-				cluster.Name = name
-			}
-		}
-
-		ctx := request.WithCluster(req.Context(), cluster)
-		apiHandler.ServeHTTP(w, req.WithContext(ctx))
-	}
-}
-
-// ClusterPathFromAndStrip parses the request for a logical cluster path, returns it if found
-// and strips it from the request URL path.
-func ClusterPathFromAndStrip(req *http.Request) (logicalcluster.Path, *url.URL, bool, error) {
-	if reqPath := req.URL.Path; strings.HasPrefix(reqPath, "/clusters/") {
-		reqPath = strings.TrimPrefix(reqPath, "/clusters/")
-
-		i := strings.Index(reqPath, "/")
-		if i == -1 {
-			reqPath += "/"
-			i = len(reqPath) - 1
-		}
-		path, reqPath := logicalcluster.NewPath(reqPath[:i]), reqPath[i:]
-		req.URL.Path = reqPath
-		newURL, err := url.Parse(req.URL.String())
-		if err != nil {
-			return logicalcluster.Path{}, nil, false, fmt.Errorf("unable to resolve %s, err %w", req.URL.Path, err)
-		}
-		return path, newURL, true, nil
-	}
-
-	return logicalcluster.Path{}, req.URL, false, nil
 }
 
 // WithClusterNameShapeInvariant verifies that, once some upstream handler has

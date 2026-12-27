@@ -203,8 +203,8 @@ func (r localRoutingIndex) Lookup(path logicalcluster.Path) (routing.Result, boo
 	return routing.Result{}, false
 }
 
-// withResolvedCluster hands a request for a cluster to handler
-// with what the handler chain reads of the resolved cluster.
+// withResolvedCluster hands a request for a cluster to handler,
+// unless it asks for something a mount cannot do.
 func withResolvedCluster(handler http.Handler) http.Handler {
 	forbidden := routing.Forbidden()
 
@@ -219,8 +219,7 @@ func withResolvedCluster(handler http.Handler) http.Handler {
 			return
 		}
 
-		ctx = proxy.WithWorkspaceType(ctx, routing.WorkspaceTypeFrom(ctx))
-		handler.ServeHTTP(w, req.WithContext(ctx))
+		handler.ServeHTTP(w, req)
 	})
 }
 

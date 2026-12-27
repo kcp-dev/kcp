@@ -35,7 +35,6 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/index"
 	"github.com/kcp-dev/kcp/pkg/index/indextest"
-	"github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
@@ -228,7 +227,7 @@ func TestWithLocalProxy(t *testing.T) {
 				called = true
 				gotPath = req.URL.Path
 				gotCluster = request.ClusterFrom(req.Context())
-				gotWorkspaceType = proxy.WorkspaceTypeFrom(req.Context())
+				gotWorkspaceType = routing.WorkspaceTypeFrom(req.Context())
 			})
 			h, err := WithLocalProxy(downstream, "test-shard", "", newIndex(), !tc.withoutServices)
 			require.NoError(t, err)
