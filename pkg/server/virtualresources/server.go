@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"strings"
 
@@ -47,6 +46,7 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	cachev1alpha1 "github.com/kcp-dev/sdk/apis/cache/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing/forward"
 
 	cacheclient "github.com/kcp-dev/kcp/pkg/cache/client"
 	"github.com/kcp-dev/kcp/pkg/cache/client/shard"
@@ -54,7 +54,6 @@ import (
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/mounts"
-	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 	"github.com/kcp-dev/kcp/pkg/reconciler/cache/apiexportreference"
 	"github.com/kcp-dev/kcp/pkg/reconciler/cache/clustercachedresources"
 	"github.com/kcp-dev/kcp/pkg/reconciler/dynamicrestmapper"
@@ -336,7 +335,7 @@ func (s *Server) handleResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vrHandler, err := newVirtualResourceHandler(klog.FromContext(ctx), s.Extra.VWClientConfig, vrEndpointURL, clusterNameOrWildcard.String(), inboundHops)
+	vrHandler, err := newVirtualResourceHandler(klog.FromContext(ctx), s.Extra.VWClientConfig, vrEndpointURL, clusterNameOrWildcard.String())
 	if err != nil {
 		utilruntime.HandleError(err)
 		responsewriters.ErrorNegotiated(
@@ -480,7 +479,10 @@ func (s *Server) getAPIBindingForRequest(
 	return nil, nil
 }
 
-func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clusterNameOrWildcard string, inboundHops int) (http.Handler, error) {
+func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clusterNameOrWildcard string) (http.Handler, error) {
+	// TODO: this builds a forwarder and looks up a transport per request. It should
+	// be one forwarder of the server that resolves the target per request.
+	//
 	// The endpoint is read from an object its owner can write and receives the identity of the caller.
 	vwEndpoint, err := mounts.ValidateURL(vwURL)
 	if err != nil {
@@ -501,31 +503,18 @@ func newVirtualResourceHandler(logger klog.Logger, cfg *rest.Config, vwURL, clus
 		return nil, err
 	}
 
-	proxy := &httputil.ReverseProxy{
-		Transport: tr,
-		ErrorLog:  logging.NewReverseProxyErrorLog(logger),
-		Rewrite: func(r *httputil.ProxyRequest) {
-			r.SetURL(scopedURL)
-			// The caller's credential is for this shard and stops here. The
-			// endpoint learns who asked from the identity headers below, and
-			// authenticates the shard by the certificate the transport presents.
-			r.Out.Header.Del("Authorization")
-			hops.Set(r.Out.Header, inboundHops+1)
-			// Say who asked.
-			//
-			// The connection authenticates as this shard forwarding a request
-			// (see endpointslice.NewClientConfig), so without this a provider's backend
-			// is told the forwarder's identity rather than the user's. It should
-			// believe these headers only over a connection presenting the
-			// forwarder's client certificate. kcp's own virtual workspaces go by
-			// that certificate alone: this shard has authorized the caller.
-			//
-			// Stamping strips any inbound copies first, so a client cannot assert
-			// an identity by setting the headers itself.
-			user, _ := genericapirequest.UserFrom(r.Out.Context())
-			authheaders.Default().Stamp(r.Out.Header, user)
+	return forward.NewRequestHeader(forward.RequestHeaderOptions{
+		Options: forward.Options{
+			Target: func(req *http.Request) (*url.URL, error) {
+				target := *scopedURL
+				target.Path = strings.TrimSuffix(scopedURL.Path, "/") + req.URL.Path
+				target.RawPath = ""
+				target.RawQuery = req.URL.RawQuery
+				return &target, nil
+			},
+			Transport:      tr,
+			AllowedHeaders: forward.SafeAllowedHeaders(),
+			ErrorLog:       logging.NewReverseProxyErrorLog(logger),
 		},
-	}
-
-	return proxy, nil
+	})
 }

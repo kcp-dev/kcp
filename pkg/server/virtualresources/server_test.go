@@ -19,7 +19,6 @@ package virtualresources
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"strings"
 	"testing"
 
@@ -33,24 +32,34 @@ import (
 	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 )
 
-// forward runs a request through the proxy's rewrite and returns the headers
-// the virtual workspace would see.
-func forward(t *testing.T, req *http.Request) http.Header {
+// recordingTransport records the request it is given instead of sending it.
+type recordingTransport struct {
+	got *http.Request
+}
+
+func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.got = req
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       http.NoBody,
+		Request:    req,
+	}, nil
+}
+
+// serveVirtualResource sends req through the handler for a virtual resource
+// and returns the answer and the request the virtual workspace got, nil if it got none.
+func serveVirtualResource(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, *http.Request) {
 	t.Helper()
 
-	handler, err := newVirtualResourceHandler(klog.Background(), &rest.Config{Host: "https://vw.example.com"},
-		"https://vw.example.com/services/ephemeral/cluster/export", "cluster", 0)
+	transport := &recordingTransport{}
+	cfg := &rest.Config{Host: "https://vw.example.com", Transport: transport}
+	handler, err := newVirtualResourceHandler(klog.Background(), cfg, "https://vw.example.com/services/ephemeral/cluster/export", "cluster")
 	require.NoError(t, err)
 
-	proxy, ok := handler.(*httputil.ReverseProxy)
-	require.True(t, ok, "the handler is expected to be a reverse proxy")
-
-	// The outbound request starts as a copy of the inbound one, as it does in
-	// ReverseProxy.ServeHTTP, so anything the client sent is there to be stripped.
-	outbound := req.Clone(req.Context())
-	proxy.Rewrite(&httputil.ProxyRequest{In: req, Out: outbound})
-
-	return outbound.Header
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec, transport.got
 }
 
 // The virtual workspace authorizes whoever these headers name, and asking a
@@ -66,8 +75,12 @@ func TestForwardsTheCallersIdentity(t *testing.T) {
 	})
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://shard.example.com/apis/s3.dev/v1alpha1/bucketinfos", http.NoBody)
 
-	header := forward(t, req)
+	rec, got := serveVirtualResource(t, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, got, "the request must reach the virtual workspace")
+	header := got.Header
 
+	require.Equal(t, "https://vw.example.com/services/ephemeral/cluster/export/clusters/cluster/apis/s3.dev/v1alpha1/bucketinfos", got.URL.String())
 	require.Equal(t, "alice", header.Get(authheaders.DefaultUserHeader))
 	require.Equal(t, []string{"team-a", "system:authenticated"}, header.Values(authheaders.DefaultGroupHeader))
 	require.Equal(t, []string{"cluster:root"},
@@ -87,7 +100,10 @@ func TestStripsClientSuppliedIdentity(t *testing.T) {
 	req.Header.Add(authheaders.DefaultGroupHeader, "system:masters")
 	req.Header.Set(authheaders.DefaultExtraHeaderPrefix+"smuggled", "yes")
 
-	header := forward(t, req)
+	rec, got := serveVirtualResource(t, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, got, "the request must reach the virtual workspace")
+	header := got.Header
 
 	require.Equal(t, "alice", header.Get(authheaders.DefaultUserHeader))
 	require.Empty(t, header.Values(authheaders.DefaultGroupHeader),
@@ -95,17 +111,18 @@ func TestStripsClientSuppliedIdentity(t *testing.T) {
 	require.Empty(t, header.Values(authheaders.DefaultExtraHeaderPrefix+"smuggled"))
 }
 
-// An unauthenticated request should not reach here, but if one does the headers
-// must be cleared rather than passed through.
-func TestStripsIdentityWhenThereIsNone(t *testing.T) {
+// An unauthenticated request should not reach here. If one does it must not
+// be forwarded: the virtual workspace would take the shard for the caller.
+func TestRejectsRequestWithoutCaller(t *testing.T) {
 	t.Parallel()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://shard.example.com/apis/s3.dev/v1alpha1/bucketinfos", http.NoBody)
 	req.Header.Set(authheaders.DefaultUserHeader, "nobody")
 
-	header := forward(t, req)
+	rec, got := serveVirtualResource(t, req)
 
-	require.Empty(t, header.Values(authheaders.DefaultUserHeader))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Nil(t, got, "the request must not reach the virtual workspace")
 }
 
 // The caller's credential authenticated them to this shard. It is not passed
@@ -113,12 +130,15 @@ func TestStripsIdentityWhenThereIsNone(t *testing.T) {
 func TestDoesNotForwardTheCallersCredential(t *testing.T) {
 	t.Parallel()
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/cluster/apis/example.dev/v1/widgets", http.NoBody)
+	ctx := genericapirequest.WithUser(t.Context(), &user.DefaultInfo{Name: "alice"})
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/clusters/cluster/apis/example.dev/v1/widgets", http.NoBody)
 	req.Header.Set("Authorization", "Bearer the-callers-token")
 
-	header := forward(t, req)
+	rec, got := serveVirtualResource(t, req)
 
-	require.Empty(t, header.Get("Authorization"))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, got, "the request must reach the virtual workspace")
+	require.Empty(t, got.Header.Get("Authorization"))
 }
 
 // The endpoint is chosen by the owner of an APIExport. Whatever it is, the
@@ -170,22 +190,21 @@ func Test_newVirtualResourceHandler(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
 
-			handler, err := newVirtualResourceHandler(klog.Background(), &rest.Config{}, cas.endpointURL, "consumer", 0)
+			transport := &recordingTransport{}
+			handler, err := newVirtualResourceHandler(klog.Background(), &rest.Config{Transport: transport}, cas.endpointURL, "consumer")
 			if cas.expectedURL == "" {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 
-			proxy, ok := handler.(*httputil.ReverseProxy)
-			require.True(t, ok, "the handler is expected to be a reverse proxy")
+			ctx := genericapirequest.WithUser(t.Context(), &user.DefaultInfo{Name: "alice"})
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://shard.example.com/apis/s3.dev/v1alpha1/bucketinfos?watch=true", http.NoBody)
+			handler.ServeHTTP(httptest.NewRecorder(), req)
 
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://shard.example.com/apis/s3.dev/v1alpha1/bucketinfos?watch=true", http.NoBody)
-			outbound := req.Clone(req.Context())
-			proxy.Rewrite(&httputil.ProxyRequest{In: req, Out: outbound})
-
-			require.Equal(t, cas.expectedURL, outbound.URL.String())
-			require.True(t, strings.HasPrefix(outbound.URL.Path, "/"), "the request target must be an absolute path, got %q", outbound.URL.Path)
+			require.NotNil(t, transport.got, "the request must reach the endpoint")
+			require.Equal(t, cas.expectedURL, transport.got.URL.String())
+			require.True(t, strings.HasPrefix(transport.got.URL.Path, "/"), "the request target must be an absolute path, got %q", transport.got.URL.Path)
 		})
 	}
 }
