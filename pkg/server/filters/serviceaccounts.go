@@ -24,6 +24,8 @@ import (
 	"gopkg.in/go-jose/go-jose.v2/jwt"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/kcp-dev/logicalcluster/v3"
 )
 
 // WithInClusterServiceAccountRequestRewrite adds the /clusters/<clusterName> prefix to the request path if the request comes
@@ -74,6 +76,17 @@ func WithInClusterServiceAccountRequestRewrite(handler http.Handler) http.Handle
 				handler.ServeHTTP(w, req)
 				return
 			}
+		}
+
+		// The token is not verified at this point, so the claim is only
+		// used if it is a valid cluster name.
+		// The token will still be authenticated and authorized in the
+		// next layers, this is just to prevent a crafted malformed
+		// cluster name from affecting routing decisions.
+		clusterPath := logicalcluster.NewPath(clusterName)
+		if _, isName := clusterPath.Name(); !clusterPath.IsValid() || !isName || clusterPath == logicalcluster.Wildcard {
+			handler.ServeHTTP(w, req)
+			return
 		}
 
 		req.URL.Path = path.Join("/clusters", clusterName, req.URL.Path)
