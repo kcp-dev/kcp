@@ -44,6 +44,7 @@ import (
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/authentication"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
@@ -231,7 +232,12 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 	mux.Handle("/metrics", withMetricsAuthorization(legacyregistry.Handler(), c.AuthenticationInfo.Authenticator, newMetricsGroupAuthorizer(), requestInfoFactory))
 
 	mux.Handle("/", handler)
-	s.Handler = mux
+
+	// http.ServeMux answers a path that is not clean with a redirect,
+	// instead use a routing mux that responds for 403.
+	plain := routing.NewMux(routing.MuxOptions{})
+	plain.Handle("/", nil, mux)
+	s.Handler = plain
 
 	return s, nil
 }
