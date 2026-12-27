@@ -39,7 +39,6 @@ import (
 	"github.com/kcp-dev/kcp/pkg/index"
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/proxy/metrics"
-	kcpproxy "github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
@@ -221,15 +220,11 @@ func shardTarget(idx index.Index) func(*http.Request) (*url.URL, error) {
 	}
 }
 
-// withResolved copies the shard and the workspace type of the resolved cluster
-// into the context of pkg/server/proxy, where the metrics and the workspace
-// authentication still read them.
+// withResolved tells the metrics the shard of the resolved cluster.
 func withResolved(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		ctx := req.Context()
-		ctx = kcpproxy.WithShardName(ctx, routing.ShardFrom(ctx))
-		ctx = kcpproxy.WithWorkspaceType(ctx, routing.WorkspaceTypeFrom(ctx))
-		handler.ServeHTTP(w, req.WithContext(ctx))
+		metrics.SetShard(req.Context(), routing.ShardFrom(req.Context()))
+		handler.ServeHTTP(w, req)
 	})
 }
 

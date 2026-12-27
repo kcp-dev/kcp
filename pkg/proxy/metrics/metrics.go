@@ -32,8 +32,9 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 	"k8s.io/klog/v2"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
+
 	"github.com/kcp-dev/kcp/pkg/logging"
-	"github.com/kcp-dev/kcp/pkg/server/proxy"
 )
 
 // TLS error type constants for categorization.
@@ -50,17 +51,15 @@ const (
 func WithLatencyTracking(delegate http.Handler) http.Handler {
 	instrumented := promhttp.InstrumentHandlerDuration(requestLatencies.HistogramVec, delegate,
 		promhttp.WithLabelFromCtx("shard", func(ctx context.Context) string {
-			if holder := proxy.ShardNameHolderFrom(ctx); holder != nil {
-				return holder.Name
-			}
-			return ""
+			_, holder := withShardHolder(ctx)
+			return holder.name
 		}),
 	)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Store a holder in context that inner handlers update with the shard name,
 		// so the label can be resolved after they return. Requests handled locally
 		// by the front-proxy (e.g., /metrics, /readyz) keep an empty shard.
-		ctx, _ := proxy.WithShardNameHolder(r.Context())
+		ctx, _ := withShardHolder(r.Context())
 		instrumented.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -175,7 +174,7 @@ func NewProxyErrorHandler() func(http.ResponseWriter, *http.Request, error) {
 		}
 
 		if isTLSError(err) {
-			shardName := proxy.ShardNameFrom(r.Context())
+			shardName := routing.ShardFrom(r.Context())
 			if shardName == "" {
 				shardName = "unknown"
 			}
@@ -235,7 +234,7 @@ func WithBodyTracking(delegate http.Handler) http.Handler {
 		// Store a holder in context that inner handlers can update with the shard name.
 		// This is necessary because inner handlers may create new request objects
 		// with WithContext(), and we need to access the shard name after they return.
-		ctx, holder := proxy.WithShardNameHolder(r.Context())
+		ctx, holder := withShardHolder(r.Context())
 		r = r.WithContext(ctx)
 
 		delegate.ServeHTTP(wrappedWriter, r)
@@ -243,7 +242,7 @@ func WithBodyTracking(delegate http.Handler) http.Handler {
 		// Only record metrics for requests that were routed to a backend shard.
 		// Requests handled locally by the front-proxy (e.g., /metrics, /readyz)
 		// won't have a shard name set.
-		shardName := holder.Name
+		shardName := holder.name
 		if shardName == "" {
 			return
 		}

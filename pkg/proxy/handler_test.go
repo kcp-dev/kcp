@@ -27,10 +27,10 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/kcp-dev/logicalcluster/v3"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/index"
 	"github.com/kcp-dev/kcp/pkg/index/indextest"
-	kcpproxy "github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
@@ -141,8 +141,8 @@ func serve(t *testing.T, idx index.Index, caller user.Info, requestURL string) (
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ctx := req.Context()
 			got.cluster = request.ClusterFrom(ctx)
-			got.shard = kcpproxy.ShardNameFrom(ctx)
-			got.workspaceType = kcpproxy.WorkspaceTypeFrom(ctx)
+			got.shard = routing.ShardFrom(ctx)
+			got.workspaceType = routing.WorkspaceTypeFrom(ctx)
 			if caller != nil {
 				req = req.WithContext(request.WithUser(ctx, caller))
 			}
