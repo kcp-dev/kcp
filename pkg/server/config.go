@@ -674,6 +674,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		apiHandler = kcpfilters.WithImpersonationScoping(apiHandler)
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromImpersonationToAuthz(apiHandler, genericConfig)
 		apiHandler = kcpfilters.WithImpersonationGatekeeper(apiHandler)
+		apiHandler = kcpfilters.WithRejectUnknownCluster(apiHandler)
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromStartToBeforeImpersonation(apiHandler, genericConfig)
 		// Must wrap the whole generic chain: an identity left in the path reaches the authorizers as part of the resource.
 		apiHandler = kcpfilters.WithResourceIdentity(apiHandler, genericConfig.RequestInfoResolver)

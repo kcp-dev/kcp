@@ -20,15 +20,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"k8s.io/apiserver/pkg/endpoints/request"
-
-	"github.com/kcp-dev/logicalcluster/v3"
-	"github.com/kcp-dev/sdk/apis/core"
 )
 
 // What the shard serves below /services/ must only answer a request that is
@@ -67,16 +63,7 @@ func TestWithScopedBypass(t *testing.T) {
 		},
 		{
 			name: "mounted workspace",
-			ctx: func(t *testing.T) context.Context {
-				t.Helper()
-				target, err := url.Parse("https://mount.example.com")
-				require.NoError(t, err)
-				return WithMountTarget(t.Context(), &MountTarget{
-					URL:           target,
-					Workspace:     logicalcluster.NewPath("root:mnt"),
-					ParentCluster: core.RootCluster,
-				})
-			},
+			ctx:  withMount,
 		},
 	}
 

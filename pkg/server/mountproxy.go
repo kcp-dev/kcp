@@ -38,10 +38,10 @@ import (
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
-	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
 
 const (
@@ -117,7 +117,7 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		target := filters.MountTargetFrom(req.Context())
+		target := routing.MountFrom(req.Context())
 		if target == nil {
 			apiHandler.ServeHTTP(w, req)
 			return

@@ -18,7 +18,6 @@ package server
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -27,9 +26,6 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/component-base/metrics/legacyregistry"
@@ -40,13 +36,15 @@ import (
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	corev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/core/v1alpha1"
 	tenancyv1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/tenancy/v1alpha1"
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
+	"github.com/kcp-dev/kcp/pkg/authorization/shardpaths"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/index"
 	indexrewriters "github.com/kcp-dev/kcp/pkg/index/rewriters"
 	"github.com/kcp-dev/kcp/pkg/logging"
-	"github.com/kcp-dev/kcp/pkg/mounts"
 	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 	"github.com/kcp-dev/kcp/pkg/server/filters"
 	"github.com/kcp-dev/kcp/pkg/server/proxy"
@@ -104,168 +102,54 @@ func newLocalClusterIndex(
 	return indexState
 }
 
-// WithLocalProxy returns a handler with a local-only mini-front-proxy. It is
-// able to translate logical clusters with the data on the local shard. This is
-// mainly interesting for standalone mode, without a real front-proxy in-front.
+// unscopedPaths are the paths the shard serves, with everything below them, without a logical cluster.
+var unscopedPaths = append([]string{
+	"/healthz",
+	"/livez",
+	"/readyz",
+	"/version",
+	// The virtual workspaces a shard serves in-process.
+	// TODO(ntnn): A shard shouldn't serve any VWs unless virtual-workspaces runs in process.
+	"/services",
+}, shardpaths.Paths.UnsortedList()...)
+
+// WithLocalProxy returns a handler that resolves the logical cluster of a
+// request with the data on the local shard, as a front-proxy would for all shards.
+// This is mainly interesting for standalone mode, without a real front-proxy in-front.
+//
+// It serves /clusters/<cluster>, the unscoped paths, and rejects everything else with 403,
+// as it does a cluster it cannot resolve.
+// A logical cluster name the index does not know passes, see WithRejectUnknownCluster.
 //
 // Requests for mounted workspaces are not forwarded here: this handler runs in
-// front of the shard's authentication filter. It only resolves the mount
-// target and stores it in the request context, and WithMountProxy forwards the
-// request once it has been authenticated, audited and flow-controlled.
+// front of the shard's authentication filter. It only resolves the mount, and
+// WithMountProxy forwards the request once it has been authenticated, audited
+// and flow-controlled.
 func WithLocalProxy(
 	handler http.Handler,
 	shardName, additionalMappingsFile string,
 	clusterIndex *index.State,
 ) (http.Handler, error) {
-	defaultHandlerFunc := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		ctx := req.Context()
-		logger := klog.FromContext(ctx)
+	cluster := filters.WithPartialMetadata(routing.ClusterSegment(routing.ClusterOptions{
+		Index:         localRoutingIndex{index: clusterIndex, shard: shardName},
+		AllowWildcard: true,
+		AllowMounts:   true,
+	}))
 
-		path, newURL, foundInIndex, err := filters.ClusterPathFromAndStrip(req)
-		if err != nil {
-			responsewriters.ErrorNegotiated(
-				apierrors.NewBadRequest(err.Error()),
-				errorCodecs, schema.GroupVersion{}, w, req,
-			)
-			return
-		}
-		if foundInIndex {
-			req.URL = newURL
-		}
-
-		cluster := request.Cluster{
-			PartialMetadataRequest: filters.IsPartialMetadataRequest(req.Context()),
-			Wildcard:               path == logicalcluster.Wildcard,
-		}
-
-		if path.Empty() || cluster.Wildcard {
-			ctx := request.WithCluster(req.Context(), cluster)
-			handler.ServeHTTP(w, req.WithContext(ctx))
-			return
-		}
-
-		if !path.IsValid() {
-			responsewriters.ErrorNegotiated(
-				apierrors.NewBadRequest(fmt.Sprintf("invalid cluster: %q does not match the regex", path)),
-				errorCodecs, schema.GroupVersion{},
-				w, req)
-			return
-		}
-
-		// here, we have a real path we have to translate to get a logical cluster name
-
-		// first pure names
-		if name, isName := path.Name(); isName {
-			cluster.Name = name
-			handler.ServeHTTP(w, req.WithContext(request.WithCluster(ctx, cluster)))
-			return
-		}
-
-		// lookup in our local, potentially partial index
-		r, found := clusterIndex.Lookup(path)
-		if found && r.ErrorCode != 0 {
-			// return code if set.
-			// TODO(mjudeikis): Would be nice to have a way to return a custom error message.
-			http.Error(w, "Not available.", r.ErrorCode)
-			return
-		}
-		if found && r.Shard != shardName && r.URL == "" {
-			logger.WithValues("cluster", cluster.Name, "requestedShard", r.Shard, "actualShard", shardName).Info("cluster is not on this shard, but on another")
-
-			w.Header().Set("Retry-After", fmt.Sprintf("%d", 1))
-			http.Error(w, "Not found on this shard", http.StatusTooManyRequests)
-			return
-		}
-
-		if r.URL != "" {
-			// The request is for a mounted workspace. Resolve the target here, but
-			// leave the forwarding to WithMountProxy behind authentication.
-			target, err := mounts.ValidateURL(r.URL)
-			if err != nil {
-				logger.WithValues("path", path, "url", r.URL).Error(err, "mount target URL is invalid")
-				responsewriters.ErrorNegotiated(
-					apierrors.NewServiceUnavailable(fmt.Sprintf("the mount target of workspace %q is invalid", path.String())),
-					errorCodecs, schema.GroupVersion{}, w, req,
-				)
-				return
-			}
-
-			// Impersonation needs a logical cluster to authorize against, which a
-			// mount does not have. Reject it explicitly instead of letting the
-			// impersonation filters fail in less obvious ways.
-			if impersonation.HasHeaders(req.Header) {
-				responsewriters.ErrorNegotiated(
-					apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("impersonation is not supported for mounted workspaces")),
-					errorCodecs, schema.GroupVersion{}, w, req,
-				)
-				return
-			}
-
-			// The mount is described by a Workspace object in the parent workspace,
-			// which WithMountProxy authorizes access against.
-			parentPath, _ := path.Split()
-			parent, found := clusterIndex.Lookup(parentPath)
-			if !found || parent.Cluster.Empty() {
-				logger.WithValues("path", path, "parent", parentPath).V(4).Info("parent of mounted workspace not found on this shard")
-				responsewriters.ErrorNegotiated(
-					apierrors.NewNotFound(
-						schema.GroupResource{Group: tenancyv1alpha1.SchemeGroupVersion.Group, Resource: "workspaces"},
-						path.String(),
-					),
-					errorCodecs, schema.GroupVersion{}, w, req,
-				)
-				return
-			}
-
-			logger.WithValues("from", path, "to", target.Scheme+"://"+target.Host).V(4).Info("resolved mounted workspace")
-			ctx := filters.WithMountTarget(ctx, &filters.MountTarget{
-				URL:           target,
-				Workspace:     path,
-				ParentCluster: parent.Cluster,
-			})
-			handler.ServeHTTP(w, req.WithContext(ctx))
-			return
-		}
-
-		// if this is a non-path request, there is nothing to lookup
-		clusterName, isName := path.Name()
-
-		if !isName && !found {
-			// The request targets a workspace path (e.g. root:internal-cluster)
-			// that we cannot resolve to a logical cluster on this shard. Do NOT
-			// forward with the raw path stuffed into cluster.Name: the storage
-			// key builder (NoNamespaceKeyRootFunc) would serialize it into the
-			// etcd key as if it were a real logical cluster name, producing
-			// orphaned rows that are invisible to the normal read path but
-			// still consume space and can leak via wildcard partial-metadata
-			// lists. Reject the request here instead.
-			logger.WithValues("path", path).V(4).Info("cluster path not found on this shard")
-			responsewriters.ErrorNegotiated(
-				apierrors.NewNotFound(
-					schema.GroupResource{Group: tenancyv1alpha1.SchemeGroupVersion.Group, Resource: "workspaces"},
-					path.String(),
-				),
-				errorCodecs, schema.GroupVersion{}, w, req,
-			)
-			return
-		}
-
-		if found {
-			if r.Cluster.Path() != path {
-				logger.WithValues("from", path, "to", r.Cluster).V(4).Info("rewriting cluster")
-			}
-			cluster.Name = r.Cluster
-		} else {
-			// we check "!isName && !foundInIndex" above. So, here it is a name.
-			cluster.Name = clusterName
-		}
-		ctx = request.WithCluster(ctx, cluster)
-		ctx = proxy.WithWorkspaceType(ctx, r.Type)
-
-		handler.ServeHTTP(w, req.WithContext(ctx))
-	})
+	mux := routing.NewMux(routing.MuxOptions{StripPrefix: true})
+	mux.Handle(
+		"/clusters/{"+framework.ClusterWildcard+"}",
+		map[string]routing.Segment{framework.ClusterWildcard: cluster},
+		withResolvedCluster(handler),
+	)
+	for _, path := range unscopedPaths {
+		mux.Handle(path, nil, withoutCluster(handler))
+	}
+	var defaultHandlerFunc http.Handler = mux
 
 	// if no additional mappings are provided, do not start local-only mini-front-proxy.
+	// TODO(ntnn): shard should not accept a mapping file.
+	// virtual-workspaces would make sense, but not shard itself.
 	if additionalMappingsFile == "" {
 		return defaultHandlerFunc, nil
 	}
@@ -277,6 +161,77 @@ func WithLocalProxy(
 	}
 
 	return handlers, nil
+}
+
+// localRoutingIndex is the index the cluster segment of a shard resolves clusters with.
+//
+// A logical cluster name the index cannot vouch for is handed out without a shard:
+// kcp itself has to reach clusters before they are known, to create the
+// LogicalCluster of a new workspace, and system clusters that never are.
+// WithRejectUnknownCluster restricts such a request to kcp itself.
+type localRoutingIndex struct {
+	index index.Index
+	shard string
+}
+
+// Lookup resolves a path to its logical cluster on the shard or its mount.
+// Returns false for a workspace path that is unknown, unavailable,
+// on another shard or a broken mount.
+func (r localRoutingIndex) Lookup(path logicalcluster.Path) (routing.Result, bool) {
+	result, found := r.index.Lookup(path)
+	if found && result.ErrorCode == 0 {
+		if result.IsMount() {
+			return index.ResolveMount(r.index, path, result)
+		}
+		if result.Shard == r.shard {
+			resolved := routing.Result{
+				Cluster: result.Cluster,
+				Shard:   result.Shard,
+			}
+			// The workspace authentication of a shard is only for requests by
+			// workspace path; those by name come from a front-proxy that did it.
+			if _, isName := path.Name(); !isName {
+				resolved.Type = result.Type
+			}
+			return resolved, true
+		}
+	}
+	if name, isName := path.Name(); isName {
+		return routing.Result{Cluster: name}, true
+	}
+	return routing.Result{}, false
+}
+
+// withResolvedCluster hands a request for a cluster to handler
+// with what the handler chain reads of the resolved cluster.
+func withResolvedCluster(handler http.Handler) http.Handler {
+	forbidden := routing.Forbidden()
+
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ctx := req.Context()
+
+		// Impersonation needs a logical cluster to authorize against,
+		// which a mount does not have.
+		if routing.MountFrom(ctx) != nil && impersonation.HasHeaders(req.Header) {
+			klog.FromContext(ctx).V(4).Info("rejecting request", "reason", "impersonation is not supported for mounted workspaces")
+			forbidden.ServeHTTP(w, req)
+			return
+		}
+
+		ctx = proxy.WithWorkspaceType(ctx, routing.WorkspaceTypeFrom(ctx))
+		handler.ServeHTTP(w, req.WithContext(ctx))
+	})
+}
+
+// withoutCluster hands a request for an unscoped path to handler
+// with the empty cluster the handler chain expects for it.
+func withoutCluster(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ctx := request.WithCluster(req.Context(), request.Cluster{
+			PartialMetadataRequest: filters.IsPartialMetadataRequest(req.Context()),
+		})
+		handler.ServeHTTP(w, req.WithContext(ctx))
+	})
 }
 
 // NewLocalProxyHandler returns a handler with a local-only mini-front-proxy.

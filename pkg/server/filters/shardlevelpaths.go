@@ -23,6 +23,7 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/kcp-dev/sdk/apis/core"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/shardpaths"
 )
@@ -54,7 +55,7 @@ func WithShardLevelPaths(handler http.Handler) http.HandlerFunc {
 		// A request for a mounted workspace has no cluster in the context, but
 		// it is workspace-scoped: the path belongs to the mount target, which
 		// decides whether it serves it.
-		if MountTargetFrom(req.Context()) != nil {
+		if routing.MountFrom(req.Context()) != nil {
 			handler.ServeHTTP(w, req)
 			return
 		}

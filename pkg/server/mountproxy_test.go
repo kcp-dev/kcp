@@ -37,9 +37,9 @@ import (
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/index"
-	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
 
 const (
@@ -90,14 +90,14 @@ func TestWithLocalProxy_MountIsResolvedNotForwarded(t *testing.T) {
 	t.Parallel()
 
 	var (
-		gotTarget  *filters.MountTarget
+		gotTarget  *routing.Mount
 		gotCluster *request.Cluster
 		gotPath    string
 		called     bool
 	)
 	downstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		gotTarget = filters.MountTargetFrom(r.Context())
+		gotTarget = routing.MountFrom(r.Context())
 		gotCluster = request.ClusterFrom(r.Context())
 		gotPath = r.URL.Path
 		w.WriteHeader(http.StatusOK)
@@ -166,7 +166,7 @@ func TestWithLocalProxy_MountWithInsecureURLIsNotRouted(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
-			require.Equal(t, http.StatusNotFound, rr.Code, "body=%s", rr.Body.String())
+			require.Equal(t, http.StatusForbidden, rr.Code, "body=%s", rr.Body.String())
 		})
 	}
 }
