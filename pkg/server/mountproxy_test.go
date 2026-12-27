@@ -68,6 +68,15 @@ func newMountIndex(mountURL string) *index.State {
 	return idx
 }
 
+// missingWorkspaceAnswer is the body of the answer for a workspace that does not exist.
+func missingWorkspaceAnswer(t *testing.T) string {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	routing.Forbidden().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:missing/api/v1/secrets", http.NoBody))
+	return rec.Body.String()
+}
+
 // withUser stands in for the authentication filter: it puts u (if non-nil)
 // into the request context and leaves the request untouched otherwise.
 func withUser(u userinfo.Info, next http.Handler) http.Handler {
@@ -385,6 +394,10 @@ func TestWithMountProxy_Errors(t *testing.T) {
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
 			require.Equal(t, tc.wantStatus, rr.Code, "body=%s", rr.Body.String())
+			if tc.wantStatus == http.StatusForbidden {
+				// A mount the caller may not use answers like a workspace that does not exist.
+				require.Equal(t, missingWorkspaceAnswer(t), rr.Body.String())
+			}
 		})
 	}
 }
@@ -495,12 +508,12 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 		{
 			name:       "a request at the limit is refused as a loop",
 			inbound:    []string{strconv.Itoa(hops.Max)},
-			wantStatus: http.StatusLoopDetected,
+			wantStatus: http.StatusForbidden,
 		},
 		{
 			name:       "a request past the limit is refused as a loop",
 			inbound:    []string{strconv.Itoa(hops.Max + 7)},
-			wantStatus: http.StatusLoopDetected,
+			wantStatus: http.StatusForbidden,
 		},
 		{
 			// A client cannot hide hops: the proxy replaces the header, so a
@@ -514,12 +527,12 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 			// A malformed value must not buy more hops than a well-formed one.
 			name:       "an unparsable value counts as the limit",
 			inbound:    []string{"not-a-number"},
-			wantStatus: http.StatusLoopDetected,
+			wantStatus: http.StatusForbidden,
 		},
 		{
 			name:       "a negative value counts as the limit",
 			inbound:    []string{"-5"},
-			wantStatus: http.StatusLoopDetected,
+			wantStatus: http.StatusForbidden,
 		},
 	}
 
@@ -551,6 +564,9 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 
 			if tc.wantHops == "" {
 				require.Empty(t, forwarded, "a looping request must not be forwarded")
+				// The count is in the hands of the client, reaching it must not tell
+				// a mount that exists from a workspace that does not.
+				require.Equal(t, missingWorkspaceAnswer(t), rr.Body.String())
 				return
 			}
 			got := <-forwarded

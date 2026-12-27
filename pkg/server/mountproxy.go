@@ -117,6 +117,8 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 		panic("an authorizer is required for the mount proxy")
 	}
 
+	forbidden := routing.Forbidden()
+
 	forwarder, err := forward.NewRequestHeader(forward.RequestHeaderOptions{
 		Options: forward.Options{
 			Target:    mountTarget,
@@ -158,16 +160,11 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 		if hops.Exceeded(inboundHops) {
 			logger.WithValues("hops", inboundHops).Info("refusing to forward request to mount target: too many mount hops, the mount targets likely form a loop")
 			audit.AddAuditAnnotation(ctx, mountLoopAuditAnnotation, strconv.Itoa(inboundHops))
-			responsewriters.ErrorNegotiated(
-				&apierrors.StatusError{ErrStatus: metav1.Status{
-					Status: metav1.StatusFailure,
-					// 508 Loop Detected. No metav1 reason describes this, and an
-					// unrelated one would mislead clients, so only the code is set.
-					Code:    http.StatusLoopDetected,
-					Message: fmt.Sprintf("request for workspace %q was forwarded through %d mount targets; the mount targets form a loop", target.Workspace.String(), inboundHops),
-				}},
-				errorCodecs, schema.GroupVersion{}, w, req,
-			)
+			// When the hops are exceeded the request is answered with
+			// a generic 403 to prevent a malicious caller gaining knowledge
+			// of existing mounts, workspaces, etc.pp. by inspecting the
+			// difference in the returned error codes and values.
+			forbidden.ServeHTTP(w, req)
 			return
 		}
 
@@ -190,8 +187,12 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 			return
 		}
 		if decision != authorizer.DecisionAllow {
+			// When access is denied the request is answered with a generic
+			// 403 to prevent a malicious caller gaining knowledge of existing
+			// mounts, workspaces, etc.pp. by inspecting the difference in
+			// the returned error codes and values.
 			logger.V(4).WithValues("user", u.GetName(), "reason", reason).Info("access to mounted workspace denied")
-			responsewriters.Forbidden(attrs, w, req, reason, errorCodecs)
+			forbidden.ServeHTTP(w, req)
 			return
 		}
 

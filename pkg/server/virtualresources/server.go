@@ -46,6 +46,7 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	cachev1alpha1 "github.com/kcp-dev/sdk/apis/cache/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing/forward"
 
 	cacheclient "github.com/kcp-dev/kcp/pkg/cache/client"
@@ -303,10 +304,9 @@ func (s *Server) handleResource(w http.ResponseWriter, r *http.Request) {
 			"that serves %s, and that --shard-virtual-workspace-url does not point back at this shard",
 			gr, inboundHops, gr)
 		utilruntime.HandleError(err)
-		responsewriters.ErrorNegotiated(
-			apierrors.NewInternalError(err),
-			errorCodecs, schema.GroupVersion{Group: requestInfo.APIGroup, Version: requestInfo.APIVersion}, w, r,
-		)
+		// The count is in the hands of the client: the answer is the one of a
+		// request that is not routed, the reason is for the log.
+		routing.Forbidden().ServeHTTP(w, r)
 		return
 	}
 
