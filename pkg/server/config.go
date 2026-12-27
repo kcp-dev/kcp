@@ -18,14 +18,8 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
-	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"os"
 	"sync"
 
 	certificatesv1 "k8s.io/api/certificates/v1"
@@ -53,7 +47,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
-	"k8s.io/klog/v2"
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
 	"k8s.io/kubernetes/pkg/controlplane"
 	controlplaneapiserver "k8s.io/kubernetes/pkg/controlplane/apiserver"
@@ -84,7 +77,6 @@ import (
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
-	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/network"
 	"github.com/kcp-dev/kcp/pkg/objectcount"
 	"github.com/kcp-dev/kcp/pkg/reconciler/dynamicrestmapper"
@@ -490,39 +482,6 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		return nil, err
 	}
 
-	var shardVirtualWorkspaceURL *url.URL
-	if !opts.Virtual.Enabled && opts.Extra.ShardVirtualWorkspaceURL != "" {
-		shardVirtualWorkspaceURL, err = url.Parse(opts.Extra.ShardVirtualWorkspaceURL)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	var virtualWorkspaceServerProxyTransport http.RoundTripper
-	var virtualWorkspaceTranposportTLSClientConfig *tls.Config
-	if opts.Extra.ShardClientCertFile != "" && opts.Extra.ShardClientKeyFile != "" && opts.Extra.ShardVirtualWorkspaceCAFile != "" {
-		caCert, err := os.ReadFile(opts.Extra.ShardVirtualWorkspaceCAFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read CA file %q: %w", opts.Extra.ShardVirtualWorkspaceCAFile, err)
-		}
-
-		caCertPool := x509.NewCertPool()
-		caCertPool.AppendCertsFromPEM(caCert)
-
-		cert, err := tls.LoadX509KeyPair(opts.Extra.ShardClientCertFile, opts.Extra.ShardClientKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load client certificate %q or key %q: %w", opts.Extra.ShardClientCertFile, opts.Extra.ShardClientKeyFile, err)
-		}
-
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		virtualWorkspaceTranposportTLSClientConfig = &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			RootCAs:      caCertPool,
-		}
-		transport.TLSClientConfig = virtualWorkspaceTranposportTLSClientConfig
-		virtualWorkspaceServerProxyTransport = transport
-	}
-
 	// Transport used by the mount proxy when it forwards a request for a mounted
 	// workspace to its target. The target's serving certificate is always verified.
 	// If configured, it presents a requestheader-CA-signed client certificate so a
@@ -624,24 +583,6 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 			if err != nil {
 				panic(err) // shouldn't happen due to flag validation
 			}
-		}
-
-		// Only include this when the virtual workspace server is external
-		if shardVirtualWorkspaceURL != nil && virtualWorkspaceServerProxyTransport != nil {
-			proxy := &httputil.ReverseProxy{
-				ErrorLog: logging.NewReverseProxyErrorLog(klog.FromContext(ctx)),
-				Rewrite: func(pr *httputil.ProxyRequest) {
-					pr.Out.URL.Scheme = shardVirtualWorkspaceURL.Scheme
-					pr.Out.URL.Host = shardVirtualWorkspaceURL.Host
-					// inbound X-Forwarded-For is already stripped from Out; forward only the real client IP
-					if clientIP, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
-						pr.Out.Header.Set("X-Forwarded-For", clientIP)
-					}
-				},
-			}
-			// Note: this has to come after DefaultBuildHandlerChainBeforeAuthz because it needs the user info, which
-			// is only available after DefaultBuildHandlerChainBeforeAuthz.
-			apiHandler = WithVirtualWorkspacesProxy(apiHandler, shardVirtualWorkspaceURL, virtualWorkspaceServerProxyTransport, proxy)
 		}
 
 		// Requests for mounted workspaces are resolved by WithLocalProxy in front of
