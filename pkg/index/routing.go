@@ -63,12 +63,18 @@ func (r routingIndex) Lookup(path logicalcluster.Path) (routing.Result, bool) {
 		}, true
 	}
 
+	return ResolveMount(r.index, path, result)
+}
+
+// ResolveMount returns the mount that idx resolved path to.
+// Returns false for a mount with a target that is not allowed or an unknown parent.
+func ResolveMount(idx Index, path logicalcluster.Path, result Result) (routing.Result, bool) {
 	target, err := mounts.ValidateURL(result.URL)
 	if err != nil {
 		return routing.Result{}, false
 	}
 	parentPath, _ := path.Split()
-	parent, found := r.index.Lookup(parentPath)
+	parent, found := idx.Lookup(parentPath)
 	if !found || parent.Cluster.Empty() {
 		return routing.Result{}, false
 	}
