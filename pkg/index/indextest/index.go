@@ -29,11 +29,14 @@ import (
 var _ index.Index = &Index{}
 
 // Index is a map-based index.Index: it maps logical clusters to shards and
-// shards to base URLs. Lookups resolve logical cluster names only, not
-// workspace paths. The maps must not be changed once the Index is in use.
+// shards to base URLs. Lookups resolve logical cluster names, and the
+// workspace paths in Results. The maps must not be changed once the Index is in use.
 type Index struct {
 	// Clusters maps a logical cluster to the name of the shard hosting it.
 	Clusters map[logicalcluster.Name]string
+	// Results maps a workspace path or a logical cluster to the result of its lookup,
+	// for what Clusters cannot express: paths, workspace types, mounts and errors.
+	Results map[string]index.Result
 	// Shards maps a shard name to its base URL.
 	Shards map[string]string
 	// RecentlyMigratedClusters are the clusters RecentlyMigrated reports.
@@ -45,9 +48,13 @@ type Index struct {
 	Released   atomic.Int32
 }
 
-// Lookup returns the shard hosting the cluster, with the cluster's URL on
-// that shard.
+// Lookup returns the result for path in Results, else the shard hosting
+// the cluster, with the cluster's URL on that shard.
 func (f *Index) Lookup(path logicalcluster.Path) (index.Result, bool) {
+	if result, ok := f.Results[path.String()]; ok {
+		return result, true
+	}
+
 	name, ok := path.Name()
 	if !ok {
 		return index.Result{}, false
