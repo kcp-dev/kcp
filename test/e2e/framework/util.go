@@ -22,14 +22,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 
 	kcpcrypto "github.com/kcp-dev/apimachinery/v2/pkg/util/crypto"
+	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	cachev1alpha1 "github.com/kcp-dev/sdk/apis/cache/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
+	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	testing2 "github.com/kcp-dev/sdk/testing"
 
 	"github.com/kcp-dev/kcp/pkg/admission/workspace"
@@ -64,6 +69,24 @@ func UniqueGroup(suffix string) string {
 		return "a" + ret[1:]
 	}
 	return ret
+}
+
+// ShardVirtualWorkspaceConfig returns shardCfg, the config of a shard,
+// pointed at the server of the virtual workspaces of that shard.
+// A shard does not proxy to a virtual workspace server.
+func ShardVirtualWorkspaceConfig(t *testing.T, shardCfg *rest.Config) *rest.Config {
+	t.Helper()
+
+	client, err := kcpclientset.NewForConfig(shardCfg)
+	require.NoError(t, err)
+	// Every shard holds its own Shard object there.
+	shards, err := client.Cluster(logicalcluster.NewPath("system:shard")).CoreV1alpha1().Shards().List(t.Context(), metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, shards.Items, 1)
+
+	cfg := rest.CopyConfig(shardCfg)
+	cfg.Host = shards.Items[0].Spec.VirtualWorkspaceURL
+	return cfg
 }
 
 // VirtualWorkspaceURL returns the virtual workspace URL base URL of the shard
