@@ -21,17 +21,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net/http"
-	"net/http/httputil"
 	"os"
-
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/klog/v2"
-
-	"github.com/kcp-dev/kcp/pkg/logging"
-	kcpproxy "github.com/kcp-dev/kcp/pkg/server/proxy"
 )
 
-func newTransport(clientCert, clientKeyFile, caFile string) (*http.Transport, error) {
+// NewTransport returns the transport to a backend of a mapping.
+func NewTransport(clientCert, clientKeyFile, caFile string) (http.RoundTripper, error) {
 	caCert, err := os.ReadFile(caFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read CA file %q: %w", caFile, err)
@@ -52,22 +46,4 @@ func newTransport(clientCert, clientKeyFile, caFile string) (*http.Transport, er
 	}
 
 	return transport, nil
-}
-
-func newShardReverseProxy(logger klog.Logger) *httputil.ReverseProxy {
-	rewrite := func(pr *httputil.ProxyRequest) {
-		shardURL := kcpproxy.ShardURLFrom(pr.In.Context())
-		if shardURL == nil {
-			// should not happen if wiring is correct
-			utilruntime.HandleError(fmt.Errorf("no shard URL found in request context"))
-			pr.Out.URL.Scheme = "https"
-			pr.Out.URL.Host = "notfound"
-			return
-		}
-
-		pr.Out.URL.Scheme = shardURL.Scheme
-		pr.Out.URL.Host = shardURL.Host
-		pr.Out.URL.Path = shardURL.Path
-	}
-	return &httputil.ReverseProxy{Rewrite: rewrite, ErrorLog: logging.NewReverseProxyErrorLog(logger)}
 }

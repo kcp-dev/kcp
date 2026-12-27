@@ -51,7 +51,6 @@ import (
 	"github.com/kcp-dev/kcp/pkg/proxy/index"
 	"github.com/kcp-dev/kcp/pkg/proxy/metrics"
 	kcpfilters "github.com/kcp-dev/kcp/pkg/server/filters"
-	kcpproxy "github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/requestinfo"
 
 	_ "k8s.io/component-base/metrics/prometheus/workqueue"
@@ -158,23 +157,7 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 	s.IndexController = index.NewController(ctx, s.KcpSharedInformerFactory.Core().V1alpha1().Shards(), getClientFunc)
 	s.CompletedConfig.ServiceAccounts.SetIndex(s.IndexController)
 
-	handler, err := NewHandler(ctx, mappings)
-	if err != nil {
-		return s, err
-	}
-
-	// The optional auth handler will call the underlying authenticator only if
-	// auth methods are configured directly on the front-proxy *or* if there is
-	// a custom workspace authenticator, i.e. the AdditionalAuthEnabled field
-	// only represents the CLI flag state.
-	failedHandler := frontproxyfilters.NewUnauthorizedHandler()
-	handler = frontproxyfilters.WithOptionalAuthentication(
-		handler,
-		failedHandler,
-		s.completedConfig.AuthenticationInfo.Authenticator,
-		s.CompletedConfig.AdditionalAuthEnabled)
-
-	// Make the per-workspace authenticator available to the previous middleware
+	// Make the per-workspace authenticator available to the authentication
 	// by hooking up a handler and a runtime index.
 	hasWorkspaceAuth := hasShardMapping && kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.WorkspaceAuthentication)
 
@@ -186,17 +169,35 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 		}
 
 		s.AuthController = ctrl
-
-		// When workspace auth is enabled, it depends on the target cluster whether
-		// a custom authenticator exists or not. This needs to be determined before
-		// the optionalAuthentication middleware can run, as it needs to know about
-		// the workspace authenticator.
-		handler = authentication.WithWorkspaceAuthResolver(handler, s.AuthController)
 	}
 
-	if hasShardMapping {
-		// This middleware must happen before the authentication.
-		handler = kcpproxy.WithClusterResolver(handler, mappings, s.IndexController)
+	// The authentication runs behind the resolution of the cluster,
+	// which the router does for every mapping that names one.
+	authenticate := func(handler http.Handler) http.Handler {
+		// The optional auth handler will call the underlying authenticator only if
+		// auth methods are configured directly on the front-proxy *or* if there is
+		// a custom workspace authenticator, i.e. the AdditionalAuthEnabled field
+		// only represents the CLI flag state.
+		handler = frontproxyfilters.WithOptionalAuthentication(
+			handler,
+			frontproxyfilters.NewUnauthorizedHandler(),
+			s.completedConfig.AuthenticationInfo.Authenticator,
+			s.CompletedConfig.AdditionalAuthEnabled)
+
+		if hasWorkspaceAuth {
+			// When workspace auth is enabled, it depends on the target cluster whether
+			// a custom authenticator exists or not. This needs to be determined before
+			// the optionalAuthentication middleware can run, as it needs to know about
+			// the workspace authenticator.
+			handler = authentication.WithWorkspaceAuthResolver(handler, s.AuthController)
+		}
+
+		return handler
+	}
+
+	handler, err := NewHandler(ctx, mappings, s.IndexController, authenticate, NewTransport)
+	if err != nil {
+		return s, err
 	}
 
 	requestInfoFactory := requestinfo.NewFactory()

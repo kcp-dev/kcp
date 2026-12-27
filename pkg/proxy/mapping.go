@@ -17,22 +17,13 @@ limitations under the License.
 package proxy
 
 import (
-	"context"
 	"fmt"
-	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
 
-	"k8s.io/klog/v2"
-
-	"github.com/kcp-dev/kcp/pkg/logging"
-	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
-	"github.com/kcp-dev/kcp/pkg/proxy/metrics"
-	"github.com/kcp-dev/kcp/pkg/server/proxy"
 	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
@@ -47,83 +38,37 @@ func loadMappings(filename string) ([]types.PathMapping, error) {
 		return nil, err
 	}
 
-	// /clusters/ is routed by the built-in shard handler; a more specific
-	// mapping below it would take precedence in the mux.
-	for _, m := range mapping {
-		if strings.HasPrefix(m.Path, "/clusters/") && !isShardMapping(m) {
-			return nil, fmt.Errorf("invalid mapping path %q: paths below /clusters/ are reserved", m.Path)
-		}
+	if err := validateMappings(mapping); err != nil {
+		return nil, err
 	}
 
 	return mapping, nil
 }
 
-func isShardMapping(m types.PathMapping) bool {
-	return m.Path == "/clusters/"
-}
-
-func NewHandler(ctx context.Context, mappings []types.PathMapping) (http.Handler, error) {
-	handlers := proxy.HttpHandler{
-		Mappings: types.HttpHandlerMappings{},
-	}
-
-	logger := klog.FromContext(ctx)
+func validateMappings(mappings []types.PathMapping) error {
 	for _, m := range mappings {
-		logger.WithValues("mapping", m).V(2).Info("adding mapping")
-
-		u, err := url.Parse(m.Backend)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create path mapping for path %q: failed to parse URL %q: %w", m.Path, m.Backend, err)
+		path := m.Path
+		if isShardMapping(m) {
+			continue
+		}
+		// /clusters/ is routed by the built-in shard handler; a more specific
+		// mapping below it would take precedence in the mux.
+		if strings.HasPrefix(path, "/clusters/") {
+			return fmt.Errorf("invalid mapping path %q: paths below /clusters/ are reserved", path)
 		}
 
-		transport, err := newTransport(m.ProxyClientCert, m.ProxyClientKey, m.BackendServerCA)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create path mapping for path %q: %w", m.Path, err)
+		wildcards := strings.Count(path, "{")
+		if wildcards == 0 {
+			continue
 		}
-
-		handler := newMappingHandler(logger, m, u, transport)
-
-		logger.V(2).WithValues("path", m.Path).Info("adding handler")
-		if m.Path == "/" {
-			handlers.DefaultHandler = handler
-		} else {
-			handlers.Mappings = append(handlers.Mappings, types.HttpHandlerMapping{
-				Weight:  len(m.Path),
-				Path:    m.Path,
-				Handler: handler,
-			})
+		if wildcards > 1 || !slices.Contains(strings.Split(path, "/"), clusterWildcard) {
+			return fmt.Errorf("invalid mapping path %q: it can have %s once, as a whole path element, and no other path wildcard", path, clusterWildcard)
 		}
 	}
 
-	handlers.Mappings.Sort()
-
-	return &handlers, nil
+	return nil
 }
 
-// newMappingHandler returns the handler that reverse-proxies the requests of
-// one path mapping to its backend, forwarding the authenticated identity in the
-// mapping's request headers.
-func newMappingHandler(logger klog.Logger, m types.PathMapping, backend *url.URL, transport http.RoundTripper) http.Handler {
-	headers := authheaders.ForMapping(m)
-
-	// Stamp the identity in the transport, after httputil.ReverseProxy has
-	// removed the hop-by-hop headers the client named in its Connection header.
-	transport = headers.RoundTripper(transport)
-
-	var handler http.Handler
-	if isShardMapping(m) {
-		clusterProxy := newShardReverseProxy(logger)
-		clusterProxy.Transport = transport
-		clusterProxy.ErrorHandler = metrics.NewProxyErrorHandler()
-		handler = clusterProxy
-	} else {
-		// TODO: handle virtual workspace apiservers per shard
-		proxy := httputil.NewSingleHostReverseProxy(backend)
-		proxy.Transport = transport
-		proxy.ErrorHandler = metrics.NewProxyErrorHandler()
-		proxy.ErrorLog = logging.NewReverseProxyErrorLog(logger)
-		handler = proxy
-	}
-
-	return headers.Guard(handler)
+func isShardMapping(m types.PathMapping) bool {
+	return strings.TrimRight(m.Path, "/") == "/clusters"
 }
