@@ -19,17 +19,19 @@ package server
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httputil"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/audit"
-	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
@@ -37,11 +39,10 @@ import (
 
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing/forward"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
-	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 )
 
 const (
@@ -99,7 +100,7 @@ func newMountProxyTransport(clientCertFile, clientKeyFile, caFile string) (http.
 // target. The local proxy resolves the target in front of the handler chain
 // and stores it in the request context; this filter sits after
 // authentication, audit, flow control and impersonation and before
-// authorization, mirroring the virtual workspace proxy.
+// authorization.
 //
 // The caller's credentials never reach the target: the Authorization header
 // and any impersonation headers are dropped and the identity the shard
@@ -114,6 +115,20 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 	// must not degrade into forwarding everything.
 	if authz == nil {
 		panic("an authorizer is required for the mount proxy")
+	}
+
+	forwarder, err := forward.NewRequestHeader(forward.RequestHeaderOptions{
+		Options: forward.Options{
+			Target:    mountTarget,
+			Transport: transport,
+			// A mount target can serve exec, attach and port-forward.
+			AllowedHeaders: slices.Concat(forward.SafeAllowedHeaders(), forward.UpgradeAllowedHeaders()),
+			ErrorHandler:   mountProxyErrorHandler,
+			ErrorLog:       logging.NewReverseProxyErrorLog(klog.Background()),
+		},
+	})
+	if err != nil {
+		panic(err)
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -180,53 +195,50 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 			return
 		}
 
-		proxy := &httputil.ReverseProxy{
-			Transport: transport,
-			ErrorLog:  logging.NewReverseProxyErrorLog(logger),
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(target.URL)
-				setMountProxyHeaders(pr.Out.Header, u, inboundHops+1)
-			},
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				if logging.IsClientDisconnect(r.Context(), err) {
-					// Routine for a long-running request such as a watch: there is
-					// no client left to answer, and this is not a fault of ours or
-					// of the mount target.
-					logger.V(4).Info("client went away while forwarding request to mount target", "err", err)
-					return
-				}
-				logger.Error(err, "failed to forward request to mount target")
-				responsewriters.ErrorNegotiated(
-					&apierrors.StatusError{ErrStatus: metav1.Status{
-						Status:  metav1.StatusFailure,
-						Code:    http.StatusBadGateway,
-						Reason:  metav1.StatusReasonServiceUnavailable,
-						Message: fmt.Sprintf("the mount target of workspace %q is unavailable", target.Workspace.String()),
-					}},
-					errorCodecs, schema.GroupVersion{}, w, r,
-				)
-			},
-		}
-
 		logger.V(4).Info("forwarding request to mount target")
-		proxy.ServeHTTP(w, req)
+		forwarder.ServeHTTP(w, req)
 	})
 }
 
-// setMountProxyHeaders prepares the headers of a request forwarded to a mount
-// target: the caller's own credentials and impersonation headers are removed,
-// and the identity the shard authenticated replaces any inbound identity
-// headers. Anonymous callers are forwarded without identity headers.
-func setMountProxyHeaders(header http.Header, u user.Info, outboundHops int) {
-	// Set, not Add: this replaces any value the client sent, so only a count this
-	// shard or another kcp shard wrote is ever forwarded.
-	hops.Set(header, outboundHops)
-
-	header.Del("Authorization")
-	impersonation.ScrubHeaders(header)
-
-	if u != nil && u.GetName() == user.Anonymous {
-		u = nil
+// mountTarget returns the target of a request for a mounted workspace:
+// the path of the request below the URL of the mount.
+func mountTarget(req *http.Request) (*url.URL, error) {
+	mount := routing.MountFrom(req.Context())
+	if mount == nil {
+		return nil, errors.New("no mount in request context")
 	}
-	authheaders.Default().Stamp(header, u)
+
+	target := *mount.URL
+	target.Path = strings.TrimSuffix(mount.URL.Path, "/") + req.URL.Path
+	target.RawPath = ""
+	target.RawQuery = req.URL.RawQuery
+	return &target, nil
+}
+
+// mountProxyErrorHandler answers a request the mount target could not be reached for.
+func mountProxyErrorHandler(w http.ResponseWriter, req *http.Request, err error) {
+	logger := klog.FromContext(req.Context())
+
+	if logging.IsClientDisconnect(req.Context(), err) {
+		// Routine for a long-running request such as a watch: there is
+		// no client left to answer, and this is not a fault of ours or
+		// of the mount target.
+		logger.V(4).Info("client went away while forwarding request to mount target", "err", err)
+		return
+	}
+
+	var workspace string
+	if mount := routing.MountFrom(req.Context()); mount != nil {
+		workspace = mount.Workspace.String()
+	}
+	logger.Error(err, "failed to forward request to mount target", "workspace", workspace)
+	responsewriters.ErrorNegotiated(
+		&apierrors.StatusError{ErrStatus: metav1.Status{
+			Status:  metav1.StatusFailure,
+			Code:    http.StatusBadGateway,
+			Reason:  metav1.StatusReasonServiceUnavailable,
+			Message: fmt.Sprintf("the mount target of workspace %q is unavailable", workspace),
+		}},
+		errorCodecs, schema.GroupVersion{}, w, req,
+	)
 }

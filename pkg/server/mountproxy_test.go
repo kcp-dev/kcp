@@ -209,8 +209,11 @@ func TestWithMountProxy_ForwardsAuthenticatedIdentityOnly(t *testing.T) {
 		wantScopes []string
 	}{
 		{
-			name: "anonymous user is forwarded without identity",
-			user: &userinfo.DefaultInfo{Name: userinfo.Anonymous, Groups: []string{userinfo.AllUnauthenticated}},
+			// Without it the target would take the certificate of the shard for the caller.
+			name:       "anonymous user is forwarded as anonymous",
+			user:       &userinfo.DefaultInfo{Name: userinfo.Anonymous, Groups: []string{userinfo.AllUnauthenticated}},
+			wantUser:   []string{userinfo.Anonymous},
+			wantGroups: []string{userinfo.AllUnauthenticated},
 		},
 		{
 			name: "authenticated user replaces forged identity",
@@ -275,7 +278,7 @@ func TestWithMountProxy_ForwardsAuthenticatedIdentityOnly(t *testing.T) {
 			require.Equal(t, "/base/api/v1/secrets", got.path, "request path must be appended to the mount target path")
 			require.Equal(t, backend.Listener.Addr().String(), got.host, "Host must be rewritten to the mount target")
 			require.Empty(t, got.header.Values("Authorization"), "the caller's credentials must never reach the mount target")
-			require.Empty(t, got.header.Values("X-Forwarded-For"))
+			require.NotContains(t, got.header.Values("X-Forwarded-For"), "10.0.0.1", "a forged client address must not reach the mount target")
 			for k := range got.header {
 				require.NotContains(t, k, "Impersonate-", "impersonation headers must not reach the mount target")
 			}
