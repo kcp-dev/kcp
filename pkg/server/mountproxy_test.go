@@ -103,7 +103,7 @@ func TestWithLocalProxy_MountIsResolvedNotForwarded(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com/base"))
+	h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com/base"), true)
 	require.NoError(t, err)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
@@ -135,7 +135,7 @@ func TestWithLocalProxy_MountRejectsImpersonation(t *testing.T) {
 			downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("an impersonating request for a mount must not continue into the handler chain")
 			})
-			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com"))
+			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com"), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
@@ -160,7 +160,7 @@ func TestWithLocalProxy_MountWithInsecureURLIsNotRouted(t *testing.T) {
 			downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("a request for a mount with an unacceptable target must not continue into the handler chain")
 			})
-			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex(mountURL))
+			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex(mountURL), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
@@ -261,7 +261,7 @@ func TestWithMountProxy_ForwardsAuthenticatedIdentityOnly(t *testing.T) {
 			}
 			h := WithMountProxy(downstream, backend.Client().Transport, authz)
 			h = injectForged(withUser(tc.user, h))
-			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL+"/base"))
+			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL+"/base"), true)
 			require.NoError(t, err)
 
 			ctx := audit.WithAuditContext(t.Context())
@@ -375,7 +375,7 @@ func TestWithMountProxy_Errors(t *testing.T) {
 				t.Error("request for a mounted workspace must not reach the shard API handler")
 			})
 			h := withUser(tc.user, WithMountProxy(downstream, transport, tc.authz))
-			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL))
+			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
@@ -411,7 +411,7 @@ func TestWithMountProxy_ClientDisconnectIsNotAnError(t *testing.T) {
 		t.Error("request for a mounted workspace must not reach the shard API handler")
 	})
 	h := withUser(alice, WithMountProxy(downstream, backend.Client().Transport, allowAll))
-	h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL))
+	h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL), true)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -535,7 +535,7 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 				t.Error("request for a mounted workspace must not reach the shard API handler")
 			})
 			h := withUser(alice, WithMountProxy(downstream, backend.Client().Transport, allowAll))
-			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL))
+			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)

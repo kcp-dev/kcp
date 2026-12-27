@@ -70,7 +70,7 @@ func TestWithLocalProxy_UnresolvablePathIsRejected(t *testing.T) {
 	// that the original bug exploited.
 	emptyIndex := index.New(nil)
 
-	h, err := WithLocalProxy(downstream, "test-shard", "", emptyIndex)
+	h, err := WithLocalProxy(downstream, "test-shard", "", emptyIndex, true)
 	require.NoError(t, err)
 
 	req := httptest.NewRequestWithContext(t.Context(),
@@ -100,7 +100,7 @@ func TestWithLocalProxy_BareNameIsForwarded(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	h, err := WithLocalProxy(downstream, "test-shard", "", index.New(nil))
+	h, err := WithLocalProxy(downstream, "test-shard", "", index.New(nil), true)
 	require.NoError(t, err)
 
 	req := httptest.NewRequestWithContext(t.Context(),
@@ -143,9 +143,11 @@ func TestWithLocalProxy(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		url        string
-		wantStatus int
+		name string
+		url  string
+		// withoutServices is a shard that serves neither virtual workspaces nor the cache in-process.
+		withoutServices bool
+		wantStatus      int
 		// wantPath is the path the handler chain is handed.
 		wantPath string
 		// wantCluster is the cluster the handler chain is handed.
@@ -189,6 +191,13 @@ func TestWithLocalProxy(t *testing.T) {
 			wantCluster: &request.Cluster{},
 		},
 		{
+			// A shard does not proxy to a virtual workspace server.
+			name:            "virtual workspace served elsewhere",
+			url:             "/services/apiexport/root:org/export/clusters/*/api/v1",
+			withoutServices: true,
+			wantStatus:      http.StatusForbidden,
+		},
+		{
 			name:       "path without a cluster that is not declared",
 			url:        "/api/v1/secrets",
 			wantStatus: http.StatusForbidden,
@@ -221,7 +230,7 @@ func TestWithLocalProxy(t *testing.T) {
 				gotCluster = request.ClusterFrom(req.Context())
 				gotWorkspaceType = proxy.WorkspaceTypeFrom(req.Context())
 			})
-			h, err := WithLocalProxy(downstream, "test-shard", "", newIndex())
+			h, err := WithLocalProxy(downstream, "test-shard", "", newIndex(), !tc.withoutServices)
 			require.NoError(t, err)
 
 			rec := httptest.NewRecorder()

@@ -40,6 +40,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
+	virtualcommandoptions "github.com/kcp-dev/kcp/cmd/virtual-workspaces/options"
 	"github.com/kcp-dev/kcp/pkg/authorization/shardpaths"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/index"
@@ -108,9 +109,6 @@ var unscopedPaths = append([]string{
 	"/livez",
 	"/readyz",
 	"/version",
-	// The virtual workspaces a shard serves in-process.
-	// TODO(ntnn): A shard shouldn't serve any VWs unless virtual-workspaces runs in process.
-	"/services",
 }, shardpaths.Paths.UnsortedList()...)
 
 // WithLocalProxy returns a handler that resolves the logical cluster of a
@@ -119,6 +117,8 @@ var unscopedPaths = append([]string{
 //
 // It serves /clusters/<cluster>, the unscoped paths, and rejects everything else with 403,
 // as it does a cluster it cannot resolve.
+// servesServices tells whether the shard serves virtual workspaces or the cache
+// in-process; only then it serves /services.
 // A logical cluster name the index does not know passes, see WithRejectUnknownCluster.
 //
 // Requests for mounted workspaces are not forwarded here: this handler runs in
@@ -129,6 +129,7 @@ func WithLocalProxy(
 	handler http.Handler,
 	shardName, additionalMappingsFile string,
 	clusterIndex *index.State,
+	servesServices bool,
 ) (http.Handler, error) {
 	cluster := filters.WithPartialMetadata(routing.ClusterSegment(routing.ClusterOptions{
 		Index:         localRoutingIndex{index: clusterIndex, shard: shardName},
@@ -144,6 +145,11 @@ func WithLocalProxy(
 	)
 	for _, path := range unscopedPaths {
 		mux.Handle(path, nil, withoutCluster(handler))
+	}
+	// Only what the shard serves in-process: a shard never proxies to
+	// a virtual workspace server or a cache server.
+	if servesServices {
+		mux.Handle(virtualcommandoptions.DefaultRootPathPrefix, nil, withoutCluster(handler))
 	}
 	var defaultHandlerFunc http.Handler = mux
 

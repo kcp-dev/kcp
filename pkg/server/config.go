@@ -657,7 +657,9 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		// whether shard-wide URLs like /metrics may be served. Workspace-scoped
 		// requests are 501'd; top-level requests are evaluated against root RBAC.
 		apiHandler = kcpfilters.WithShardLevelPaths(apiHandler)
-		apiHandler, err = WithLocalProxy(apiHandler, opts.Extra.ShardName, opts.Extra.AdditionalMappingsFile, clusterIndex)
+		// The virtual workspaces and the cache server are in-process unless configured elsewhere.
+		servesServices := opts.Virtual.Enabled || opts.Cache.Client.KubeconfigFile == ""
+		apiHandler, err = WithLocalProxy(apiHandler, opts.Extra.ShardName, opts.Extra.AdditionalMappingsFile, clusterIndex, servesServices)
 		if err != nil {
 			panic(err) // shouldn't happen due to flag validation
 		}
