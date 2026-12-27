@@ -247,15 +247,16 @@ mounting machinery therefore enforces the following:
   the target should only trust over a connection it can authenticate (see below). Targets that relied
   on validating the caller's bearer token themselves must switch to the identity headers.
 - **Callers must authenticate to kcp.** Requests the shard cannot authenticate are rejected before they
-  are forwarded; anonymous callers, where anonymous authentication is enabled, are forwarded without
-  identity headers.
+  are forwarded; anonymous callers, where anonymous authentication is enabled, are forwarded as
+  `system:anonymous`.
 - **Callers must be able to see the mount.** The caller needs `get` on the mount's Workspace object in
-  the parent workspace, otherwise the request is rejected with `403`.
+  the parent workspace, otherwise the request is rejected with the `403` of a workspace that does not exist.
 - **Impersonation is not supported** for mounted workspaces and is rejected with `403`.
 - **Loops are bounded.** A mount target may be kcp itself, which is how a workspace is mounted onto
   another workspace, so a mount can be pointed at a path that resolves back to a mount. kcp counts how
   often a request was forwarded between its components in the `X-Kcp-Hops` header and refuses a request
-  that has taken too many hops with `508 Loop Detected`. A short chain of mounted workspaces still works.
+  that has taken too many hops. The answer is the `403` of a workspace that does not exist, and the loop
+  is in the log and the audit event of the shard. A short chain of mounted workspaces still works.
   The header is replaced on every hop, so a value sent by a client only counts against that client's
   own request. Components that are never a legitimate target of forwarding, such as the cache server,
   reject any request carrying that header outright.
