@@ -50,7 +50,8 @@ func frontOf(t *testing.T, backend http.Handler) string {
 			Target: func(req *http.Request) (*url.URL, error) {
 				return url.Parse(backendServer.URL + req.URL.Path)
 			},
-			Transport: backendServer.Client().Transport,
+			Transport:      backendServer.Client().Transport,
+			AllowedHeaders: UpgradeAllowedHeaders(),
 		},
 	})
 	require.NoError(t, err)
@@ -96,6 +97,12 @@ func TestProtocolUpgradeIsForwarded(t *testing.T) {
 			http.Error(w, "no upgrade asked for", http.StatusBadRequest)
 			return
 		}
+		// Without the headers of the handshake a backend refuses to
+		// upgrade: exec, attach and port-forward failed that way.
+		if req.Header.Get("X-Stream-Protocol-Version") == "" || req.Header.Get("Sec-Websocket-Key") == "" {
+			http.Error(w, "handshake incomplete", http.StatusBadRequest)
+			return
+		}
 		conn, rw, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			return
@@ -120,7 +127,7 @@ func TestProtocolUpgradeIsForwarded(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	fmt.Fprintf(conn, "GET /exec HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n", frontURL.Host)
+	fmt.Fprintf(conn, "GET /exec HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: echo\r\nX-Stream-Protocol-Version: v4.channel.k8s.io\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", frontURL.Host)
 
 	reader := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(reader, nil)

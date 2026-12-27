@@ -50,6 +50,20 @@ func SafeAllowedHeaders() []string {
 	}
 }
 
+// UpgradeAllowedHeaders returns the request headers of the handshake of a protocol upgrade:
+// exec, attach, port-forward and watches over a websocket.
+// They are for a forwarder in front of a backend that serves those.
+// Connection and Upgrade are forwarded either way.
+func UpgradeAllowedHeaders() []string {
+	return []string{
+		"Sec-Websocket-Key",
+		"Sec-Websocket-Version",
+		"Sec-Websocket-Protocol",
+		"Sec-Websocket-Extensions",
+		"X-Stream-Protocol-Version",
+	}
+}
+
 const (
 	authorizationHeader = "Authorization"
 	impersonationPrefix = "Impersonate-"
