@@ -683,7 +683,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		*c.preHandlerChainMux = []*http.ServeMux{mux}
 		// Requests for mounted workspaces bypass the mux: their remaining path
 		// belongs to the mount target and must not be captured by e.g. /services/.
-		apiHandler = kcpfilters.WithMountBypass(mux, apiHandler)
+		apiHandler = kcpfilters.WithScopedBypass(mux, apiHandler)
 
 		apiHandler = filters.WithAuditInit(apiHandler) // Must run before any audit annotation is made
 		// Defense-in-depth: after WithLocalProxy has resolved the workspace path to
