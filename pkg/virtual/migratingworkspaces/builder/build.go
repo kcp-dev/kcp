@@ -18,8 +18,8 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"path"
 	"slices"
@@ -28,13 +28,13 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/rest"
-	transport "k8s.io/client-go/transport"
 	"k8s.io/klog/v2"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/handler"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing/forward"
 
 	bootstrappolicy "github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/pkg/logging"
@@ -91,16 +91,14 @@ func resolveRootPath(ctx context.Context, match framework.PathMatch) (accepted b
 	return true, match.PrefixToStrip(), ctx
 }
 
-// migratingHandler is a narrow reverse proxy that forwards the
-// LogicalClusterDump endpoint to the local shard. Anything else under the
-// VW prefix is rejected.
+// migratingHandler forwards the LogicalClusterDump endpoint to the local
+// shard. Anything else under the VW prefix is rejected.
 type migratingHandler struct {
-	proxy *httputil.ReverseProxy
-	host  string
+	forwarder http.Handler
 }
 
 func newMigratingHandler(cfg *rest.Config) (http.Handler, error) {
-	target, err := url.Parse(cfg.Host)
+	shard, err := url.Parse(cfg.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -108,17 +106,36 @@ func newMigratingHandler(cfg *rest.Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	proxy := &httputil.ReverseProxy{
-		Transport: transport,
-		ErrorLog:  logging.NewReverseProxyErrorLog(klog.Background()),
-		Rewrite:   func(*httputil.ProxyRequest) {}, // request is fully rewritten before ServeHTTP forwards
+
+	// The caller is impersonated, so the dump handler sees the real user
+	// (e.g. system:kcp:external-logical-cluster-admin), scopes and warrants included.
+	forwarder, err := forward.NewImpersonating(forward.ImpersonatingOptions{
+		Options: forward.Options{
+			Target: func(req *http.Request) (*url.URL, error) {
+				cluster := genericapirequest.ClusterFrom(req.Context())
+				if cluster == nil || cluster.Name.Empty() {
+					return nil, errors.New("no cluster in context")
+				}
+				return &url.URL{
+					Scheme:   "https",
+					Host:     shard.Host,
+					Path:     cluster.Name.Path().RequestPath() + req.URL.Path,
+					RawQuery: req.URL.RawQuery,
+				}, nil
+			},
+			Transport:      transport,
+			AllowedHeaders: forward.SafeAllowedHeaders(),
+			ErrorLog:       logging.NewReverseProxyErrorLog(klog.Background()),
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
-	return &migratingHandler{proxy: proxy, host: target.Host}, nil
+	return &migratingHandler{forwarder: forwarder}, nil
 }
 
 func (h *migratingHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
-	logger := klog.FromContext(ctx)
 
 	cluster := genericapirequest.ClusterFrom(ctx)
 	if cluster == nil || cluster.Name.Empty() {
@@ -131,22 +148,6 @@ func (h *migratingHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	outReq := req.Clone(ctx)
-	outReq.URL.Scheme = "https"
-	outReq.URL.Host = h.host
-	outReq.URL.Path = cluster.Name.Path().RequestPath() + req.URL.Path
-	outReq.Host = h.host
-	outReq.RequestURI = ""
-
-	// Forward the caller's identity via impersonation so the dump handler
-	// sees the real user (e.g. system:kcp:external-logical-cluster-admin).
-	if userInfo, ok := genericapirequest.UserFrom(ctx); ok {
-		outReq.Header.Set(transport.ImpersonateUserHeader, userInfo.GetName())
-		for _, group := range userInfo.GetGroups() {
-			outReq.Header.Add(transport.ImpersonateGroupHeader, group)
-		}
-	}
-
-	logger.V(2).Info("migrating VW proxying dump", "cluster", cluster.Name, "url", outReq.URL.String())
-	h.proxy.ServeHTTP(w, outReq)
+	klog.FromContext(ctx).V(2).Info("migrating VW proxying dump", "cluster", cluster.Name)
+	h.forwarder.ServeHTTP(w, req)
 }
