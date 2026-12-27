@@ -205,7 +205,8 @@ kubectl --server=https://kcp.example.com/clusters/root:remote-workspace get pods
 3. The shard authenticates the caller, records an audit event and checks that the caller may `get` the
    `remote-workspace` Workspace object in `root`
 4. The shard proxies the request to `https://my-proxy-service.com/api/v1/pods`, carrying the caller's
-   identity in `X-Remote-User`, `X-Remote-Group` and `X-Remote-Extra-*` headers and nothing else
+   identity in `X-Remote-User`, `X-Remote-Group` and `X-Remote-Extra-*` headers.
+   Additionally most headers are removed from the request.
 5. Your controller's proxy service handles the request and returns the response
 
 !!! Important
