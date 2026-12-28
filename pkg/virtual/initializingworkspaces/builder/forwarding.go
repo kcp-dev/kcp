@@ -19,22 +19,17 @@ package builder
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apiextensions-apiserver/pkg/registry/customresource"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/registry/rest"
-	"k8s.io/klog/v2"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
@@ -42,6 +37,8 @@ import (
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apiserver"
 	registry "github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
+
+	virtualshared "github.com/kcp-dev/kcp/pkg/virtual/shared"
 )
 
 func initializingWorkspaceRequirements(initializer corev1alpha1.LogicalClusterInitializer) (labels.Requirements, error) {
@@ -227,35 +224,8 @@ func withUpdateValidation(initializer corev1alpha1.LogicalClusterInitializer) re
 		delegateUpdater := storage.UpdaterFunc
 		storage.UpdaterFunc = func(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc, updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, options *metav1.UpdateOptions) (runtime.Object, bool, error) {
 			validationFunc := rest.ValidateObjectUpdateFunc(func(ctx context.Context, obj, old runtime.Object) error {
-				logger := klog.FromContext(ctx)
-				previous, _, err := unstructured.NestedStringSlice(old.(*unstructured.Unstructured).UnstructuredContent(), "status", "initializers")
-				if err != nil {
-					return errors.NewInternalError(fmt.Errorf("error accessing initializers from old object: %w", err))
-				}
-				current, _, err := unstructured.NestedStringSlice(obj.(*unstructured.Unstructured).UnstructuredContent(), "status", "initializers")
-				if err != nil {
-					logger.Error(err, "error accessing initializers from new object")
-					return errors.NewInternalError(fmt.Errorf("error accessing initializers from old object: %w", err))
-				}
-				invalidUpdateErr := errors.NewInvalid(
-					tenancyv1alpha1.Kind("LogicalCluster"),
-					name,
-					field.ErrorList{field.Invalid(
-						field.NewPath("status", "initializers"),
-						current,
-						fmt.Sprintf("only removing the %q initializer is supported", initializer),
-					)},
-				)
-				// Allow updates that don't touch initializers (e.g. condition-only status
-				// updates while bindings are still pending). Otherwise require exactly one
-				// initializer removed and it must be the one this VW is scoped to.
-				if len(previous) != len(current) {
-					if len(previous)-len(current) != 1 {
-						return invalidUpdateErr
-					}
-					if slices.Contains(current, string(initializer)) {
-						return invalidUpdateErr
-					}
+				if err := virtualshared.ValidateLifecycleStatusUpdate("initializers", string(initializer), name, obj, old); err != nil {
+					return err
 				}
 				return updateValidation(ctx, obj, old)
 			})
