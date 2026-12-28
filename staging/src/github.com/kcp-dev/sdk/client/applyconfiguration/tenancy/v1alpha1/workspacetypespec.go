@@ -93,7 +93,7 @@ type WorkspaceTypeSpecApplyConfiguration struct {
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
 	// Required when initializer is true. Initializers of WorkspaceTypes that were
-	// created without initializerPermissions cannot access workspace content until
+	// stored without initializerPermissions cannot access workspace content until
 	// the permissions are set.
 	//
 	// Changes take effect immediately for all workspaces of this type.
@@ -104,7 +104,7 @@ type WorkspaceTypeSpecApplyConfiguration struct {
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
 	// Required when terminator is true. Terminators of WorkspaceTypes that were
-	// created without terminatorPermissions cannot access workspace content until
+	// stored without terminatorPermissions cannot access workspace content until
 	// the permissions are set.
 	//
 	// Changes take effect immediately for all workspaces of this type.

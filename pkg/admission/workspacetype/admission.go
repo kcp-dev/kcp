@@ -55,9 +55,9 @@ import (
 //     the default-apibinding-controller to create APIBindings on their behalf
 //     to APIExports they cannot bind directly.
 //
-//   - .spec.initializerPermissions must be set when .spec.initializer is,
-//     and .spec.terminatorPermissions when .spec.terminator is.
-//     WorkspaceTypes that already lack them can still be updated, with a warning.
+// It warns when an initializer or terminator is set without its permissions.
+// The CRD schema rejects such a spec. The warning covers objects stored before
+// that, which can still be updated as long as their spec does not change.
 
 const (
 	PluginName = "tenancy.kcp.io/WorkspaceType"
@@ -140,10 +140,6 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 		}
 	}
 
-	if err := checkLifecyclePermissions(a, wt); err != nil {
-		return err
-	}
-
 	if err := o.checkDefaultAPIBindingsPermissions(ctx, a, clusterName, wt); err != nil {
 		return err
 	}
@@ -152,41 +148,6 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 		warning.AddWarning(ctx, "", text)
 	}
 
-	return nil
-}
-
-// checkLifecyclePermissions ensures that a WorkspaceType with an initializer or
-// a terminator declares the permissions of that controller.
-//
-// An update of a WorkspaceType that already lacks them is allowed. Objects
-// created before the permissions became required must stay updatable, e.g. for
-// status, labels and finalizers. Their initializers and terminators get no
-// access to workspace content until the permissions are set.
-func checkLifecyclePermissions(a admission.Attributes, wt *tenancyv1alpha1.WorkspaceType) error {
-	lacksInitializer, lacksTerminator := lacksInitializerPermissions(wt), lacksTerminatorPermissions(wt)
-	if !lacksInitializer && !lacksTerminator {
-		return nil
-	}
-
-	if a.GetOperation() == admission.Update {
-		oldU, ok := a.GetOldObject().(*unstructured.Unstructured)
-		if !ok {
-			return fmt.Errorf("unexpected type %T", a.GetOldObject())
-		}
-		oldWT := &tenancyv1alpha1.WorkspaceType{}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(oldU.Object, oldWT); err != nil {
-			return fmt.Errorf("failed to convert old unstructured to WorkspaceType: %w", err)
-		}
-		lacksInitializer = lacksInitializer && !lacksInitializerPermissions(oldWT)
-		lacksTerminator = lacksTerminator && !lacksTerminatorPermissions(oldWT)
-	}
-
-	if lacksInitializer {
-		return admission.NewForbidden(a, errors.New(".spec.initializerPermissions must be set when .spec.initializer is true"))
-	}
-	if lacksTerminator {
-		return admission.NewForbidden(a, errors.New(".spec.terminatorPermissions must be set when .spec.terminator is true"))
-	}
 	return nil
 }
 

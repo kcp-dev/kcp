@@ -147,13 +147,14 @@ through the `alpha` initializer is gated by `alpha`'s permissions only.
 
 #### WorkspaceTypes without `initializerPermissions`
 
-`initializerPermissions` is required when `initializer` is `true`. kcp rejects a new `WorkspaceType` that sets only
-`initializer`.
+`initializerPermissions` is required when `initializer` is `true`. The `WorkspaceType` schema rejects a spec that sets
+`initializer` without them.
 
 Earlier versions impersonated the workspace owner for such types, which gave the controller cluster-admin in the
-workspace. This is no longer supported. Existing `WorkspaceType`s without `initializerPermissions` can still be updated,
-but the content proxy answers their initializers with `403` until the permissions are set. The initializers can still
-list and watch their `LogicalCluster`s and remove themselves from `status.initializers`.
+workspace. This is no longer supported. `WorkspaceType`s stored by an earlier version without `initializerPermissions`
+keep working for metadata and status updates, but any change to their spec must add the permissions. Until then the
+content proxy answers their initializers with `403`. The initializers can still list and watch their `LogicalCluster`s
+and remove themselves from `status.initializers`.
 
 Before you upgrade, find the affected `WorkspaceType`s in each workspace that defines types, and add the rules their
 controllers need:

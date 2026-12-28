@@ -54,6 +54,8 @@ type WorkspaceType struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="!has(self.initializer) || !self.initializer || (has(self.initializerPermissions) && size(self.initializerPermissions) > 0)",message="initializerPermissions must be set when initializer is true"
+	// +kubebuilder:validation:XValidation:rule="!has(self.terminator) || !self.terminator || (has(self.terminatorPermissions) && size(self.terminatorPermissions) > 0)",message="terminatorPermissions must be set when terminator is true"
 	Spec WorkspaceTypeSpec `json:"spec,omitempty"`
 
 	// +optional
@@ -158,7 +160,7 @@ type WorkspaceTypeSpec struct {
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
 	// Required when initializer is true. Initializers of WorkspaceTypes that were
-	// created without initializerPermissions cannot access workspace content until
+	// stored without initializerPermissions cannot access workspace content until
 	// the permissions are set.
 	//
 	// Changes take effect immediately for all workspaces of this type.
@@ -172,7 +174,7 @@ type WorkspaceTypeSpec struct {
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
 	// Required when terminator is true. Terminators of WorkspaceTypes that were
-	// created without terminatorPermissions cannot access workspace content until
+	// stored without terminatorPermissions cannot access workspace content until
 	// the permissions are set.
 	//
 	// Changes take effect immediately for all workspaces of this type.

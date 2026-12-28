@@ -139,13 +139,14 @@ The synthetic group prefix `system:kcp:terminator:*` is included in the front-pr
 
 #### WorkspaceTypes without `terminatorPermissions`
 
-`terminatorPermissions` is required when `terminator` is `true`. kcp rejects a new `WorkspaceType` that sets only
-`terminator`.
+`terminatorPermissions` is required when `terminator` is `true`. The `WorkspaceType` schema rejects a spec that sets
+`terminator` without them.
 
 Earlier versions impersonated the workspace owner for such types, which gave the controller cluster-admin in the
-workspace. This is no longer supported. Existing `WorkspaceType`s without `terminatorPermissions` can still be updated,
-but the content proxy answers their terminators with `403` until the permissions are set. The terminators can still
-list and watch their `LogicalCluster`s and remove themselves from `status.terminators`, so workspace deletion does
+workspace. This is no longer supported. `WorkspaceType`s stored by an earlier version without `terminatorPermissions`
+keep working for metadata and status updates, but any change to their spec must add the permissions. Until then the
+content proxy answers their terminators with `403`. The terminators can still list and watch their `LogicalCluster`s
+and remove themselves from `status.terminators`, so workspace deletion does
 not get stuck.
 
 Before you upgrade, find the affected `WorkspaceType`s in each workspace that defines types, and add the rules their
