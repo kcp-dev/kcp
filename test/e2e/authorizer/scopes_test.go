@@ -39,15 +39,19 @@ import (
 	"github.com/kcp-dev/sdk/apis/core"
 	kcptesting "github.com/kcp-dev/sdk/testing"
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
+	kcptestingserver "github.com/kcp-dev/sdk/testing/server"
 
 	"github.com/kcp-dev/kcp/test/e2e/framework"
 )
 
 func TestSubjectAccessReview(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, framework.SerialSuite)
 
-	server := kcptesting.SharedKcpServer(t)
+	server := kcptesting.PrivateKcpServer(t,
+		kcptesting.WithDefaultTokenAuthFile(t),
+		kcptestingserver.WithCustomArguments("--feature-gates=Warrants=true"),
+	)
 	cfg := server.BaseConfig(t)
 	wsPath, ws := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
 

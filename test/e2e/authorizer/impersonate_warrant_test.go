@@ -62,12 +62,15 @@ import (
 // admission evaluates in the provider workspace.
 func TestImpersonationWarrantScoping(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, framework.SerialSuite)
 
 	ctx, cancelFn := context.WithCancel(context.Background())
 	t.Cleanup(cancelFn)
 
-	server := kcptesting.SharedKcpServer(t)
+	server := kcptesting.PrivateKcpServer(t,
+		kcptesting.WithDefaultTokenAuthFile(t),
+		kcptestingserver.WithCustomArguments("--feature-gates=Warrants=true"),
+	)
 	cfg := server.BaseConfig(t)
 
 	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
@@ -214,12 +217,15 @@ func TestImpersonationWarrantScoping(t *testing.T) {
 // system:kcp:admin used to bypass that gate.
 func TestImpersonationWarrantPrivilegedGroups(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, framework.SerialSuite)
 
 	ctx, cancelFn := context.WithCancel(context.Background())
 	t.Cleanup(cancelFn)
 
-	server := kcptesting.SharedKcpServer(t)
+	server := kcptesting.PrivateKcpServer(t,
+		kcptesting.WithDefaultTokenAuthFile(t),
+		kcptestingserver.WithCustomArguments("--feature-gates=Warrants=true"),
+	)
 	cfg := server.BaseConfig(t)
 
 	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
