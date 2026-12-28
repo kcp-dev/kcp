@@ -5336,6 +5336,7 @@ define additional types.</p>
   (objects of type <code>WorkspaceType</code>).</li>
 <li><strong>Home Workspace</strong> is a user's private workspace, created on first
   access. It holds user resources such as secrets, configmaps, etc.
+  Only available with the <code>HomeWorkspaces</code> feature gate.
   See <a href="#user-home-workspaces">User Home Workspaces</a> below.</li>
 <li><strong>Universal Workspace</strong> is a basic type of workspace with no
   particular nature. Has no restrictions on parent or child workspace
@@ -5362,7 +5363,8 @@ users inherit this permission automatically for type <code>Universal</code>.</p>
 </div>
 <p>The different workspace types are discussed below.</p>
 <h2 id="user-home-workspaces">User Home Workspaces<a class="headerlink" href="#user-home-workspaces" title="Permanent link">&para;</a></h2>
-<p>User home workspaces are an optional feature of kcp, enabled with <code>--enable-home-workspaces</code>.
+<p>User home workspaces are an optional feature of kcp, disabled by default.
+Enable them with <code>--feature-gates=HomeWorkspaces=true</code> on all shards and the front-proxy.
 Each user gets a private workspace where they are cluster-admin.</p>
 <p>There is a special virtual workspace called <code>~</code> in the root workspace. Accessing it
 (e.g. <code>kubectl ws ~</code>) resolves to the current user's home workspace. The home workspace
@@ -5378,6 +5380,17 @@ path <code>user:&lt;user-name&gt;</code>.</p>
 <code>root:users:a8:f1:adam</code>. Those "bucket-style" home workspaces are still resolved if
 they exist, but new ones are no longer created that way.</p>
 </div>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Enabling the feature grants all <code>system:authenticated</code> users access to the root workspace
+and lets them list its workspaces and workspace types.</p>
+</div>
+<p>When the feature is disabled, kcp revokes these grants on the next start of the root shard.
+Existing home workspaces and the <code>home</code> workspace type are not deleted, but <code>~</code> and
+<code>user:&lt;user-name&gt;</code> no longer resolve. Existing home workspaces stay reachable by their logical
+cluster name. To keep the root workspace readable without home
+workspaces, bind <code>system:kcp:workspace:access</code> and <code>system:kcp:tenancy:reader</code> to the desired
+groups in the root workspace, using your own <code>ClusterRoleBinding</code> names.</p>
 <h2 id="organization-workspaces">Organization Workspaces<a class="headerlink" href="#organization-workspaces" title="Permanent link">&para;</a></h2>
 <p>Organization workspaces are workspaces of type <code>Organization</code>, defined in the
 root workspace. Organization workspaces are accessible at <code>/clusters/root:&lt;org-name&gt;</code>.</p>
