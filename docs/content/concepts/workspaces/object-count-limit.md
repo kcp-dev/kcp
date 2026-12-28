@@ -37,7 +37,7 @@ kubectl annotate logicalcluster cluster core.kcp.io/max-total-objects=1000 --ove
 
 ## Semantics
 
-* Only object creation is limited. **Deletes are always allowed** (and free up capacity),
+* Only object creation is limited. **Deletes are always allowed**,
   as are updates and subresource requests.
 * Enforcement only starts once the logical cluster is `Ready`; workspace bootstrapping
   and initialization are never blocked.
@@ -54,6 +54,7 @@ combined with in-memory bookkeeping between scans. As a consequence:
 
 * Small, short-lived overshoots of the limit are possible under highly concurrent writes.
 * Drift (e.g. from writes that fail after admission) self-corrects within one scan interval.
+* Deleted objects free up capacity with the next scan, not with the delete request.
 * After enabling enforcement (flag or first annotation), it becomes active within one
   scan interval.
 
