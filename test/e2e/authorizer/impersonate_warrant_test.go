@@ -350,6 +350,7 @@ func TestImpersonationWarrantPrivilegedGroups(t *testing.T) {
 	_, err = user1KcpClient.Cluster(wsPath).ApisV1alpha2().APIExports().Get(ctx, export.Name, metav1.GetOptions{})
 	require.NoError(t, err)
 }
+
 // TestImpersonationReservedExtraRejected verifies that only system:masters may
 // impersonate kcp-reserved extra keys that have no scoped semantics, while
 // scopes keep being accepted from everybody.
