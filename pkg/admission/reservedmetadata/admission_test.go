@@ -19,6 +19,7 @@ package reservedmetadata
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/handlers"
@@ -401,6 +403,57 @@ func TestValidate(t *testing.T) {
 			}
 			if gotErr != tc.wantErr {
 				t.Errorf("want error %q, got %q", tc.wantErr, gotErr)
+			}
+		})
+	}
+}
+
+func TestAdmit(t *testing.T) {
+	t.Parallel()
+
+	created := metav1.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	replica := func() *v1.ConfigMap {
+		return &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:               "chosen",
+				CreationTimestamp: created,
+				DeletionTimestamp: &created,
+				Annotations: map[string]string{
+					shard.AnnotationKey: "root",
+					"example.com/kept":  "value",
+				},
+			},
+		}
+	}
+
+	cases := map[string]struct {
+		obj         *v1.ConfigMap
+		op          admission.Operation
+		subresource string
+		expectedUID types.UID
+	}{
+		"create wipes system fields sent with the shard annotation": {replica(), admission.Create, "", ""},
+		"create without the shard annotation is left alone": {
+			&v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "chosen"}}, admission.Create, "", "chosen",
+		},
+		"subresource create keeps system fields": {replica(), admission.Create, "status", "chosen"},
+		"update keeps system fields":             {replica(), admission.Update, "", "chosen"},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			attr := admission.NewAttributesRecord(cas.obj, nil, schema.GroupVersionKind{}, "", "test", schema.GroupVersionResource{},
+				cas.subresource, cas.op, &metav1.CreateOptions{}, false, &user.DefaultInfo{Groups: []string{user.SystemPrivilegedGroup}})
+			require.NoError(t, (&reservedMetadata{}).Admit(context.Background(), attr, nil))
+
+			require.NotContains(t, cas.obj.Annotations, shard.AnnotationKey, "the shard annotation must be dropped for every user")
+			require.Equal(t, cas.expectedUID, cas.obj.UID)
+			if cas.expectedUID == "" {
+				require.True(t, cas.obj.CreationTimestamp.IsZero())
+				require.Nil(t, cas.obj.DeletionTimestamp)
+				require.Equal(t, "value", cas.obj.Annotations["example.com/kept"], "other annotations must be kept")
 			}
 		})
 	}
