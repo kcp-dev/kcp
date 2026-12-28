@@ -150,6 +150,9 @@ const (
 	// ResourceNotClusterScoped is a reason for the ClusterCachedResourceValid condition
 	// that the resource in ClusterCachedResource is not cluster scoped.
 	ResourceNotClusterScoped = "ResourceNotClusterScoped"
+	// LabelSelectorInvalidReason is a reason for the ClusterCachedResourceValid condition
+	// that the label selector in ClusterCachedResource cannot be used.
+	LabelSelectorInvalidReason = "LabelSelectorInvalid"
 
 	// InternalErrorReason is a reason used by multiple conditions that something went wrong.
 	InternalErrorReason = "InternalError"

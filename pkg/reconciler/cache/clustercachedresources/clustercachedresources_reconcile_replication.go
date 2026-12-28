@@ -27,6 +27,8 @@ import (
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	"github.com/kcp-dev/logicalcluster/v3"
 	cachev1alpha1 "github.com/kcp-dev/sdk/apis/cache/v1alpha1"
+	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
+	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 
 	"github.com/kcp-dev/kcp/pkg/informer"
@@ -59,7 +61,25 @@ func (r *replication) reconcile(ctx context.Context, clusterCachedResource *cach
 	}
 	cluster := logicalcluster.From(clusterCachedResource)
 
-	selection := replicationcontroller.SelectionFor(clusterCachedResource)
+	// A selector we cannot use gives a selection that publishes nothing. We do
+	// not return on that error: the replication controller has to run with the
+	// empty selection, so that it stops publishing and takes out of the cache
+	// what an earlier selection put there. Returning here would leave a running
+	// controller on its previous selection and the cache as it is.
+	selection, err := replicationcontroller.SelectionFor(clusterCachedResource)
+	if err != nil {
+		conditions.MarkFalse(
+			clusterCachedResource,
+			cachev1alpha1.ClusterCachedResourceValid,
+			cachev1alpha1.LabelSelectorInvalidReason,
+			conditionsv1alpha1.ConditionSeverityError,
+			"Invalid label selector: %v",
+			err,
+		)
+	} else if conditions.GetReason(clusterCachedResource, cachev1alpha1.ClusterCachedResourceValid) == cachev1alpha1.LabelSelectorInvalidReason {
+		// The selector is usable again, take back what we reported about it.
+		conditions.MarkTrue(clusterCachedResource, cachev1alpha1.ClusterCachedResourceValid)
+	}
 
 	clusterName := logicalcluster.From(clusterCachedResource)
 	controllerName := controllerNameFor(clusterCachedResource)
