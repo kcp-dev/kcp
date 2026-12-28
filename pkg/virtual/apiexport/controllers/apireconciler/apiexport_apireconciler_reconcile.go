@@ -33,6 +33,7 @@ import (
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
+	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apidefinition"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
@@ -46,21 +47,24 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 	logger := klog.FromContext(ctx)
 	ctx = klog.NewContext(ctx, logger)
 
-	if apiExport == nil || apiExport.Status.IdentityHash == "" {
-		c.mutex.RLock()
-		_, found := c.apiSets[apiDomainKey]
-		c.mutex.RUnlock()
+	// An identity hash that was not verified against the identity secret may belong to another export.
+	if apiExport == nil || apiExport.Status.IdentityHash == "" || !conditions.IsTrue(apiExport, apisv1alpha2.APIExportIdentityValid) {
+		// remove the APIDomain
+		c.mutex.Lock()
+		oldSet, found := c.apiSets[apiDomainKey]
+		delete(c.apiSets, apiDomainKey)
+		c.mutex.Unlock()
 
 		if !found {
 			logger.V(3).Info("no APIs found for API domain key")
 			return nil
 		}
 
-		// remove the APIDomain
-		c.mutex.Lock()
-		defer c.mutex.Unlock()
 		logger.V(2).Info("deleting APIs for API domain key")
-		delete(c.apiSets, apiDomainKey)
+		// Established watches outlive the removed definitions unless they are torn down.
+		for _, oldDef := range oldSet {
+			oldDef.TearDown()
+		}
 		return nil
 	}
 
