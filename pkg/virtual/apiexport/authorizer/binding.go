@@ -24,7 +24,6 @@ import (
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -35,7 +34,7 @@ import (
 	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
-	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	"github.com/kcp-dev/kcp/pkg/authorization"
 )
 
 type boundAPIAuthorizer struct {
@@ -44,8 +43,6 @@ type boundAPIAuthorizer struct {
 
 	delegate authorizer.Authorizer
 }
-
-const wildcardVerb = "*"
 
 var readOnlyVerbs = []string{"get", "list", "watch"}
 
@@ -64,39 +61,13 @@ func NewBoundAPIAuthorizer(delegate authorizer.Authorizer, apiBindingInformer ap
 				return nil, err
 			}
 
-			for _, binding := range bindings {
-				if binding == nil {
-					continue
-				}
-
-				if binding.Spec.Reference.Export == nil || binding.Spec.Reference.Export.Name != apiExportName {
-					continue
-				}
-
-				if binding.Status.APIExportClusterName == apiExportCluster {
-					return binding, nil
-				}
-
-				// During binding initialization, Status.APIExportClusterName may not be set yet.
-				// Fall back to matching via the spec path.
-				if binding.Status.APIExportClusterName == "" && binding.Spec.Reference.Export.Path == apiExportCluster {
-					return binding, nil
-				}
+			if binding := authorization.APIBindingForExport(bindings, apiExportCluster, apiExportName); binding != nil {
+				return binding, nil
 			}
 
 			return nil, fmt.Errorf("no suitable binding found")
 		},
 	}
-}
-
-// exportClaimsResource reports whether the APIExport claims group/resource for identityHash.
-func exportClaimsResource(export *apisv1alpha2.APIExport, group, resource, identityHash string) bool {
-	for _, claim := range export.Spec.PermissionClaims {
-		if claim.Group == group && claim.Resource == resource && claim.IdentityHash == identityHash {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *boundAPIAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
@@ -131,72 +102,11 @@ func (a *boundAPIAuthorizer) Authorize(ctx context.Context, attr authorizer.Attr
 		return authorizer.DecisionDeny, "could not find suitable APIBinding in target logical cluster", nil //nolint:nilerr // this is on purpose, we want to deny, not return a server error
 	}
 
-	// check if request is for a bound resource.
-	for _, resource := range apiBinding.Status.BoundResources {
-		if resource.Group == attr.GetAPIGroup() && resource.Resource == attr.GetResource() {
-			return a.delegate.Authorize(ctx, attr)
-		}
+	// check if the request is for a bound resource or an accepted permission claim with correct verbs.
+	verbClaimed := func(claimed sets.Set[string]) bool {
+		return claimed.HasAny(attr.GetVerb(), authorization.WildcardVerb)
 	}
-
-	// check if a resource claim for this resource has been accepted and has correct verbs.
-	// normalize the requested group/resource to handle the events.k8s.io ↔ core/v1 equivalence.
-	normalizedGR := permissionclaim.NormalizeEventGroupResource(schema.GroupResource{Group: attr.GetAPIGroup(), Resource: attr.GetResource()})
-	sub := attr.GetSubresource()
-	claimedResource := normalizedGR.Resource
-	if sub != "" {
-		// subresources must be claimed explicitly, except status which
-		// may inherit the parent resource claim
-		claimedResource = normalizedGR.Resource + "/" + sub
-	}
-	for _, permissionClaim := range apiBinding.Spec.PermissionClaims {
-		if permissionClaim.State != apisv1alpha2.ClaimAccepted {
-			// if the claim is not accepted it cannot be used.
-			continue
-		}
-
-		if permissionClaim.Group != normalizedGR.Group {
-			continue
-		}
-
-		switch {
-		case permissionClaim.Resource == claimedResource:
-			// claim for the requested resource/subresource
-		case sub == "status" && permissionClaim.Resource == normalizedGR.Resource:
-			// status inherits the parent claim unless the export
-			// claims status for the same identity
-			if exportClaimsResource(apiExport, normalizedGR.Group, claimedResource, permissionClaim.IdentityHash) {
-				continue
-			}
-		default:
-			continue
-		}
-
-		apiBindingVerbs := sets.New(permissionClaim.Verbs...)
-
-		apiExportVerbs := sets.New[string]()
-		for _, exportPermpermissionClaim := range apiExport.Spec.PermissionClaims {
-			if exportPermpermissionClaim.EqualGRI(permissionClaim.PermissionClaim) {
-				apiExportVerbs.Insert(exportPermpermissionClaim.Verbs...)
-				break
-			}
-		}
-
-		// a wildcard on either side allows everything the other side allows.
-		var allowedVerbs sets.Set[string]
-		switch {
-		case apiExportVerbs.Has(wildcardVerb):
-			allowedVerbs = apiBindingVerbs
-		case apiBindingVerbs.Has(wildcardVerb):
-			allowedVerbs = apiExportVerbs
-		default:
-			allowedVerbs = apiBindingVerbs.Intersection(apiExportVerbs)
-		}
-
-		if !allowedVerbs.HasAny(attr.GetVerb(), wildcardVerb) {
-			// if the requested verb is not found, the claim cannot be used.
-			continue
-		}
-
+	if authorization.APIExportProvides(apiExport, apiBinding, attr, verbClaimed) {
 		return a.delegate.Authorize(ctx, attr)
 	}
 

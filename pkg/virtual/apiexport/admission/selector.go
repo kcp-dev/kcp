@@ -35,6 +35,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/admission"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
+	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
 )
 
@@ -54,24 +55,8 @@ func NewSelectorAdmission(apiBindingInformer apisv1alpha2informers.APIBindingClu
 				return nil, err
 			}
 
-			for _, binding := range bindings {
-				if binding == nil {
-					continue
-				}
-
-				if binding.Spec.Reference.Export == nil || binding.Spec.Reference.Export.Name != apiExportName {
-					continue
-				}
-
-				if binding.Status.APIExportClusterName == apiExportCluster {
-					return binding, nil
-				}
-
-				// During binding initialization, Status.APIExportClusterName may not be set yet.
-				// Fall back to matching via the spec path.
-				if binding.Status.APIExportClusterName == "" && binding.Spec.Reference.Export.Path == apiExportCluster {
-					return binding, nil
-				}
+			if binding := authorization.APIBindingForExport(bindings, apiExportCluster, apiExportName); binding != nil {
+				return binding, nil
 			}
 
 			return nil, fmt.Errorf("no suitable binding found")
