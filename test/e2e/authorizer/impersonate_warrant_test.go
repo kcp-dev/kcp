@@ -213,7 +213,7 @@ func TestImpersonationWarrantScoping(t *testing.T) {
 // system:kcp:admin used to bypass that gate.
 func TestImpersonationWarrantPrivilegedGroups(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, "control-plane")
 
 	ctx, cancelFn := context.WithCancel(context.Background())
 	t.Cleanup(cancelFn)
@@ -350,6 +350,7 @@ func TestImpersonationWarrantPrivilegedGroups(t *testing.T) {
 	_, err = user1KcpClient.Cluster(wsPath).ApisV1alpha2().APIExports().Get(ctx, export.Name, metav1.GetOptions{})
 	require.NoError(t, err)
 }
+
 // TestImpersonationReservedExtraRejected verifies that only system:masters may
 // impersonate kcp-reserved extra keys that have no scoped semantics, while
 // scopes keep being accepted from everybody.
