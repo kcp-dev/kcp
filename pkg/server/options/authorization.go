@@ -238,8 +238,6 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 			AuthorizerName: "bypass-logicalclustermanagement",
 			Authorizer:     authz.NewDecorator("bypass-logicalclustermanagement", authz.NewLogicalClusterManagementBypassAuthorizer(bootstrapAuth)).AddAuditLogging().AddAnonymization(),
 		},
-		// Allow the synthetic intializing and terminating pre-authorized requests through.
-		union.NamedAuthorizer{AuthorizerName: "bypass-lifecyclegroups", Authorizer: authz.NewLifecycleGroupsAuthorizer(getLogicalCluster)},
 	)
 
 	// pre-gates run before any grant
@@ -336,6 +334,10 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	gates = authz.NewSystemCRDAuthorizer(gates)
 	gates = authz.NewDecorator("gate-systemcrd", gates).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
+	// Synthetic initializing and terminating requests are pre-authorized by the virtual workspace. They
+	// skip the grants and the required groups, but not the gates above.
+	lifecycleAuth := withGates(authz.NewLifecycleGroupsAuthorizer(getLogicalCluster), gates)
+
 	// workspaces are annotated to list the groups required on users wishing to access the workspace -
 	// this is mostly useful when adding a core set of groups to an org workspace and having them inherited
 	// by child workspaces; this gives administrators of an org control over which users can be given access
@@ -357,6 +359,13 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		if dec, reason, err := bypassAuth.Authorize(ctx, attr); err != nil {
 			return authorizer.DecisionNoOpinion, "", err
 		} else if dec == authorizer.DecisionAllow {
+			return dec, reason, nil
+		}
+
+		// check pre-authorized lifecycle requests
+		if dec, reason, err := lifecycleAuth.Authorize(ctx, attr); err != nil {
+			return authorizer.DecisionNoOpinion, reason, err
+		} else if dec != authorizer.DecisionNoOpinion {
 			return dec, reason, nil
 		}
 
@@ -391,4 +400,24 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	})
 
 	return nil
+}
+
+// withGates returns an authorizer that lets gates deny what grant allows.
+func withGates(grant, gates authorizer.Authorizer) authorizer.Authorizer {
+	return authorizer.AuthorizerFunc(func(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+		dec, reason, err := grant.Authorize(ctx, attr)
+		if err != nil || dec != authorizer.DecisionAllow {
+			return dec, reason, err
+		}
+
+		gateDec, gateReason, err := gates.Authorize(ctx, attr)
+		if err != nil {
+			return authorizer.DecisionNoOpinion, gateReason, err
+		}
+		if gateDec == authorizer.DecisionDeny {
+			return gateDec, gateReason, nil
+		}
+
+		return dec, reason, nil
+	})
 }
