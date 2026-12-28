@@ -387,7 +387,9 @@ The authorizers are evaluated in five fixed groups:
    first place, e.g. whether the logical cluster a request is made for
    exists.
 3. **Pre-grant**: Grants vital to kcp functionality, e.g. the permissions
-   a workspace type declares for its initializers and terminators.
+   a workspace type declares for its initializers and terminators, and
+   what an APIBinding provides to the owner of its APIExport through the
+   apiexport virtual workspace (group `system:kcp:apiexport:<cluster>:<name>`).
    They decide for the identities they are responsible for and have no
    opinion on all others.
    When a pre-grant allows a request the grant authorizers are skipped,

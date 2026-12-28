@@ -74,6 +74,13 @@ const (
 	// SystemKcpTerminatorGroupPrefix is the group prefix used by the terminating virtual
 	// workspace's content proxy. See SystemKcpInitializerGroupPrefix for semantics.
 	SystemKcpTerminatorGroupPrefix = "system:kcp:terminator:"
+	// SystemKcpAPIExportGroupPrefix is the group prefix used by the apiexport virtual workspace
+	// to mark a request as forwarded for the owner of an APIExport. Concrete groups are formed as
+	//   system:kcp:apiexport:<cluster-name>:<apiexport-name>
+	// Clients cannot self-assert these groups, see SystemKcpInitializerGroupPrefix.
+	// The shard's apiexport groups authorizer allows such a request if an APIBinding of the
+	// logical cluster provides the requested resource to the APIExport, and denies it otherwise.
+	SystemKcpAPIExportGroupPrefix = "system:kcp:apiexport:"
 )
 
 const (
@@ -88,9 +95,11 @@ const (
 // the initializing and terminating virtual-workspace content proxies to identify
 // the initializer or terminator a request is made for. The shard authorizes such
 // requests against the WorkspaceType's initializer/terminator permissions.
+// SystemKcpAPIExportGroupPrefix is injected by the apiexport virtual workspace.
 var ReservedGroupPrefixes = []string{
 	SystemKcpInitializerGroupPrefix,
 	SystemKcpTerminatorGroupPrefix,
+	SystemKcpAPIExportGroupPrefix,
 }
 
 // HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,

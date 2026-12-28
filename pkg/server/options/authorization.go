@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -38,6 +39,7 @@ import (
 
 	kcpkubernetesinformers "github.com/kcp-dev/client-go/informers"
 	"github.com/kcp-dev/logicalcluster/v3"
+	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
@@ -224,6 +226,24 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		return obj, nil
 	}
 
+	getAPIBindings := func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+		return kcpInformers.Apis().V1alpha2().APIBindings().Lister().Cluster(cluster).List(labels.Everything())
+	}
+
+	// APIExports of other shards are only visible through the global informers
+	localAPIExportLister := kcpInformers.Apis().V1alpha2().APIExports().Lister()
+	globalAPIExportLister := globalKcpInformers.Apis().V1alpha2().APIExports().Lister()
+	getAPIExport := func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error) {
+		obj, err := localAPIExportLister.Cluster(cluster).Get(name)
+		if errors.IsNotFound(err) {
+			return globalAPIExportLister.Cluster(cluster).Get(name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return obj, nil
+	}
+
 	// Always allow groups and paths must run before other checks.
 	// Otherwise a webhook could deny access to e.g. health endpoints.
 	var bypass []union.NamedAuthorizer
@@ -274,6 +294,12 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		{
 			AuthorizerName: "pregrant-lifecycle",
 			Authorizer:     authz.NewDecorator("pregrant-lifecycle", authz.NewLifecycleGroupsAuthorizer(getLogicalCluster, getWorkspaceType)).AddAuditLogging().AddAnonymization().AddReasonAnnotation(),
+		},
+		// The owner of an APIExport acts through the apiexport virtual workspace according to
+		// what the APIBindings of the logical cluster provide to the APIExport.
+		{
+			AuthorizerName: "pregrant-apiexport",
+			Authorizer:     authz.NewDecorator("pregrant-apiexport", authz.NewAPIExportGroupsAuthorizer(getLogicalCluster, getAPIBindings, getAPIExport)).AddAuditLogging().AddAnonymization().AddReasonAnnotation(),
 		},
 	}
 
