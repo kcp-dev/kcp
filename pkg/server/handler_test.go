@@ -121,6 +121,59 @@ func TestWithVirtualWorkspacesProxyUsesRequestScopedImpersonationTransport(t *te
 	}, baseTransport.UsersByPath())
 }
 
+// A request for /clusters/<cluster>/services/... was routed as a request for
+// that cluster. The shard must not hand what is left of its path to a virtual
+// workspace server, which would answer it as a request for a virtual workspace.
+func TestWithVirtualWorkspacesProxySkipsRequestsForACluster(t *testing.T) {
+	t.Parallel()
+
+	targetURL, err := url.Parse("https://virtual-workspaces.example")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		cluster request.Cluster
+		// wantProxied is whether the request goes to the virtual workspace server.
+		wantProxied bool
+	}{
+		{
+			name:        "no cluster",
+			cluster:     request.Cluster{},
+			wantProxied: true,
+		},
+		{
+			name:    "logical cluster",
+			cluster: request.Cluster{Name: "abc"},
+		},
+		{
+			name:    "cluster wildcard",
+			cluster: request.Cluster{Wildcard: true},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			transport := &recordingRoundTripper{}
+			served := false
+			handler := WithVirtualWorkspacesProxy(
+				http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served = true }),
+				targetURL,
+				transport,
+				&httputil.ReverseProxy{Rewrite: func(*httputil.ProxyRequest) {}},
+			)
+
+			req := proxiedRequest(t, "/services/admin/apis/core.kcp.io/v1alpha1/shards", "alice", klog.Background())
+			req = req.WithContext(request.WithCluster(req.Context(), tc.cluster))
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			require.Equal(t, !tc.wantProxied, served)
+			require.Equal(t, tc.wantProxied, len(transport.UsersByPath()) > 0, "requests sent to the virtual workspace server")
+		})
+	}
+}
+
 func proxiedRequest(t *testing.T, path, userName string, logger logr.Logger) *http.Request {
 	t.Helper()
 

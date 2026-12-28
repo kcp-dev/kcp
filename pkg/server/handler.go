@@ -43,6 +43,8 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/kubernetes/pkg/controlplane/apiserver/miniaggregator"
 
+	kcpfilters "github.com/kcp-dev/kcp/pkg/server/filters"
+
 	_ "net/http/pprof"
 )
 
@@ -70,6 +72,13 @@ func WithVirtualWorkspacesProxy(apiHandler http.Handler, shardVirtualWorkspaceUR
 		logger := klog.FromContext(req.Context())
 
 		if !strings.HasPrefix(req.URL.Path, "/services/") {
+			apiHandler.ServeHTTP(w, req)
+			return
+		}
+
+		// A path below /services/ that is left of /clusters/<cluster>/services/...
+		// is a request for that cluster, not for a virtual workspace.
+		if kcpfilters.IsScoped(req.Context()) {
 			apiHandler.ServeHTTP(w, req)
 			return
 		}
