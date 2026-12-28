@@ -149,6 +149,33 @@ func TestScannerTickGatesOnConfiguration(t *testing.T) {
 	}
 }
 
+func TestScannerTickRepairsDrift(t *testing.T) {
+	t.Parallel()
+
+	ws := logicalcluster.Name("root:ws")
+	kv := etcdtest.NewFakeKV(map[string]string{
+		"/registry/core/configmaps/root:ws/default/cm1": "v",
+		"/registry/core/configmaps/root:ws/default/cm2": "v",
+	})
+
+	registry := NewRegistry(10)
+	s := newTestScanner(kv, registry)
+	s.lcLister = fakeLogicalClusterClusterLister{
+		newLogicalCluster(ws, nil),
+	}
+
+	s.tick(context.Background())
+	require.Equal(t, int64(2), registry.Count(ws))
+
+	registry.Inc(ws)
+	registry.Inc(ws)
+	registry.Inc(ws)
+	require.Equal(t, int64(5), registry.Count(ws))
+
+	s.tick(context.Background())
+	require.Equal(t, int64(2), registry.Count(ws), "scan must replace drifted deltas with the stored count")
+}
+
 func newTestScanner(kv clientv3.KV, registry *Registry) *Scanner {
 	return NewScanner(kv, "/registry", time.Minute, registry, fakeLogicalClusterClusterLister{}, "root")
 }
