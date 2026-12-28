@@ -84,3 +84,27 @@ func TestScrubHeaders(t *testing.T) {
 	ScrubHeaders(header)
 	ScrubHeaders(http.Header{})
 }
+
+func TestIsAuthorizationVerb(t *testing.T) {
+	t.Parallel()
+
+	for verb, want := range map[string]bool{
+		"impersonate":                     true,
+		"impersonate:user-info":           true,
+		"impersonate:serviceaccount":      true,
+		"impersonate:arbitrary-node":      true,
+		"impersonate:associated-node":     true,
+		"impersonate-on:user-info:get":    true,
+		"impersonate-on:serviceaccount:*": true,
+
+		"":              false,
+		"*":             false,
+		"get":           false,
+		"list":          false,
+		"initialize":    false,
+		"impersonation": false,
+		"Impersonate":   false,
+	} {
+		require.Equal(t, want, IsAuthorizationVerb(verb), "verb %q", verb)
+	}
+}
