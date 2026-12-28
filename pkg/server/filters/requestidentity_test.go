@@ -18,11 +18,13 @@ package filters
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/endpoints/request"
 )
@@ -110,6 +112,47 @@ func TestProcessResourceIdentity(t *testing.T) {
 			expectedResource: "pods",
 			expectedIdentity: "abcd1234",
 		},
+		"apis - with identity - subresource": {
+			path:             "/apis/somegroup.io/v1/pods:abcd1234/foo/status",
+			expectedPath:     "/apis/somegroup.io/v1/pods/foo/status",
+			expectedResource: "pods",
+			expectedIdentity: "abcd1234",
+		},
+		"apis - with identity - namespace and name equal to the resource segment": {
+			path:             "/apis/somegroup.io/v1/namespaces/pods:abcd1234/pods:abcd1234/pods:abcd1234",
+			expectedPath:     "/apis/somegroup.io/v1/namespaces/pods:abcd1234/pods/pods:abcd1234",
+			expectedResource: "pods",
+			expectedIdentity: "abcd1234",
+		},
+		"apis - with identity - trailing slash": {
+			path:             "/apis/somegroup.io/v1/pods:abcd1234/",
+			expectedPath:     "/apis/somegroup.io/v1/pods/",
+			expectedResource: "pods",
+			expectedIdentity: "abcd1234",
+		},
+		"apis - with identity - escaped separator": {
+			path:             "/apis/somegroup.io/v1/pods%3Aabcd1234/foo",
+			expectedPath:     "/apis/somegroup.io/v1/pods/foo",
+			expectedResource: "pods",
+			expectedIdentity: "abcd1234",
+		},
+		"apis - without identity - name with colon": {
+			path:             "/apis/somegroup.io/v1/pods/system:foo",
+			expectedPath:     "/apis/somegroup.io/v1/pods/system:foo",
+			expectedResource: "pods",
+		},
+		"apis - empty identity": {
+			path:        "/apis/somegroup.io/v1/pods:/foo",
+			expectError: true,
+		},
+		"apis - empty resource": {
+			path:        "/apis/somegroup.io/v1/:abcd1234/foo",
+			expectError: true,
+		},
+		"apis - more than one identity": {
+			path:        "/apis/somegroup.io/v1/pods:abcd1234:abcd1234/foo",
+			expectError: true,
+		},
 	}
 
 	for name, test := range tests {
@@ -117,8 +160,6 @@ func TestProcessResourceIdentity(t *testing.T) {
 			t.Parallel()
 			u, err := url.Parse(test.path)
 			require.NoError(t, err, "error parsing path %q to URL", test.path)
-
-			checkRawPath := u.RawPath != ""
 
 			req := &http.Request{
 				URL:    u,
@@ -130,10 +171,7 @@ func TestProcessResourceIdentity(t *testing.T) {
 				GrouplessAPIPrefixes: sets.NewString("api"),
 			}
 
-			requestInfo, err := requestInfoFactory.NewRequestInfo(req)
-			require.NoError(t, err, "error creating requestInfo")
-
-			req, err = processResourceIdentity(req, requestInfo)
+			updated, err := processResourceIdentity(req, requestInfoFactory)
 			if test.expectError {
 				require.Errorf(t, err, "expected error")
 				return
@@ -141,17 +179,94 @@ func TestProcessResourceIdentity(t *testing.T) {
 
 			require.NoError(t, err, "unexpected error")
 
-			require.Equal(t, test.expectedPath, req.URL.Path, "unexpected req.URL.Path")
-			if checkRawPath {
-				require.Equal(t, test.expectedPath, req.URL.RawPath, "unexpected req.URL.RawPath")
-			} else {
-				require.Empty(t, req.URL.RawPath, "RawPath should be empty")
+			// Authorizers decide on the request info of the updated request.
+			requestInfo, err := requestInfoFactory.NewRequestInfo(updated)
+			require.NoError(t, err, "error creating requestInfo")
+
+			require.Equal(t, test.expectedPath, updated.URL.Path, "unexpected req.URL.Path")
+			require.Equal(t, test.expectedPath, updated.URL.EscapedPath(), "unexpected escaped path")
+			require.Equal(t, test.expectedResource, requestInfo.Resource, "unexpected requestInfo.Resource")
+			require.Equal(t, test.expectedIdentity, IdentityFromContext(updated.Context()), "unexpected identity")
+			require.Equal(t, test.path, req.URL.EscapedPath(), "the incoming request must not be mutated")
+		})
+	}
+}
+
+func TestWithBoundResourceIdentity(t *testing.T) {
+	t.Parallel()
+
+	bound := schema.GroupResource{Group: "somegroup.io", Resource: "pods"}
+	isBound := func(cluster *request.Cluster, gr schema.GroupResource, identity string) (bool, error) {
+		return cluster.Name == "consumer" && gr == bound && identity == "abcd1234", nil
+	}
+
+	tests := map[string]struct {
+		cluster      *request.Cluster
+		resource     string
+		identity     string
+		expectedCode int
+	}{
+		"no identity": {
+			cluster:      &request.Cluster{Name: "other"},
+			resource:     "services",
+			expectedCode: http.StatusOK,
+		},
+		"identity of the bound resource": {
+			cluster:      &request.Cluster{Name: "consumer"},
+			resource:     "pods",
+			identity:     "abcd1234",
+			expectedCode: http.StatusOK,
+		},
+		"identity of another resource": {
+			cluster:      &request.Cluster{Name: "consumer"},
+			resource:     "services",
+			identity:     "abcd1234",
+			expectedCode: http.StatusNotFound,
+		},
+		"unknown identity": {
+			cluster:      &request.Cluster{Name: "consumer"},
+			resource:     "pods",
+			identity:     "other",
+			expectedCode: http.StatusNotFound,
+		},
+		"identity bound in another cluster": {
+			cluster:      &request.Cluster{Name: "other"},
+			resource:     "pods",
+			identity:     "abcd1234",
+			expectedCode: http.StatusNotFound,
+		},
+		"no cluster": {
+			resource:     "pods",
+			identity:     "abcd1234",
+			expectedCode: http.StatusNotFound,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := request.WithRequestInfo(t.Context(), &request.RequestInfo{
+				IsResourceRequest: true,
+				APIGroup:          "somegroup.io",
+				APIVersion:        "v1",
+				Resource:          test.resource,
+			})
+			if test.cluster != nil {
+				ctx = request.WithCluster(ctx, *test.cluster)
+			}
+			if test.identity != "" {
+				ctx = WithIdentity(ctx, test.identity)
 			}
 
-			require.Equal(t, test.expectedResource, requestInfo.Resource, "unexpected requestInfo.Resource")
+			handler := WithBoundResourceIdentity(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}), isBound)
 
-			identity := IdentityFromContext(req.Context())
-			require.Equal(t, test.expectedIdentity, identity, "unexpected identity")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/apis/somegroup.io/v1/"+test.resource, http.NoBody))
+
+			require.Equal(t, test.expectedCode, recorder.Code, "unexpected status code")
 		})
 	}
 }
