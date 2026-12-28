@@ -49,12 +49,6 @@ func IdentityFromContext(ctx context.Context) string {
 // authorization, admission and dispatch all see the resource without the identity.
 func WithResourceIdentity(handler http.Handler, resolver request.RequestInfoResolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		// The path of a mounted workspace belongs to the mount target.
-		if MountTargetFrom(req.Context()) != nil {
-			handler.ServeHTTP(w, req)
-			return
-		}
-
 		updatedReq, err := processResourceIdentity(req, resolver)
 		if err != nil {
 			responsewriters.ErrorNegotiated(

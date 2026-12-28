@@ -60,7 +60,7 @@ import (
 // TestResourceIdentityAuthorization verifies that a resource addressed with an APIExport identity (<resource>:<identity>) is authorized like the resource itself.
 func TestResourceIdentityAuthorization(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, "control-plane")
 
 	const (
 		exportName          = "today-cowboys"
@@ -338,7 +338,7 @@ func TestResourceIdentityAuthorization(t *testing.T) {
 				return false, fmt.Sprintf("error getting APIExportEndpointSlice: %v", err)
 			}
 			var found bool
-			providerURL, found, err = framework.VirtualWorkspaceURL(t.Context(), cfg, consumerWorkspace, framework.ExportVirtualWorkspaceURLs(slice))
+			providerURL, found, err = framework.VirtualWorkspaceURL(t.Context(), kcpClusterClient, consumerWorkspace, framework.ExportVirtualWorkspaceURLs(slice))
 			return found, fmt.Sprintf("waiting for the virtual workspace URL: %v", err)
 		}, wait.ForeverTestTimeout, time.Millisecond*100)
 		providerCfg := rest.CopyConfig(cfg)
@@ -381,7 +381,7 @@ func TestResourceIdentityAuthorization(t *testing.T) {
 // Regression test: only new requests were rejected, while established watches kept delivering consumer objects.
 func TestAPIExportIdentityRevocationStopsWatches(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, "control-plane")
 
 	const exportName = "today-cowboys"
 
@@ -450,7 +450,7 @@ func TestAPIExportIdentityRevocationStopsWatches(t *testing.T) {
 			return false, fmt.Sprintf("error getting APIExportEndpointSlice: %v", err)
 		}
 		var found bool
-		vwCfg.Host, found, err = framework.VirtualWorkspaceURL(t.Context(), cfg, consumerWorkspace, framework.ExportVirtualWorkspaceURLs(slice))
+		vwCfg.Host, found, err = framework.VirtualWorkspaceURL(t.Context(), kcpClusterClient, consumerWorkspace, framework.ExportVirtualWorkspaceURLs(slice))
 		return found, fmt.Sprintf("waiting for the virtual workspace URL: %v", err)
 	}, wait.ForeverTestTimeout, time.Millisecond*100)
 	vwClient, err := kcpdynamic.NewForConfig(vwCfg)
