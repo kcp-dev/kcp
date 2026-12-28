@@ -21,6 +21,7 @@ package etcdtest
 import (
 	"context"
 	"sort"
+	"sync"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -33,8 +34,13 @@ var _ clientv3.KV = &FakeKV{}
 // keys-only flag. All other methods panic.
 //
 // Every Get is recorded so tests can assert on how a scanner walked the
-// keyspace.
+// keyspace. Get is safe for concurrent use, so a FakeKV can be shared by
+// parallel subtests; the recorded fields must only be read once all Gets
+// have returned.
 type FakeKV struct {
+	// mu guards the recording fields below, which Get mutates.
+	mu sync.Mutex
+
 	// KVs holds the key/value pairs served by Get.
 	KVs map[string]string
 	// Leases optionally maps keys to the lease ID reported on them.
@@ -53,6 +59,9 @@ type FakeKV struct {
 func NewFakeKV(kvs map[string]string) *FakeKV { return &FakeKV{KVs: kvs} }
 
 func (f *FakeKV) Get(_ context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	op := clientv3.OpGet(key, opts...)
 	f.Requests = append(f.Requests, op)
 	rangeEnd := string(op.RangeBytes())
