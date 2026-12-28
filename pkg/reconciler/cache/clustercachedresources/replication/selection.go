@@ -34,15 +34,39 @@ type Selection struct {
 
 // SelectionFor reads the selection off a ClusterCachedResource. A resource that
 // sets neither publishes its whole kind.
-func SelectionFor(clusterCachedResource *cachev1alpha1.ClusterCachedResource) Selection {
+//
+// A label selector that cannot be converted is returned as an error together
+// with a selection that publishes nothing, so that a caller which carries on
+// never publishes more than was asked for.
+func SelectionFor(clusterCachedResource *cachev1alpha1.ClusterCachedResource) (Selection, error) {
 	var s Selection
-	if clusterCachedResource.Spec.LabelSelector != nil {
-		s.Labels = labels.SelectorFromSet(clusterCachedResource.Spec.LabelSelector.MatchLabels)
-	}
 	if len(clusterCachedResource.Spec.Names) > 0 {
 		s.Names = sets.New(clusterCachedResource.Spec.Names...)
 	}
-	return s
+	if clusterCachedResource.Spec.LabelSelector != nil {
+		selector, err := metav1.LabelSelectorAsSelector(clusterCachedResource.Spec.LabelSelector)
+		if err != nil {
+			s.Labels = labels.Nothing()
+			return s, err
+		}
+		s.Labels = selector
+	}
+	return s, nil
+}
+
+// Equal reports whether two selections publish the same objects.
+func (s Selection) Equal(other Selection) bool {
+	if (s.Labels == nil) != (other.Labels == nil) {
+		return false
+	}
+	if s.Labels != nil {
+		// A selector that matches everything and one that matches nothing
+		// both print as the empty string, Empty tells them apart.
+		if s.Labels.Empty() != other.Labels.Empty() || s.Labels.String() != other.Labels.String() {
+			return false
+		}
+	}
+	return s.Names.Equal(other.Names)
 }
 
 // Matches reports whether an object is one of the ones being published. Both
