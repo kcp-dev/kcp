@@ -55,7 +55,10 @@ import (
 //     the default-apibinding-controller to create APIBindings on their behalf
 //     to APIExports they cannot bind directly.
 //
-// It warns when an initializer or terminator is set without its permissions.
+//   - .spec.initializerPermissions must be set when .spec.initializer is.
+//     WorkspaceTypes that already lack them can still be updated.
+//
+// It warns when a terminator is set without its permissions.
 
 const (
 	PluginName = "tenancy.kcp.io/WorkspaceType"
@@ -138,6 +141,10 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 		}
 	}
 
+	if err := checkInitializerPermissions(a, wt); err != nil {
+		return err
+	}
+
 	if err := o.checkDefaultAPIBindingsPermissions(ctx, a, clusterName, wt); err != nil {
 		return err
 	}
@@ -149,11 +156,44 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 	return nil
 }
 
-// deprecationWarnings returns a warning for every deprecated use in the WorkspaceType.
+// checkInitializerPermissions ensures that a WorkspaceType with an initializer
+// declares the permissions of that initializer.
+//
+// An update of a WorkspaceType that already lacks them is allowed. Objects
+// created before the permissions became required must stay updatable, e.g. for
+// status, labels and finalizers. Their initializers get no access to workspace
+// content until the permissions are set.
+func checkInitializerPermissions(a admission.Attributes, wt *tenancyv1alpha1.WorkspaceType) error {
+	if !lacksInitializerPermissions(wt) {
+		return nil
+	}
+
+	if a.GetOperation() == admission.Update {
+		oldU, ok := a.GetOldObject().(*unstructured.Unstructured)
+		if !ok {
+			return fmt.Errorf("unexpected type %T", a.GetOldObject())
+		}
+		oldWT := &tenancyv1alpha1.WorkspaceType{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(oldU.Object, oldWT); err != nil {
+			return fmt.Errorf("failed to convert old unstructured to WorkspaceType: %w", err)
+		}
+		if lacksInitializerPermissions(oldWT) {
+			return nil
+		}
+	}
+
+	return admission.NewForbidden(a, errors.New(".spec.initializerPermissions must be set when .spec.initializer is true"))
+}
+
+func lacksInitializerPermissions(wt *tenancyv1alpha1.WorkspaceType) bool {
+	return wt.Spec.Initializer && len(wt.Spec.InitializerPermissions) == 0
+}
+
+// deprecationWarnings returns a warning for every deprecated or no longer supported use in the WorkspaceType.
 func deprecationWarnings(wt *tenancyv1alpha1.WorkspaceType) []string {
 	var warnings []string
-	if wt.Spec.Initializer && len(wt.Spec.InitializerPermissions) == 0 {
-		warnings = append(warnings, ".spec.initializer without .spec.initializerPermissions is deprecated: initializers then impersonate the workspace owner, .spec.initializerPermissions will become required")
+	if lacksInitializerPermissions(wt) {
+		warnings = append(warnings, ".spec.initializer without .spec.initializerPermissions is no longer supported: the initializer cannot access workspace content until .spec.initializerPermissions is set")
 	}
 	if wt.Spec.Terminator && len(wt.Spec.TerminatorPermissions) == 0 {
 		warnings = append(warnings, ".spec.terminator without .spec.terminatorPermissions is deprecated: terminators then impersonate the workspace owner, .spec.terminatorPermissions will become required")

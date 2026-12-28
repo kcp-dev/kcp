@@ -19,6 +19,7 @@ package builder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -230,50 +232,16 @@ func BuildVirtualWorkspace(
 					return
 				}
 
-				// Fetch the WorkspaceType the initializer originates from. If it
-				// declares initializerPermissions, forward with the controller's own
-				// identity plus a synthetic group, the shard authorizes the request
-				// against those rules, otherwise fall back to owner impersonation.
+				// Fetch the WorkspaceType the initializer originates from.
 				// See resolveInitializerWorkspaceType for the fail-closed policy.
-				//
-				// TODO(mjudeikis): Fallback should be removed in favor of always requiring
-				// initializerPermissions in the future releases.
 				wst, lookupErr := resolveInitializerWorkspaceType(initializer, localWSTIndexer, cachedWSTIndexer)
 				if lookupErr != nil {
 					klog.FromContext(request.Context()).Error(lookupErr, "WorkspaceType lookup for initializer failed; refusing to proxy", "initializer", initializer)
-					http.Error(writer, fmt.Sprintf("initializer %q: WorkspaceType not found in local or cached indexer; refusing to fall back to owner impersonation: %v", initializer, lookupErr), http.StatusServiceUnavailable)
+					http.Error(writer, fmt.Sprintf("initializer %q: WorkspaceType not found in local or cached indexer: %v", initializer, lookupErr), http.StatusServiceUnavailable)
 					return
 				}
 
-				if wst != nil && len(wst.Spec.InitializerPermissions) > 0 {
-					caller := authorization.RequestUserInfo(request)
-					if caller == nil {
-						http.Error(writer, "no user information in request context", http.StatusInternalServerError)
-						return
-					}
-
-					thisCfg := rest.CopyConfig(cfg)
-					extra := map[string][]string{}
-					for k, v := range caller.GetExtra() {
-						extra[k] = v
-					}
-					thisCfg.Impersonate = rest.ImpersonationConfig{
-						UserName: caller.GetName(),
-						UID:      caller.GetUID(),
-						// The synthetic group identifies the request as coming from this initializer.
-						Groups: append([]string{authorization.InitializerGroup(initializer)}, caller.GetGroups()...),
-						Extra:  extra,
-					}
-					authenticatingTransport, err := rest.TransportFor(thisCfg)
-					if err != nil {
-						http.Error(writer, fmt.Sprintf("could not create round-tripper: %v", err), http.StatusInternalServerError)
-						return
-					}
-					virtualshared.ServeProxy(writer, request, forwardedHost, authenticatingTransport)
-					return
-				}
-
-				impersonate, err := virtualshared.OwnerImpersonationConfig(logicalCluster.Spec.CreatedBy)
+				impersonate, err := initializerImpersonationConfig(initializer, wst, authorization.RequestUserInfo(request), logicalCluster.Spec.CreatedBy)
 				if err != nil {
 					http.Error(writer, fmt.Sprintf("LogicalCluster %s|%s: %v", cluster, corev1alpha1.LogicalClusterName, err), http.StatusForbidden)
 					return
@@ -353,14 +321,14 @@ func isLogicalClusterRequest(path string) bool {
 //
 //   - (wst, nil)  — the initializer encodes a WST reference and the WST was
 //     found in the local or cache-server indexer; caller should evaluate
-//     wst.Spec.InitializerPermissions (Mode 1).
+//     wst.Spec.InitializerPermissions.
 //   - (nil, nil)  — the initializer is a known system initializer
 //     (e.g. "system:apibindings"): well-formed but intentionally not backed
-//     by a WST. Caller should fall through to owner impersonation (Mode 2).
+//     by a WST. Caller should impersonate the workspace owner.
 //   - (nil, err)  — either the initializer is malformed (TypeFrom failed) or
 //     it encodes a real (non-system) WST reference that neither indexer has.
-//     Both cases must fail closed: granting Mode 2 to an initializer we
-//     cannot validate would be a silent privilege escalation.
+//     Both cases must fail closed: impersonating the owner for an initializer
+//     we cannot validate would be a silent privilege escalation.
 func resolveInitializerWorkspaceType(
 	initializer corev1alpha1.LogicalClusterInitializer,
 	localWSTIndexer, cachedWSTIndexer cache.Indexer,
@@ -376,6 +344,45 @@ func resolveInitializerWorkspaceType(
 			)
 		},
 	)
+}
+
+// initializerImpersonationConfig returns the identity a request of the initializer is forwarded with.
+//
+// An initializer of a WorkspaceType keeps the identity of the caller, plus a
+// synthetic group. The shard authorizes the request against the
+// initializerPermissions of the WorkspaceType. Without initializerPermissions
+// there is nothing the initializer may do, so the request is refused.
+//
+// A nil wst means a system initializer. Those are run by kcp itself and
+// impersonate the workspace owner.
+func initializerImpersonationConfig(
+	initializer corev1alpha1.LogicalClusterInitializer,
+	wst *tenancyv1alpha1.WorkspaceType,
+	caller user.Info,
+	createdBy *corev1alpha1.OwnerUserInfo,
+) (rest.ImpersonationConfig, error) {
+	if wst == nil {
+		return virtualshared.OwnerImpersonationConfig(createdBy)
+	}
+
+	if len(wst.Spec.InitializerPermissions) == 0 {
+		return rest.ImpersonationConfig{}, fmt.Errorf("initializer %q may not access workspace content: its WorkspaceType does not set spec.initializerPermissions", initializer)
+	}
+	if caller == nil {
+		return rest.ImpersonationConfig{}, errors.New("no user information in request context")
+	}
+
+	extra := make(map[string][]string, len(caller.GetExtra()))
+	for k, v := range caller.GetExtra() {
+		extra[k] = v
+	}
+	return rest.ImpersonationConfig{
+		UserName: caller.GetName(),
+		UID:      caller.GetUID(),
+		// The synthetic group identifies the request as coming from this initializer.
+		Groups: append([]string{authorization.InitializerGroup(initializer)}, caller.GetGroups()...),
+		Extra:  extra,
+	}, nil
 }
 
 // URLFor returns the absolute path for the specified initializer.

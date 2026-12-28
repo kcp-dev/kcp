@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -257,6 +258,52 @@ func TestValidate_DefaultAPIBindings(t *testing.T) {
 			}
 			if tt.wantAuthorizerCluster != "" && *capturedCluster != tt.wantAuthorizerCluster {
 				t.Fatalf("expected authorizer cluster %q, got %q", tt.wantAuthorizerCluster, *capturedCluster)
+			}
+		})
+	}
+}
+
+func TestValidate_InitializerPermissions(t *testing.T) {
+	t.Parallel()
+	tenantCluster := logicalcluster.Name("root-test")
+
+	workspaceType := func(initializer bool, rules ...rbacv1.PolicyRule) *tenancyv1alpha1.WorkspaceType {
+		wt := newWorkspaceType(tenantCluster, "x")
+		wt.Spec.Initializer = initializer
+		wt.Spec.InitializerPermissions = rules
+		return wt
+	}
+	rule := rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"}}
+
+	tests := map[string]struct {
+		op         admission.Operation
+		newWT      *tenancyv1alpha1.WorkspaceType
+		oldWT      *tenancyv1alpha1.WorkspaceType
+		wantForbid bool
+	}{
+		"create without initializer":                          {op: admission.Create, newWT: workspaceType(false)},
+		"create with permissions":                             {op: admission.Create, newWT: workspaceType(true, rule)},
+		"create without permissions":                          {op: admission.Create, newWT: workspaceType(true), wantForbid: true},
+		"update enabling initializer without permissions":     {op: admission.Update, oldWT: workspaceType(false), newWT: workspaceType(true), wantForbid: true},
+		"update removing permissions":                         {op: admission.Update, oldWT: workspaceType(true, rule), newWT: workspaceType(true), wantForbid: true},
+		"update of existing type that lacks permissions":      {op: admission.Update, oldWT: workspaceType(true), newWT: workspaceType(true)},
+		"update adding permissions to existing type":          {op: admission.Update, oldWT: workspaceType(true), newWT: workspaceType(true, rule)},
+		"update disabling initializer and dropping its rules": {op: admission.Update, oldWT: workspaceType(true, rule), newWT: workspaceType(false)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _ := newPlugin(authorizer.DecisionAllow, nil)
+			ctx := request.WithCluster(context.Background(), request.Cluster{Name: tenantCluster})
+			err := p.Validate(ctx, makeAttr(t, tt.op, tt.newWT, tt.oldWT, nil), nil)
+			if tt.wantForbid {
+				if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), ".spec.initializerPermissions must be set") {
+					t.Fatalf("expected forbidden error about initializerPermissions, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}
