@@ -658,8 +658,9 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		mux := http.NewServeMux()
 		mux.Handle("/", apiHandler)
 		*c.preHandlerChainMux = []*http.ServeMux{mux}
-		// Requests for mounted workspaces bypass the mux: their remaining path
-		// belongs to the mount target and must not be captured by e.g. /services/.
+		// Requests for a logical cluster, the cluster wildcard or a mounted workspace
+		// bypass the mux: what is left of their path belongs to that cluster or mount
+		// and must not be captured by e.g. /services/.
 		apiHandler = kcpfilters.WithScopedBypass(mux, apiHandler)
 
 		apiHandler = filters.WithAuditInit(apiHandler) // Must run before any audit annotation is made
