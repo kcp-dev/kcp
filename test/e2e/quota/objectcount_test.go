@@ -222,7 +222,7 @@ func TestLogicalClusterTotalObjectCountLimitShardDefault(t *testing.T) {
 // Dry-run requests and deletes that leave the object in storage must not and a removed object frees exactly one slot.
 func TestLogicalClusterTotalObjectCountLimitCountsStoredObjects(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.SerialSuite)
+	framework.Suite(t, "control-plane")
 
 	// The scan interval is long enough that a scan cannot repair a drifted
 	// count between a request and the create probing for freed capacity.
