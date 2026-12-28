@@ -18,6 +18,7 @@ package authorizer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -26,9 +27,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
@@ -42,15 +45,17 @@ import (
 	kcptesting "github.com/kcp-dev/sdk/testing"
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
 
+	"github.com/kcp-dev/kcp/pkg/authorization"
+	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	"github.com/kcp-dev/kcp/test/e2e/framework"
 )
 
 // TestImpersonationWarrantScoping is the regression test for warrant forgery
 // through impersonation: a user who is admin of their own workspace, and hence
 // allowed to impersonate there, must not be able to attach an unscoped
-// authorization.kcp.io/warrant carrying a privileged group and have that
-// warrant honored in other workspaces. The server scopes client-supplied
-// warrants to the workspace the impersonation happens in.
+// authorization.kcp.io/warrant and have that warrant honored in other
+// workspaces. The server scopes client-supplied warrants to the workspace the
+// impersonation happens in.
 //
 // The cross-workspace check used here is the "bind" permission the APIBinding
 // admission evaluates in the provider workspace.
@@ -81,12 +86,12 @@ func TestImpersonationWarrantScoping(t *testing.T) {
 	t.Logf("Make user-1 admin of consumer workspace %q only", consumerPath)
 	framework.AdmitWorkspaceAccess(ctx, t, kubeClusterClient, consumerPath, []string{"user-1"}, nil, true)
 
-	t.Log("Impersonate user-1 as itself, with a forged, unscoped warrant for system:kcp:admin")
+	t.Log("Impersonate user-1 as itself, with a forged, unscoped warrant")
 	forgedCfg := framework.StaticTokenUserConfig("user-1", cfg)
 	forgedCfg.Impersonate = rest.ImpersonationConfig{
 		UserName: "user-1",
 		Extra: map[string][]string{
-			rbacregistryvalidation.WarrantExtraKey: {`{"user":"forged","groups":["system:kcp:admin"]}`},
+			rbacregistryvalidation.WarrantExtraKey: {`{"user":"forged","groups":["forged-group"]}`},
 		},
 	}
 	forgedKcpClient, err := kcpclientset.NewForConfig(forgedCfg)
@@ -197,6 +202,154 @@ func TestImpersonationWarrantScoping(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestImpersonationWarrantPrivilegedGroups is the regression test for minting
+// privileged groups through a warrant: the authorizers treat the groups of a
+// warrant like the groups of the user itself, so a user who is admin of their
+// own workspace, and hence allowed to impersonate there, must not be able to
+// attach a warrant carrying a group they could not impersonate directly.
+//
+// The consequence checked here is the APIExport status, which only kcp itself
+// may write: a warrant for system:kcp:external-logical-cluster-admin and
+// system:kcp:admin used to bypass that gate.
+func TestImpersonationWarrantPrivilegedGroups(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	ctx, cancelFn := context.WithCancel(context.Background())
+	t.Cleanup(cancelFn)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	wsPath, ws := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithNamePrefix("warrant-groups"))
+
+	t.Logf("Make user-1 admin of workspace %q", wsPath)
+	framework.AdmitWorkspaceAccess(ctx, t, kubeClusterClient, wsPath, []string{"user-1"}, nil, true)
+
+	user1Cfg := framework.StaticTokenUserConfig("user-1", cfg)
+	user1KcpClient, err := kcpclientset.NewForConfig(user1Cfg)
+	require.NoError(t, err)
+
+	t.Log("user-1 creates an APIExport")
+	export := &apisv1alpha2.APIExport{ObjectMeta: metav1.ObjectMeta{Name: "status-target"}}
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := user1KcpClient.Cluster(wsPath).ApisV1alpha2().APIExports().Create(ctx, export, metav1.CreateOptions{})
+		return err == nil || apierrors.IsAlreadyExists(err), fmt.Sprintf("%v", err)
+	}, wait.ForeverTestTimeout, time.Millisecond*100, "user-1 should be able to create an APIExport")
+
+	// impersonated returns the config of user-1 impersonating itself with the given warrants.
+	impersonated := func(warrants ...string) *rest.Config {
+		c := framework.StaticTokenUserConfig("user-1", cfg)
+		c.Impersonate = rest.ImpersonationConfig{
+			UserName: "user-1",
+			Extra:    map[string][]string{rbacregistryvalidation.WarrantExtraKey: warrants},
+		}
+		return c
+	}
+	patchStatus := func(c *rest.Config) error {
+		client, err := kcpclientset.NewForConfig(c)
+		require.NoError(t, err)
+		_, err = client.Cluster(wsPath).ApisV1alpha2().APIExports().Patch(ctx, export.Name, types.MergePatchType,
+			[]byte(`{"status":{"identityHash":"forged"}}`), metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}}, "status")
+		return err
+	}
+	selfReview := func(c *rest.Config, path logicalcluster.Path) (*authenticationv1.SelfSubjectReview, error) {
+		client, err := kcpkubernetesclientset.NewForConfig(c)
+		require.NoError(t, err)
+		return client.Cluster(path).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	}
+
+	t.Log("Control: user-1 may not write the APIExport status")
+	err = patchStatus(user1Cfg)
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+
+	t.Log("Control: user-1 may impersonate with a warrant carrying an ordinary group, which does not open the status either")
+	ordinaryCfg := impersonated(`{"user":"ordinary","groups":["ordinary-group"]}`)
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := selfReview(ordinaryCfg, wsPath)
+		return err == nil, fmt.Sprintf("%v", err)
+	}, wait.ForeverTestTimeout, time.Millisecond*100, "impersonation with an ordinary warrant should be allowed")
+	err = patchStatus(ordinaryCfg)
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+	require.NotContains(t, err.Error(), "warrant", "an ordinary warrant must be denied by authorization, not by warrant validation")
+
+	t.Log("Control: user-1 may not impersonate a privileged group directly")
+	directCfg := framework.StaticTokenUserConfig("user-1", cfg)
+	directCfg.Impersonate = rest.ImpersonationConfig{
+		UserName: "user-1",
+		Groups:   []string{bootstrap.SystemExternalLogicalClusterAdmin, bootstrap.SystemKcpAdminGroup},
+	}
+	err = patchStatus(directCfg)
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+
+	nested := func(warrant string) string {
+		bs, err := json.Marshal(rbacregistryvalidation.Warrant{
+			User:  "outer",
+			Extra: map[string][]string{rbacregistryvalidation.WarrantExtraKey: {warrant}},
+		})
+		require.NoError(t, err)
+		return string(bs)
+	}
+	managementWarrant := `{"user":"probe","groups":["` + bootstrap.SystemExternalLogicalClusterAdmin + `","` + bootstrap.SystemKcpAdminGroup + `"]}`
+
+	t.Log("A warrant for the management and admin groups does not open the APIExport status")
+	err = patchStatus(impersonated(managementWarrant))
+	require.True(t, apierrors.IsForbidden(err), "the warrant bypassed the status gate, expected forbidden, got: %v", err)
+
+	for name, warrant := range map[string]string{
+		"management and admin groups":          managementWarrant,
+		"nested management and admin groups":   nested(managementWarrant),
+		"doubly nested management and admin":   nested(nested(managementWarrant)),
+		"internal logical cluster admin":       `{"user":"probe","groups":["` + bootstrap.SystemLogicalClusterAdmin + `"]}`,
+		"workspace bootstrapper":               `{"user":"probe","groups":["` + bootstrap.SystemKcpWorkspaceBootstrapper + `"]}`,
+		"system:masters":                       `{"user":"probe","groups":["` + bootstrap.SystemMastersGroup + `"]}`,
+		"initializer lifecycle group":          `{"user":"probe","groups":["` + authorization.InitializerGroup("root:universal") + `"]}`,
+		"terminator lifecycle group":           `{"user":"probe","groups":["` + authorization.TerminatorGroup("root:universal") + `"]}`,
+		"nested initializer lifecycle group":   nested(`{"user":"probe","groups":["` + authorization.InitializerGroup("root:universal") + `"]}`),
+		"privileged group next to an ordinary": `{"user":"probe","groups":["ordinary-group","` + bootstrap.SystemKcpAdminGroup + `"]}`,
+	} {
+		t.Logf("user-1 may not impersonate with a warrant carrying %s", name)
+		err = patchStatus(impersonated(warrant))
+		require.True(t, apierrors.IsForbidden(err), "%s: expected forbidden, got: %v", name, err)
+		require.Contains(t, err.Error(), "warrant: impersonating the groups", "%s: the warrant itself must be rejected", name)
+
+		_, err = selfReview(impersonated(`{"user":"ordinary","groups":["ordinary-group"]}`, warrant), wsPath)
+		require.True(t, apierrors.IsForbidden(err), "%s: expected forbidden next to an ordinary warrant, got: %v", name, err)
+	}
+
+	t.Log("user-1 may not turn a SubjectAccessReview into a deep one with a system:masters warrant")
+	deepSARClient, err := kcpkubernetesclientset.NewForConfig(authorization.WithDeepSARConfig(impersonated(`{"user":"probe","groups":["` + bootstrap.SystemMastersGroup + `"]}`)))
+	require.NoError(t, err)
+	_, err = deepSARClient.Cluster(wsPath).AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: "anybody",
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb:     "get",
+				Group:    apisv1alpha2.SchemeGroupVersion.Group,
+				Resource: "apiexports",
+			},
+		},
+	}, metav1.CreateOptions{})
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+
+	t.Log("Control: system:masters may impersonate with a warrant carrying a privileged group, as the virtual workspaces do")
+	mastersCfg := server.RootShardSystemMasterBaseConfig(t)
+	mastersCfg.Impersonate = rest.ImpersonationConfig{
+		UserName: "puppet",
+		Extra:    map[string][]string{rbacregistryvalidation.WarrantExtraKey: {managementWarrant}},
+	}
+	// root is always served by the root shard, which is what the system:masters config talks to.
+	review, err := selfReview(mastersCfg, core.RootCluster.Path())
+	require.NoError(t, err)
+	require.Equal(t, []string{managementWarrant}, []string(review.Status.UserInfo.Extra[rbacregistryvalidation.WarrantExtraKey]))
+
+	t.Logf("Control: user-1 keeps ordinary access to workspace %q (cluster %s)", wsPath, ws.Spec.Cluster)
+	_, err = user1KcpClient.Cluster(wsPath).ApisV1alpha2().APIExports().Get(ctx, export.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+}
 // TestImpersonationReservedExtraRejected verifies that only system:masters may
 // impersonate kcp-reserved extra keys that have no scoped semantics, while
 // scopes keep being accepted from everybody.
