@@ -19,6 +19,7 @@ define additional types.
   (objects of type `WorkspaceType`).
 - **Home Workspace** is a user's private workspace, created on first
   access. It holds user resources such as secrets, configmaps, etc.
+  Only available with the `HomeWorkspaces` feature gate.
   See [User Home Workspaces](#user-home-workspaces) below.
 - **Universal Workspace** is a basic type of workspace with no
   particular nature. Has no restrictions on parent or child workspace
@@ -47,7 +48,8 @@ The different workspace types are discussed below.
 
 ## User Home Workspaces
 
-User home workspaces are an optional feature of kcp, enabled with `--enable-home-workspaces`.
+User home workspaces are an optional feature of kcp, disabled by default.
+Enable them with `--feature-gates=HomeWorkspaces=true` on all shards and the front-proxy.
 Each user gets a private workspace where they are cluster-admin.
 
 There is a special virtual workspace called `~` in the root workspace. Accessing it
