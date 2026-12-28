@@ -5172,7 +5172,7 @@ cannot raise their own limit.</p>
 </code></pre></div>
 <h2 id="semantics">Semantics<a class="headerlink" href="#semantics" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Only object creation is limited. <strong>Deletes are always allowed</strong> (and free up capacity),
+<li>Only object creation is limited. <strong>Deletes are always allowed</strong>,
   as are updates and subresource requests.</li>
 <li>Enforcement only starts once the logical cluster is <code>Ready</code>; workspace bootstrapping
   and initialization are never blocked.</li>
@@ -5188,6 +5188,7 @@ combined with in-memory bookkeeping between scans. As a consequence:</p>
 <ul>
 <li>Small, short-lived overshoots of the limit are possible under highly concurrent writes.</li>
 <li>Drift (e.g. from writes that fail after admission) self-corrects within one scan interval.</li>
+<li>Deleted objects free up capacity with the next scan, not with the delete request.</li>
 <li>After enabling enforcement (flag or first annotation), it becomes active within one
   scan interval.</li>
 </ul>
