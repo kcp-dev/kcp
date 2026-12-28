@@ -145,10 +145,11 @@ func NewConfig(opts *cacheserveroptions.CompletedOptions, optionalLocalShardRest
 	}
 
 	serverConfig.Config.BuildHandlerChainFunc = func(apiHandler http.Handler, genericConfig *genericapiserver.Config) (secure http.Handler) {
-		apiHandler = filters.WithResourceIdentity(apiHandler)
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromAuthzToCompletion(apiHandler, genericConfig)
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromImpersonationToAuthz(apiHandler, genericConfig)
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromStartToBeforeImpersonation(apiHandler, genericConfig)
+		// Must wrap the whole generic chain: an identity left in the path reaches the authorizers as part of the resource.
+		apiHandler = filters.WithResourceIdentity(apiHandler, genericConfig.RequestInfoResolver)
 
 		apiHandler = filters.WithAuditEventClusterAnnotation(apiHandler, nil)
 		// Defense-in-depth: after WithClusterScope has put the cluster on the
