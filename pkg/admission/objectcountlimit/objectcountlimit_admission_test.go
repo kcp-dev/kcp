@@ -60,6 +60,40 @@ func configMapCreate(name string) admission.Attributes {
 	return newAttr(corev1.SchemeGroupVersion.WithResource("configmaps"), name, admission.Create, "")
 }
 
+func configMapDryRunCreate(name string) admission.Attributes {
+	gvr := corev1.SchemeGroupVersion.WithResource("configmaps")
+	return admission.NewAttributesRecord(
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}},
+		nil,
+		gvr.GroupVersion().WithKind("ConfigMap"),
+		"default",
+		name,
+		gvr,
+		"",
+		admission.Create,
+		&metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}},
+		true,
+		&user.DefaultInfo{Name: "user"},
+	)
+}
+
+func configMapDelete(old *corev1.ConfigMap, options *metav1.DeleteOptions, dryRun bool) admission.Attributes {
+	gvr := corev1.SchemeGroupVersion.WithResource("configmaps")
+	return admission.NewAttributesRecord(
+		nil,
+		old,
+		gvr.GroupVersion().WithKind("ConfigMap"),
+		old.Namespace,
+		old.Name,
+		gvr,
+		"",
+		admission.Delete,
+		options,
+		dryRun,
+		&user.DefaultInfo{Name: "user"},
+	)
+}
+
 func newPlugin(registry *objectcount.Registry, logicalClusters ...*corev1alpha1.LogicalCluster) *objectCountLimit {
 	return &objectCountLimit{
 		Handler:              admission.NewHandler(admission.Create, admission.Delete),
@@ -119,23 +153,106 @@ func TestValidateRejectsOverLimit(t *testing.T) {
 	require.Contains(t, err.Error(), "2/2")
 }
 
-func TestValidateDeleteAlwaysAllowedAndDecrements(t *testing.T) {
+func TestValidateDeleteNeverFreesCapacity(t *testing.T) {
 	t.Parallel()
 
-	registry := objectcount.NewRegistry(2)
-	registry.SetEnforcementActive(true)
+	now := metav1.Now()
+	foreground := metav1.DeletePropagationForeground
+	tests := map[string]struct {
+		old     metav1.ObjectMeta
+		options metav1.DeleteOptions
+		dryRun  bool
+	}{
+		"plain": {},
+		// Dry-run DELETE freed capacity although the object stayed in storage.
+		"dry-run":             {dryRun: true},
+		"pending finalizers":  {old: metav1.ObjectMeta{Finalizers: []string{"example.com/hold"}}},
+		"already terminating": {old: metav1.ObjectMeta{Finalizers: []string{"example.com/hold"}, DeletionTimestamp: &now}},
+		// Foreground DELETE adds a finalizer in storage after admission.
+		"foreground propagation": {options: metav1.DeleteOptions{PropagationPolicy: &foreground}},
+	}
 
-	p := newPlugin(registry, newLogicalCluster(corev1alpha1.LogicalClusterPhaseReady, nil))
-	ctx := ctxWithCluster(t)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	require.NoError(t, p.Validate(ctx, configMapCreate("cm1"), nil))
-	require.NoError(t, p.Validate(ctx, configMapCreate("cm2"), nil))
-	require.Error(t, p.Validate(ctx, configMapCreate("cm3"), nil))
+			registry := objectcount.NewRegistry(2)
+			registry.SetEnforcementActive(true)
 
-	del := newAttr(corev1.SchemeGroupVersion.WithResource("configmaps"), "cm1", admission.Delete, "")
-	require.NoError(t, p.Validate(ctx, del, nil))
+			p := newPlugin(registry, newLogicalCluster(corev1alpha1.LogicalClusterPhaseReady, nil))
+			ctx := ctxWithCluster(t)
 
-	require.NoError(t, p.Validate(ctx, configMapCreate("cm3"), nil), "delete must free up capacity")
+			require.NoError(t, p.Validate(ctx, configMapCreate("cm1"), nil))
+			require.NoError(t, p.Validate(ctx, configMapCreate("cm2"), nil))
+			require.Error(t, p.Validate(ctx, configMapCreate("cm3"), nil))
+
+			old := &corev1.ConfigMap{ObjectMeta: tt.old}
+			old.Name, old.Namespace = "cm1", "default"
+			for range 3 {
+				require.NoError(t, p.Validate(ctx, configMapDelete(old, &tt.options, tt.dryRun), nil), "deletes must always be allowed")
+			}
+
+			require.Equal(t, int64(2), registry.Count(testCluster), "only the scan may lower the count")
+			err := p.Validate(ctx, configMapCreate("cm3"), nil)
+			require.True(t, apierrors.IsForbidden(err), "rejected create must stay rejected, got %v", err)
+
+			registry.ReplaceBase(map[logicalcluster.Name]int64{testCluster: 1})
+			require.NoError(t, p.Validate(ctx, configMapCreate("cm3"), nil), "scan observing the deletion must free up capacity")
+			require.Error(t, p.Validate(ctx, configMapCreate("cm4"), nil), "deletion must free up capacity exactly once")
+		})
+	}
+}
+
+func TestValidateDryRunCreateNeverCounts(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		logicalClusters []*corev1alpha1.LogicalCluster
+		base            int64
+		wantForbidden   bool
+	}{
+		"below limit": {
+			logicalClusters: []*corev1alpha1.LogicalCluster{newLogicalCluster(corev1alpha1.LogicalClusterPhaseReady, nil)},
+			base:            1,
+		},
+		"at limit": {
+			logicalClusters: []*corev1alpha1.LogicalCluster{newLogicalCluster(corev1alpha1.LogicalClusterPhaseReady, nil)},
+			base:            2,
+			wantForbidden:   true,
+		},
+		"without logical cluster": {
+			base: 2,
+		},
+		"non-ready logical cluster": {
+			logicalClusters: []*corev1alpha1.LogicalCluster{newLogicalCluster(corev1alpha1.LogicalClusterPhaseInitializing, nil)},
+			base:            2,
+		},
+		"opted out": {
+			logicalClusters: []*corev1alpha1.LogicalCluster{newLogicalCluster(corev1alpha1.LogicalClusterPhaseReady,
+				map[string]string{corev1alpha1.LogicalClusterMaxTotalObjectsAnnotationKey: "0"})},
+			base: 2,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := objectcount.NewRegistry(2)
+			registry.SetEnforcementActive(true)
+			registry.ReplaceBase(map[logicalcluster.Name]int64{testCluster: tt.base})
+
+			p := newPlugin(registry, tt.logicalClusters...)
+
+			err := p.Validate(ctxWithCluster(t), configMapDryRunCreate("cm"), nil)
+			if tt.wantForbidden {
+				require.True(t, apierrors.IsForbidden(err), "dry-run create must be validated like a real one, got %v", err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.base, registry.Count(testCluster), "dry-run create must not change the count")
+		})
+	}
 }
 
 func TestValidateSkips(t *testing.T) {

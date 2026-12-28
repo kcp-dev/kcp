@@ -27,7 +27,7 @@ import (
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 )
 
-func TestRegistryCountIncDec(t *testing.T) {
+func TestRegistryCountInc(t *testing.T) {
 	t.Parallel()
 
 	r := NewRegistry(10)
@@ -38,9 +38,6 @@ func TestRegistryCountIncDec(t *testing.T) {
 	r.Inc(ws)
 	r.Inc(ws)
 	require.Equal(t, int64(2), r.Count(ws))
-
-	r.Dec(ws)
-	require.Equal(t, int64(1), r.Count(ws))
 
 	// other clusters are unaffected
 	require.Equal(t, int64(0), r.Count(logicalcluster.Name("root:other")))

@@ -29,8 +29,9 @@ import (
 
 // Registry tracks the total number of objects per logical cluster on this
 // shard. A periodic etcd scan provides the authoritative base counts, and the
-// admission plugin applies deltas (+1 per admitted create, -1 per delete)
-// between scans. The effective count is base + delta. Every completed scan
+// admission plugin applies deltas (+1 per admitted create) between scans.
+// Deletions are only observed by the scan.
+// The effective count is base + delta. Every completed scan
 // replaces the base and resets all deltas, so any drift (e.g. from writes that
 // failed after admission) self-corrects within one scan interval.
 type Registry struct {
@@ -84,11 +85,6 @@ func (r *Registry) Count(cluster logicalcluster.Name) int64 {
 // Inc records an admitted object creation in the given logical cluster.
 func (r *Registry) Inc(cluster logicalcluster.Name) {
 	r.deltaFor(cluster).Add(1)
-}
-
-// Dec records an object deletion in the given logical cluster.
-func (r *Registry) Dec(cluster logicalcluster.Name) {
-	r.deltaFor(cluster).Add(-1)
 }
 
 func (r *Registry) deltaFor(cluster logicalcluster.Name) *atomic.Int64 {
