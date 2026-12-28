@@ -162,7 +162,6 @@ Output of this depends on the kcp instance, but by default the list should look 
 
 ```console
 NAME           AGE
-home           74m
 organization   74m
 root           74m
 team           74m

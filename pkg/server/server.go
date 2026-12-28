@@ -682,6 +682,7 @@ func (s *Server) Run(ctx context.Context) error {
 				hookCtx,
 				s.BootstrapApiExtensionsClusterClient.Cluster(core.RootCluster.Path()).Discovery(),
 				s.BootstrapDynamicClusterClient.Cluster(core.RootCluster.Path()),
+				kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.HomeWorkspaces),
 				s.Options.HomeWorkspaces.HomeCreatorGroups,
 				sets.New(s.Options.Extra.BatteriesIncluded...),
 			); err != nil {

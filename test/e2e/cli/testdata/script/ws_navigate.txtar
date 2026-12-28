@@ -64,9 +64,9 @@ exec kubectl-kcp workspace use -
 exec kubectl-ws . --short
 cmpenv stdout nav.txt
 
-# use ~ enters the same home workspace as bare ws
-exec kubectl-kcp workspace use ~
-stdout 'Current workspace is'
+# use ~ fails without the HomeWorkspaces feature gate
+! exec kubectl-kcp workspace use ~
+stderr 'not found'
 
 -- nav.txt --
 $ORG:nav

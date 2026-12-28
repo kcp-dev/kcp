@@ -38,6 +38,7 @@ import (
 	tenancyv1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/tenancy/v1alpha1"
 	corev1alpha1listers "github.com/kcp-dev/sdk/client/listers/core/v1alpha1"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/index"
 	indexrewriters "github.com/kcp-dev/kcp/pkg/index/rewriters"
 	"github.com/kcp-dev/kcp/pkg/logging"
@@ -63,6 +64,11 @@ func NewController(
 		},
 	)
 
+	var pathRewriters []index.PathRewriter
+	if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.HomeWorkspaces) {
+		pathRewriters = append(pathRewriters, indexrewriters.UserRewriter)
+	}
+
 	c := &Controller{
 		queue: queue,
 
@@ -76,9 +82,7 @@ func NewController(
 		shardWorkspaceStopCh:         map[string]chan struct{}{},
 		shardInformersSynced:         map[string][]cache.InformerSynced{},
 
-		state: *index.New([]index.PathRewriter{
-			indexrewriters.UserRewriter,
-		}),
+		state: *index.New(pathRewriters),
 	}
 
 	_, _ = shardInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{

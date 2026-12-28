@@ -19,6 +19,7 @@ define additional types.
   (objects of type `WorkspaceType`).
 - **Home Workspace** is a user's private workspace, created on first
   access. It holds user resources such as secrets, configmaps, etc.
+  Only available with the `HomeWorkspaces` feature gate.
   See [User Home Workspaces](#user-home-workspaces) below.
 - **Universal Workspace** is a basic type of workspace with no
   particular nature. Has no restrictions on parent or child workspace
@@ -47,7 +48,8 @@ The different workspace types are discussed below.
 
 ## User Home Workspaces
 
-User home workspaces are an optional feature of kcp, enabled with `--enable-home-workspaces`.
+User home workspaces are an optional feature of kcp, disabled by default.
+Enable them with `--feature-gates=HomeWorkspaces=true` on all shards and the front-proxy.
 Each user gets a private workspace where they are cluster-admin.
 
 There is a special virtual workspace called `~` in the root workspace. Accessing it
@@ -64,6 +66,17 @@ path `user:<user-name>`.
     Older kcp versions arranged home workspaces under a bucketed path such as
     `root:users:a8:f1:adam`. Those "bucket-style" home workspaces are still resolved if
     they exist, but new ones are no longer created that way.
+
+!!! warning
+    Enabling the feature grants all `system:authenticated` users access to the root workspace
+    and lets them list its workspaces and workspace types.
+
+When the feature is disabled, kcp revokes these grants on the next start of the root shard.
+Existing home workspaces and the `home` workspace type are not deleted, but `~` and
+`user:<user-name>` no longer resolve. Existing home workspaces stay reachable by their logical
+cluster name. To keep the root workspace readable without home
+workspaces, bind `system:kcp:workspace:access` and `system:kcp:tenancy:reader` to the desired
+groups in the root workspace, using your own `ClusterRoleBinding` names.
 
 ## Organization Workspaces
 

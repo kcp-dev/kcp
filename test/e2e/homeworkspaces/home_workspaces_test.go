@@ -47,6 +47,7 @@ func TestUserHomeWorkspaces(t *testing.T) {
 	server := kcptesting.PrivateKcpServer(t,
 		kcptesting.WithDefaultTokenAuthFile(t),
 		kcptestingserver.WithCustomArguments(
+			"--feature-gates=HomeWorkspaces=true",
 			"--home-workspaces-home-creator-groups=team-1",
 		),
 	)

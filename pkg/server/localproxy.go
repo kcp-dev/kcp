@@ -42,6 +42,7 @@ import (
 	tenancyv1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/tenancy/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
 
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/index"
 	indexrewriters "github.com/kcp-dev/kcp/pkg/index/rewriters"
 	"github.com/kcp-dev/kcp/pkg/logging"
@@ -57,9 +58,11 @@ func newLocalClusterIndex(
 	workspaceInformer tenancyv1alpha1informers.WorkspaceClusterInformer,
 	logicalClusterInformer corev1alpha1informers.LogicalClusterClusterInformer,
 ) *index.State {
-	indexState := index.New([]index.PathRewriter{
-		indexrewriters.UserRewriter,
-	})
+	var pathRewriters []index.PathRewriter
+	if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.HomeWorkspaces) {
+		pathRewriters = append(pathRewriters, indexrewriters.UserRewriter)
+	}
+	indexState := index.New(pathRewriters)
 	indexState.UpsertShard(shardName, shardBaseURL)
 
 	_, _ = workspaceInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{

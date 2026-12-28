@@ -594,7 +594,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		// reset authorizer chain with audit logging disabled.
 		genericConfig.Authorization.Authorizer = authorizerWithoutAudit
 
-		if opts.HomeWorkspaces.Enabled {
+		if kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.HomeWorkspaces) {
 			apiHandler, err = WithHomeWorkspaces(
 				apiHandler,
 				genericConfig.Authorization.Authorizer,

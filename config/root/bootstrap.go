@@ -30,6 +30,10 @@ import (
 //go:embed *.yaml
 var fs embed.FS
 
+// homeWorkspacesBattery selects the home workspace manifests.
+// It is internal and derived from the HomeWorkspaces feature, not accepted by --batteries-included.
+const homeWorkspacesBattery = "home-workspaces"
+
 // Bootstrap creates resources in this package by continuously retrying the list.
 // This is blocking, i.e. it only returns (with error) when the context is closed or with nil when
 // the bootstrapping is successfully completed.
@@ -37,9 +41,17 @@ func Bootstrap(
 	ctx context.Context,
 	rootDiscoveryClient discovery.DiscoveryInterface,
 	rootDynamicClient dynamic.Interface,
+	homeWorkspacesEnabled bool,
 	homeWorkspaceCreatorGroups []string,
 	batteriesIncluded sets.Set[string],
 ) error {
+	if homeWorkspacesEnabled {
+		batteriesIncluded = batteriesIncluded.Clone().Insert(homeWorkspacesBattery)
+	} else {
+		// Bindings are still applied, without subjects, to revoke grants from earlier runs.
+		homeWorkspaceCreatorGroups = nil
+	}
+
 	homeWorkspaceCreatorGroupReplacement := ""
 	for _, group := range homeWorkspaceCreatorGroups {
 		homeWorkspaceCreatorGroupReplacement += `

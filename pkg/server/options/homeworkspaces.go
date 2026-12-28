@@ -23,19 +23,20 @@ import (
 )
 
 type HomeWorkspaces struct {
-	Enabled           bool
 	HomeCreatorGroups []string
 }
 
 func NewHomeWorkspaces() *HomeWorkspaces {
 	return &HomeWorkspaces{
-		Enabled:           true,
 		HomeCreatorGroups: []string{user.AllAuthenticated},
 	}
 }
 
 func (hw *HomeWorkspaces) AddFlags(fs *pflag.FlagSet) {
-	fs.BoolVar(&hw.Enabled, "enable-home-workspaces", hw.Enabled, "Enable home workspaces, where a private workspace is provisioned upon first access per user, and the user is cluster-admin.")
+	fs.Bool("enable-home-workspaces", false, "Ignored. Home workspaces are controlled by the HomeWorkspaces feature gate.")
+	if err := fs.MarkDeprecated("enable-home-workspaces", "it is ignored, use --feature-gates=HomeWorkspaces=true to enable home workspaces."); err != nil {
+		panic(err) // only fails if the flag does not exist
+	}
 	fs.StringSliceVar(&hw.HomeCreatorGroups, "home-workspaces-home-creator-groups", hw.HomeCreatorGroups, "Groups of users who can have their home workspaces provisioned upon first access.")
 }
 

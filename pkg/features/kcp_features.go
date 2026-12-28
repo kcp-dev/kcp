@@ -70,6 +70,13 @@ const (
 	// alpha: v0.1
 	// Enables native API conversion rules for Custom Resources.
 	APIConversion featuregate.Feature = "APIConversion"
+
+	// owner: @ntnn
+	// alpha: v0.1
+	// Enables user home workspaces. This grants all authenticated users access to the root workspace
+	// and read access to the workspaces, workspace types and logical cluster in it.
+	// Must be enabled on the shards and the front-proxy to resolve user:<name> paths.
+	HomeWorkspaces featuregate.Feature = "HomeWorkspaces"
 )
 
 // Re-export upstream feature gates used by kcp server logic so callers import
@@ -172,6 +179,9 @@ var defaultVersionedGenericControlPlaneFeatureGates = map[featuregate.Feature]fe
 		{Version: version.MustParse("1.20"), Default: false, PreRelease: featuregate.Alpha},
 	},
 	APIConversion: {
+		{Version: version.MustParse("1.32"), Default: false, PreRelease: featuregate.Alpha},
+	},
+	HomeWorkspaces: {
 		{Version: version.MustParse("1.32"), Default: false, PreRelease: featuregate.Alpha},
 	},
 	// inherited features from generic apiserver, relisted here to get a conflict if it is changed

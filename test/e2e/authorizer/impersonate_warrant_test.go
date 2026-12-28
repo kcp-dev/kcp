@@ -249,6 +249,7 @@ func TestImpersonationReservedExtraRejected(t *testing.T) {
 	require.Contains(t, err.Error(), "is not allowed for the requestor")
 
 	t.Log("system:masters may impersonate a reserved kcp.io extra")
+	framework.AdmitWorkspaceAccess(ctx, t, kubeClusterClient, core.RootCluster.Path(), []string{"puppet"}, nil, false)
 	mastersCfg := server.RootShardSystemMasterBaseConfig(t)
 	mastersCfg.Impersonate = rest.ImpersonationConfig{
 		UserName: "puppet",
@@ -257,5 +258,8 @@ func TestImpersonationReservedExtraRejected(t *testing.T) {
 	mastersClient, err := kcpkubernetesclientset.NewForConfig(mastersCfg)
 	require.NoError(t, err)
 	// root is always served by the root shard, which is what the system:masters config talks to.
-	require.NoError(t, selfReview(mastersClient, core.RootCluster.Path()))
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		err := selfReview(mastersClient, core.RootCluster.Path())
+		return err == nil, fmt.Sprintf("%v", err)
+	}, wait.ForeverTestTimeout, time.Millisecond*100, "system:masters should be allowed to impersonate a reserved extra")
 }
