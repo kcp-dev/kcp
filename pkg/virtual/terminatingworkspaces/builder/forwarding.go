@@ -19,28 +19,25 @@ package builder
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apiextensions-apiserver/pkg/registry/customresource"
-	"k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/registry/rest"
-	"k8s.io/klog/v2"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/tenancy/termination"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apiserver"
 	registry "github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
+
+	virtualshared "github.com/kcp-dev/kcp/pkg/virtual/shared"
 )
 
 // filteredLogicalClusterReadWriteRestStorage creates a RestProvider which will
@@ -197,50 +194,7 @@ func withUpdateValidation(terminator corev1alpha1.LogicalClusterTerminator) regi
 // validateTerminatorStatusUpdate validates that an update to a LogicalCluster only removes the passed terminator and only that terminator.
 func validateTerminatorStatusUpdate(terminator corev1alpha1.LogicalClusterTerminator, name string) rest.ValidateObjectUpdateFunc {
 	return func(ctx context.Context, obj, old runtime.Object) error {
-		logger := klog.FromContext(ctx)
-		previous, _, err := unstructured.NestedStringSlice(old.(*unstructured.Unstructured).UnstructuredContent(), "status", "terminators")
-		if err != nil {
-			logger.Error(err, "error accessing terminators from old object")
-			return errors.NewInternalError(fmt.Errorf("error accessing terminators from old object: %w", err))
-		}
-		current, _, err := unstructured.NestedStringSlice(obj.(*unstructured.Unstructured).UnstructuredContent(), "status", "terminators")
-		if err != nil {
-			logger.Error(err, "error accessing terminators from new object")
-			return errors.NewInternalError(fmt.Errorf("error accessing terminators from old object: %w", err))
-		}
-
-		invalidUpdateErr := errors.NewInvalid(
-			corev1alpha1.Kind("LogicalCluster"),
-			name,
-			field.ErrorList{field.Invalid(
-				field.NewPath("status", "terminators"),
-				current,
-				fmt.Sprintf("only removing the %q terminator is supported", terminator),
-			)},
-		)
-
-		// Allow updates that don't touch terminators (e.g. condition-only status
-		// updates while termination is still pending).
-		if slices.Equal(previous, current) {
-			return nil
-		}
-
-		// Otherwise require exactly one terminator removed and it must be the one
-		// this VW is scoped to.
-		if len(previous)-len(current) != 1 {
-			return invalidUpdateErr
-		}
-		if slices.Contains(current, string(terminator)) {
-			return invalidUpdateErr
-		}
-		// Ensure no new terminators were introduced (current must be a subset of previous).
-		for _, c := range current {
-			if !slices.Contains(previous, c) {
-				return invalidUpdateErr
-			}
-		}
-
-		return nil
+		return virtualshared.ValidateLifecycleStatusUpdate("terminators", string(terminator), name, obj, old)
 	}
 }
 
