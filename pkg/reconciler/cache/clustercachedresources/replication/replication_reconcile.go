@@ -59,7 +59,7 @@ func (c *Controller) reconcile(ctx context.Context, gvrKey string) error {
 
 	r := &replicationReconciler{
 		shardName: c.shardName,
-		selection: c.selection,
+		selection: c.getSelection(),
 		getLocalPartialObjectMetadata: func(cluster logicalcluster.Name, namespace, name string) (*unstructured.Unstructured, error) {
 			gvr := gvrFromKey
 			key := kcpcache.ToClusterAwareKey(cluster.String(), namespace, name)
@@ -176,6 +176,7 @@ type replicationReconciler struct {
 // the replication function handles the following cases:
 //  1. creation of the object in the cache server when the cached object is not found by getGlobalCopy
 //  2. deletion of the object from the cache server when the original/local object was removed OR was not found by getLocalCopy
+//     OR is not part of the selection
 //  3. modification of the cached object to match the original one when meta.annotations, meta.labels, spec or status are different
 func (r *replicationReconciler) reconcile(ctx context.Context, key string) error {
 	if r.deleted {
@@ -198,11 +199,9 @@ func (r *replicationReconciler) reconcile(ctx context.Context, key string) error
 	}
 	localExists := !apierrors.IsNotFound(err)
 
-	if localExists && !r.selection.Matches(localPartialObjMeta) {
-		// Exit early: this is not one of the objects being published.
-		logger.V(2).WithValues("cluster", clusterName, "namespace", ns, "name", name).Info("Object is not selected, skipping")
-		return nil
-	}
+	// An object that is not (or no longer) one of the objects being published
+	// is treated like one that is gone: it must not stay in the cache.
+	selected := localExists && r.selection.Matches(localPartialObjMeta)
 
 	globalPartialObjMeta, err := r.getGlobalPartialObjectMetadata(clusterName, ns, name)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -213,17 +212,17 @@ func (r *replicationReconciler) reconcile(ctx context.Context, key string) error
 
 	// Then, ensure that the object is gone from cache if it doesn't exist (anymore) locally.
 
-	if !localExists || !localPartialObjMeta.GetDeletionTimestamp().IsZero() {
+	if !selected || !localPartialObjMeta.GetDeletionTimestamp().IsZero() {
 		if !globalExists {
 			return nil
 		}
 
-		if localExists && len(localPartialObjMeta.GetFinalizers()) > 0 {
+		if selected && len(localPartialObjMeta.GetFinalizers()) > 0 {
 			// But do respect finalizers. We'll try to delete it on the next iteration.
 			return nil
 		}
 
-		// Local object doesn't exist anymore, delete it from the global cache.
+		// Local object doesn't exist anymore or is not published, delete it from the global cache.
 		logger.V(2).WithValues("cluster", clusterName, "namespace", ns, "name", name).Info("Deleting object from global cache")
 		if err := r.deleteObjectInCache(ctx, clusterName, ns, name); err != nil && !apierrors.IsNotFound(err) {
 			return err
