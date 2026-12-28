@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-7dcfb7d18.workspacetypes.tenancy.kcp.io
+  name: v261228-c602a2bfa.workspacetypes.tenancy.kcp.io
 spec:
   group: tenancy.kcp.io
   names:
@@ -177,10 +177,9 @@ spec:
                 Rules are evaluated by the shard on each request; no ClusterRole or
                 ClusterRoleBinding objects are created inside the workspace.
 
-                When empty (the default), the VW content proxy falls back to impersonating the
-                workspace owner (full cluster-admin), preserving the historical behavior.
-                Setting initializer without initializerPermissions is deprecated,
-                initializerPermissions will become required for initializers.
+                Required when initializer is true. Initializers of WorkspaceTypes that were
+                created without initializerPermissions cannot access workspace content until
+                the permissions are set.
 
                 Changes take effect immediately for all workspaces of this type.
               items:
