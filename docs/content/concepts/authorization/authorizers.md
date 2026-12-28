@@ -378,6 +378,9 @@ The extra field will contain the logical cluster _name_ (e.g. o43u2gh528rtfg721r
 
 ### Authorizer Order
 
+A user carrying a warrant is denied before any of these unless the `Warrants`
+feature gate is enabled, see [Warrants](#warrants).
+
 The authorizers are evaluated in five fixed groups:
 
 1. **Bypass**: These let e.g. system identities pass the authorization
@@ -489,6 +492,17 @@ cluster name.
 A scope mismatch does not invalidate the warrants (see next section) of a user.
 
 ### Warrants
+
+!!! warning
+    Warrants are disabled by default. Every request and `SubjectAccessReview` of a user
+    carrying a warrant is denied, whoever attached it, unless the `Warrants` feature gate
+    is enabled on each shard:
+
+    ```bash
+    kcp start --feature-gates=Warrants=true
+    ```
+
+    kcp itself does not use warrants.
 
 Warrants are a way to grant extra access to a user. It can be limited by the scope of a logical cluster.
 A warrant is attached by adding a `authorization.kcp.io/warrant` extra field to the user identity

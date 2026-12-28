@@ -44,6 +44,7 @@ import (
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcptesting "github.com/kcp-dev/sdk/testing"
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
+	kcptestingserver "github.com/kcp-dev/sdk/testing/server"
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
@@ -350,6 +351,89 @@ func TestImpersonationWarrantPrivilegedGroups(t *testing.T) {
 	_, err = user1KcpClient.Cluster(wsPath).ApisV1alpha2().APIExports().Get(ctx, export.Name, metav1.GetOptions{})
 	require.NoError(t, err)
 }
+
+// TestWarrantsDisabled verifies that a server without the Warrants feature gate
+// honors no warrant: every request and SubjectAccessReview of a user carrying
+// one is denied, whoever attached it.
+func TestWarrantsDisabled(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.SerialSuite)
+
+	ctx := t.Context()
+
+	server := kcptesting.PrivateKcpServer(t,
+		kcptesting.WithDefaultTokenAuthFile(t),
+		kcptestingserver.WithCustomArguments("--feature-gates=Warrants=false"),
+	)
+	cfg := server.BaseConfig(t)
+
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	wsPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithNamePrefix("warrants-disabled"))
+
+	t.Logf("Make user-1 admin of workspace %q", wsPath)
+	framework.AdmitWorkspaceAccess(ctx, t, kubeClusterClient, wsPath, []string{"user-1"}, nil, true)
+
+	listConfigMaps := func(c *rest.Config) error {
+		client, err := kcpkubernetesclientset.NewForConfig(c)
+		require.NoError(t, err)
+		_, err = client.Cluster(wsPath).CoreV1().ConfigMaps("default").List(ctx, metav1.ListOptions{})
+		return err
+	}
+	warrant := map[string][]string{rbacregistryvalidation.WarrantExtraKey: {`{"user":"ordinary","groups":["ordinary-group"]}`}}
+
+	t.Log("Control: user-1 may list ConfigMaps, also when impersonating itself")
+	user1Cfg := framework.StaticTokenUserConfig("user-1", cfg)
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		err := listConfigMaps(user1Cfg)
+		return err == nil, fmt.Sprintf("%v", err)
+	}, wait.ForeverTestTimeout, time.Millisecond*100, "user-1 should be able to list ConfigMaps")
+	selfCfg := framework.StaticTokenUserConfig("user-1", cfg)
+	selfCfg.Impersonate = rest.ImpersonationConfig{UserName: "user-1"}
+	require.NoError(t, listConfigMaps(selfCfg))
+
+	t.Log("user-1 is denied when it carries a warrant, even one granting nothing")
+	warrantCfg := framework.StaticTokenUserConfig("user-1", cfg)
+	warrantCfg.Impersonate = rest.ImpersonationConfig{UserName: "user-1", Extra: warrant}
+	err = listConfigMaps(warrantCfg)
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+
+	t.Log("system:masters is denied when the user it impersonates carries a warrant: kcp components cannot use warrants either")
+	mastersCfg := server.RootShardSystemMasterBaseConfig(t)
+	mastersCfg.Impersonate = rest.ImpersonationConfig{UserName: "user-1", Extra: warrant}
+	err = listConfigMaps(mastersCfg)
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+
+	t.Log("Control: system:masters may impersonate user-1 without a warrant")
+	mastersCfg.Impersonate = rest.ImpersonationConfig{UserName: "user-1"}
+	require.NoError(t, listConfigMaps(mastersCfg))
+
+	review := func(extra map[string]authorizationv1.ExtraValue) *authorizationv1.SubjectAccessReview {
+		sar, err := kubeClusterClient.Cluster(wsPath).AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User:  "user-1",
+				Extra: extra,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Namespace: "default",
+					Verb:      "list",
+					Resource:  "configmaps",
+				},
+			},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		return sar
+	}
+
+	t.Log("Control: a SubjectAccessReview for user-1 is allowed")
+	require.True(t, review(nil).Status.Allowed)
+
+	t.Log("A SubjectAccessReview for user-1 carrying a warrant is denied")
+	sar := review(map[string]authorizationv1.ExtraValue{rbacregistryvalidation.WarrantExtraKey: warrant[rbacregistryvalidation.WarrantExtraKey]})
+	require.False(t, sar.Status.Allowed)
+	require.True(t, sar.Status.Denied)
+}
+
 // TestImpersonationReservedExtraRejected verifies that only system:masters may
 // impersonate kcp-reserved extra keys that have no scoped semantics, while
 // scopes keep being accepted from everybody.

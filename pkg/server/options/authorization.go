@@ -45,6 +45,7 @@ import (
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
 	authz "github.com/kcp-dev/kcp/pkg/authorization"
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 )
 
@@ -181,7 +182,9 @@ func (s *Authorization) AddFlags(fs *pflag.FlagSet) {
 }
 
 func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Config, kubeInformers, globalKubeInformers kcpkubernetesinformers.SharedInformerFactory, kcpInformers, globalKcpInformers kcpinformers.SharedInformerFactory) error {
-	// authorizers are sorted into five distinct groups:
+	// authorizers are sorted into five distinct groups, behind the
+	// warrants gate that denies every user carrying a warrant unless
+	// the Warrants feature gate is enabled:
 	// 1. bypass: These _must_ be consulted first and if they Allow
 	//       access MUST be allowed, as they e.g. let system identities
 	//       bypass authorization checks.
@@ -243,6 +246,9 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		}
 		return obj, nil
 	}
+
+	// Warrants are denied for everybody unless enabled, before anything can allow.
+	warrantsGate := authz.NewDecorator("gate-warrants", authz.NewWarrantsGateAuthorizer(kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.Warrants))).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
 	// Always allow groups and paths must run before other checks.
 	// Otherwise a webhook could deny access to e.g. health endpoints.
@@ -432,6 +438,13 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	})
 
 	config.Authorization.Authorizer = authorizer.AuthorizerFunc(func(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+		// check warrants, the allow groups must not carry them either
+		if dec, reason, err := warrantsGate.Authorize(ctx, attr); err != nil {
+			return authorizer.DecisionNoOpinion, reason, err
+		} else if dec == authorizer.DecisionDeny {
+			return dec, reason, nil
+		}
+
 		// check allow groups/paths
 		if dec, reason, err := bypassAuth.Authorize(ctx, attr); err != nil {
 			return authorizer.DecisionNoOpinion, "", err

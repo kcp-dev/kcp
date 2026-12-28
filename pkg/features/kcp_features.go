@@ -77,6 +77,12 @@ const (
 	// and read access to the workspaces, workspace types and logical cluster in it.
 	// Must be enabled on the shards and the front-proxy to resolve user:<name> paths.
 	HomeWorkspaces featuregate.Feature = "HomeWorkspaces"
+
+	// owner: @ntnn
+	// alpha: v0.1
+	// Enables warrants, the authorization.kcp.io/warrant extra of a user.
+	// When disabled, every request and SubjectAccessReview of a user with a warrant is denied.
+	Warrants featuregate.Feature = "Warrants"
 )
 
 // Re-export upstream feature gates used by kcp server logic so callers import
@@ -183,6 +189,9 @@ var defaultVersionedGenericControlPlaneFeatureGates = map[featuregate.Feature]fe
 	},
 	HomeWorkspaces: {
 		{Version: version.MustParse("1.32"), Default: false, PreRelease: featuregate.Alpha},
+	},
+	Warrants: {
+		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
 	},
 	// inherited features from generic apiserver, relisted here to get a conflict if it is changed
 	// unintentionally on either side:
