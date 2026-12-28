@@ -184,7 +184,8 @@ func (c *Controller) listSelectedLocalResources(ctx context.Context, cluster log
 		Resource: clusterCachedResource.Spec.Resource,
 	}
 
-	selection := replicationcontroller.SelectionFor(clusterCachedResource)
+	// An unusable selector yields a selection that publishes nothing.
+	selection, _ := replicationcontroller.SelectionFor(clusterCachedResource)
 
 	resources, err := c.localDynamicClient.Cluster(cluster.Path()).Resource(gvr).List(ctx, selection.ListOptions())
 	if err != nil {

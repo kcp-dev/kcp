@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -189,8 +190,32 @@ func (c *Controller) Started() bool {
 	return c.started.Load()
 }
 
+// SetSelection changes which objects are replicated. When the selection
+// differs from the current one every known object is looked at again, so that
+// the cache ends up holding exactly what the new selection publishes.
 func (c *Controller) SetSelection(selection Selection) {
+	c.selectionLock.Lock()
+	changed := !c.selection.Equal(selection)
 	c.selection = selection
+	c.selectionLock.Unlock()
+
+	if !changed {
+		return
+	}
+	for source, informer := range map[string]cache.SharedIndexInformer{"local": c.replicated.Local, "global": c.replicated.Global} {
+		for _, obj := range informer.GetIndexer().List() {
+			if getClusterNameFromObj(obj) != c.cluster {
+				continue
+			}
+			c.enqueueObject(obj, c.gvr, source)
+		}
+	}
+}
+
+func (c *Controller) getSelection() Selection {
+	c.selectionLock.RLock()
+	defer c.selectionLock.RUnlock()
+	return c.selection
 }
 
 func (c *Controller) startWorker(ctx context.Context) {
@@ -246,7 +271,8 @@ type Controller struct {
 
 	// selection is which objects of the kind we replicate. It is set when the
 	// controller is created and can be changed by the parent controller.
-	selection Selection
+	selection     Selection
+	selectionLock sync.RWMutex
 
 	started atomic.Bool
 	deleted bool

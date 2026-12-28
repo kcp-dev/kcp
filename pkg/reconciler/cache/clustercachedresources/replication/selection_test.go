@@ -109,6 +109,49 @@ func TestSelectionMatches(t *testing.T) {
 			wantMatch: false,
 		},
 		{
+			name: "expression matches",
+			spec: cachev1alpha1.ClusterCachedResourceSpec{
+				LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"sheriff", "deputy"}},
+				}},
+			},
+			object:    obj("one", map[string]string{"app": "deputy"}),
+			wantMatch: true,
+		},
+		{
+			name: "expression rejects",
+			spec: cachev1alpha1.ClusterCachedResourceSpec{
+				LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"sheriff", "deputy"}},
+				}},
+			},
+			object:    obj("one", map[string]string{"app": "outlaw"}),
+			wantMatch: false,
+		},
+		{
+			name: "expression rejects an object without labels",
+			spec: cachev1alpha1.ClusterCachedResourceSpec{
+				LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "app", Operator: metav1.LabelSelectorOpExists},
+				}},
+			},
+			object:    obj("one", nil),
+			wantMatch: false,
+		},
+		{
+			name: "labels and expressions both have to hold",
+			spec: cachev1alpha1.ClusterCachedResourceSpec{
+				LabelSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{"app": "sheriff"},
+					MatchExpressions: []metav1.LabelSelectorRequirement{
+						{Key: "retired", Operator: metav1.LabelSelectorOpDoesNotExist},
+					},
+				},
+			},
+			object:    obj("one", map[string]string{"app": "sheriff", "retired": "true"}),
+			wantMatch: false,
+		},
+		{
 			name: "both halves hold",
 			spec: cachev1alpha1.ClusterCachedResourceSpec{
 				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "sheriff"}},
@@ -120,7 +163,7 @@ func TestSelectionMatches(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := SelectionFor(&cachev1alpha1.ClusterCachedResource{Spec: tc.spec})
+			s, _ := SelectionFor(&cachev1alpha1.ClusterCachedResource{Spec: tc.spec})
 			require.Equal(t, tc.wantMatch, s.Matches(&tc.object))
 		})
 	}
@@ -128,10 +171,10 @@ func TestSelectionMatches(t *testing.T) {
 
 func TestSelectionListOptions(t *testing.T) {
 	t.Parallel()
-	empty := SelectionFor(&cachev1alpha1.ClusterCachedResource{})
+	empty, _ := SelectionFor(&cachev1alpha1.ClusterCachedResource{})
 	require.Empty(t, empty.ListOptions().LabelSelector)
 
-	withLabels := SelectionFor(&cachev1alpha1.ClusterCachedResource{
+	withLabels, _ := SelectionFor(&cachev1alpha1.ClusterCachedResource{
 		Spec: cachev1alpha1.ClusterCachedResourceSpec{
 			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "sheriff"}},
 			// Names deliberately have no ListOptions equivalent: a field
@@ -150,10 +193,10 @@ func TestSelectionFilter(t *testing.T) {
 		obj("three", nil),
 	}
 
-	empty := SelectionFor(&cachev1alpha1.ClusterCachedResource{})
+	empty, _ := SelectionFor(&cachev1alpha1.ClusterCachedResource{})
 	require.Equal(t, []string{"one", "two", "three"}, names(empty.Filter(items)))
 
-	s := SelectionFor(&cachev1alpha1.ClusterCachedResource{
+	s, _ := SelectionFor(&cachev1alpha1.ClusterCachedResource{
 		Spec: cachev1alpha1.ClusterCachedResourceSpec{
 			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "sheriff"}},
 			Names:         []string{"one", "three"},
@@ -163,4 +206,52 @@ func TestSelectionFilter(t *testing.T) {
 
 	// Filtering must not disturb the list it was given.
 	require.Equal(t, []string{"one", "two", "three"}, names(items))
+}
+
+func TestSelectionForInvalidSelector(t *testing.T) {
+	t.Parallel()
+	s, err := SelectionFor(&cachev1alpha1.ClusterCachedResource{
+		Spec: cachev1alpha1.ClusterCachedResourceSpec{
+			LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "app", Operator: "Sometimes", Values: []string{"sheriff"}},
+			}},
+		},
+	})
+	require.Error(t, err)
+
+	// What cannot be read publishes nothing.
+	items := []unstructured.Unstructured{
+		obj("one", map[string]string{"app": "sheriff"}),
+		obj("two", nil),
+	}
+	require.Empty(t, s.Filter(items))
+}
+
+func TestSelectionEqual(t *testing.T) {
+	t.Parallel()
+	selectionFor := func(spec cachev1alpha1.ClusterCachedResourceSpec) Selection {
+		s, _ := SelectionFor(&cachev1alpha1.ClusterCachedResource{Spec: spec})
+		return s
+	}
+	in := func(values ...string) *metav1.LabelSelector {
+		return &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: values},
+		}}
+	}
+
+	everything := selectionFor(cachev1alpha1.ClusterCachedResourceSpec{})
+	emptySelector := selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: &metav1.LabelSelector{}})
+	nothing := selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: &metav1.LabelSelector{
+		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Sometimes"}},
+	}})
+
+	require.True(t, everything.Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{})))
+	require.True(t, selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("a", "b")}).
+		Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("b", "a")})))
+	require.False(t, selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("a")}).
+		Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("a", "b")})))
+	require.False(t, everything.Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("a")})))
+	require.False(t, emptySelector.Equal(nothing))
+	require.False(t, selectionFor(cachev1alpha1.ClusterCachedResourceSpec{Names: []string{"one"}}).
+		Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{Names: []string{"one", "two"}})))
 }
