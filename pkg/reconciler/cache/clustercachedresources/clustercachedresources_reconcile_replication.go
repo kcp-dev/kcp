@@ -61,11 +61,13 @@ func (r *replication) reconcile(ctx context.Context, clusterCachedResource *cach
 	}
 	cluster := logicalcluster.From(clusterCachedResource)
 
-	// A selector we cannot use publishes nothing. We still carry on with it, so
-	// that whatever is in the cache already is taken out again.
+	// A selector we cannot use gives a selection that publishes nothing. We do
+	// not return on that error: the replication controller has to run with the
+	// empty selection, so that it stops publishing and takes out of the cache
+	// what an earlier selection put there. Returning here would leave a running
+	// controller on its previous selection and the cache as it is.
 	selection, err := replicationcontroller.SelectionFor(clusterCachedResource)
-	switch {
-	case err != nil:
+	if err != nil {
 		conditions.MarkFalse(
 			clusterCachedResource,
 			cachev1alpha1.ClusterCachedResourceValid,
@@ -74,7 +76,8 @@ func (r *replication) reconcile(ctx context.Context, clusterCachedResource *cach
 			"Invalid label selector: %v",
 			err,
 		)
-	case conditions.GetReason(clusterCachedResource, cachev1alpha1.ClusterCachedResourceValid) == cachev1alpha1.LabelSelectorInvalidReason:
+	} else if conditions.GetReason(clusterCachedResource, cachev1alpha1.ClusterCachedResourceValid) == cachev1alpha1.LabelSelectorInvalidReason {
+		// The selector is usable again, take back what we reported about it.
 		conditions.MarkTrue(clusterCachedResource, cachev1alpha1.ClusterCachedResourceValid)
 	}
 
