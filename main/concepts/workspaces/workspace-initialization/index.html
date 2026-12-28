@@ -1525,15 +1525,15 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#mode-1-declarative-scoped-permissions-recommended" class="md-nav__link">
+  <a href="#declarative-scoped-permissions" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Mode 1 — Declarative scoped permissions (recommended)
+        Declarative scoped permissions
       </span>
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Mode 1 — Declarative scoped permissions (recommended)">
+    <nav class="md-nav" aria-label="Declarative scoped permissions">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1564,10 +1564,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#mode-2-owner-impersonation-default-backwards-compatible" class="md-nav__link">
+  <a href="#workspacetypes-without-initializerpermissions" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Mode 2 — Owner impersonation (default, backwards compatible)
+        WorkspaceTypes without <code>initializerPermissions</code>
       </span>
     </span>
   </a>
@@ -5337,15 +5337,15 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#mode-1-declarative-scoped-permissions-recommended" class="md-nav__link">
+  <a href="#declarative-scoped-permissions" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Mode 1 — Declarative scoped permissions (recommended)
+        Declarative scoped permissions
       </span>
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Mode 1 — Declarative scoped permissions (recommended)">
+    <nav class="md-nav" aria-label="Declarative scoped permissions">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -5376,10 +5376,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#mode-2-owner-impersonation-default-backwards-compatible" class="md-nav__link">
+  <a href="#workspacetypes-without-initializerpermissions" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Mode 2 — Owner impersonation (default, backwards compatible)
+        WorkspaceTypes without <code>initializerPermissions</code>
       </span>
     </span>
   </a>
@@ -5477,9 +5477,13 @@
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">example</span>
 <a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="nt">spec</span><span class="p">:</span>
 <a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span><span class="nt">initializer</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span><span class="nt">defaultChildWorkspaceType</span><span class="p">:</span>
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">universal</span>
-<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">root</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span><span class="nt">initializerPermissions</span><span class="p">:</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">apiGroups</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">""</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="nt">resources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"configmaps"</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">    </span><span class="nt">verbs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"get"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"list"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"create"</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">  </span><span class="nt">defaultChildWorkspaceType</span><span class="p">:</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">    </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">universal</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">    </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">root</span>
 </code></pre></div>
 <p>Each initializer has a unique name, which gets automatically generated using  <code>&lt;workspace-path-of-WorkspaceType&gt;:&lt;WorkspaceType-name&gt;</code>. So for example, if you were to apply the aforementioned WorkspaceType on the root workspace, your initializer would be called <code>root:example</code>.</p>
 <p>Since <code>WorkspaceType.spec.initializers</code> is a boolean field, each WorkspaceType comes with a single initializer by default. However each WorkspaceType inherits the initializers of its parent WorkspaceType. As a result, it is possible to have multiple initializers on a WorkspaceType using <a href="../../../concepts/workspaces/workspace-types/#workspace-type-extensions-and-constraints">WorkspaceType Extension</a></p>
@@ -5490,10 +5494,14 @@
 <a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">child</span>
 <a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="nt">spec</span><span class="p">:</span>
 <a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">  </span><span class="nt">initializer</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="nt">extend</span><span class="p">:</span>
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">parent</span>
-<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">      </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">root</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="nt">initializerPermissions</span><span class="p">:</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">apiGroups</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">""</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">    </span><span class="nt">resources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"configmaps"</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">    </span><span class="nt">verbs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"get"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"list"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"create"</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">  </span><span class="nt">extend</span><span class="p">:</span>
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">parent</span>
+<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">      </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">root</span>
 </code></pre></div>
 <h3 id="enforcing-permissions-for-initializers">Enforcing Permissions for Initializers<a class="headerlink" href="#enforcing-permissions-for-initializers" title="Permanent link">&para;</a></h3>
 <p>The non-root user must have the <code>verb=initialize</code> on the <code>WorkspaceType</code> that the initializer is for. This ensures that only authorized users can perform initialization actions using virtual workspace endpoint. Here is an example of the <code>ClusterRole</code>.</p>
@@ -5524,8 +5532,8 @@
 <h3 id="scoping-initializer-content-access">Scoping Initializer Content Access<a class="headerlink" href="#scoping-initializer-content-access" title="Permanent link">&para;</a></h3>
 <p>The <code>initialize</code> verb above only gates <strong>access to the initializing virtual workspace</strong> (the URL where controllers
 list/watch <code>LogicalCluster</code> objects and modify <code>status.initializers</code>). The verb says <strong>nothing</strong> about what the
-controller is allowed to do <strong>inside</strong> the workspace it's initializing. There are two modes for that:</p>
-<h4 id="mode-1-declarative-scoped-permissions-recommended">Mode 1 — Declarative scoped permissions (recommended)<a class="headerlink" href="#mode-1-declarative-scoped-permissions-recommended" title="Permanent link">&para;</a></h4>
+controller is allowed to do <strong>inside</strong> the workspace it's initializing. That is declared on the <code>WorkspaceType</code>.</p>
+<h4 id="declarative-scoped-permissions">Declarative scoped permissions<a class="headerlink" href="#declarative-scoped-permissions" title="Permanent link">&para;</a></h4>
 <p>Set <code>spec.initializerPermissions</code> on the <code>WorkspaceType</code> to a list of standard RBAC <code>PolicyRule</code>s. The VW content
 proxy forwards requests with the <strong>controller's own identity</strong> and the shard authorizes each of them against these
 rules, requests they do not cover are rejected with <code>403</code>.</p>
@@ -5543,14 +5551,14 @@ rules, requests they do not cover are rejected with <code>403</code>.</p>
 <a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="w">      </span><span class="nt">resources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"apibindings"</span><span class="p p-Indicator">]</span>
 <a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">      </span><span class="nt">verbs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"get"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"list"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"create"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"update"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"delete"</span><span class="p p-Indicator">]</span>
 </code></pre></div>
-<p>Why this is the recommended mode:</p>
+<p>This has the following benefits:</p>
 <ul>
 <li><strong>Least privilege.</strong> A controller that only needs ConfigMaps gets only ConfigMaps — not full cluster-admin.</li>
 <li><strong>Clear audit attribution.</strong> Audit logs show the controller's actual identity, not the workspace owner being
   impersonated. With multiple initializers on a single workspace each one is distinguishable.</li>
 <li><strong>Avoids cross-cluster impersonation problems.</strong> Workspace owners (especially ServiceAccounts) are often foreign
   to the workspace they own, which previously caused initialization to fail with <code>User ... cannot create resource ...</code>
-  (see <a href="https://github.com/kcp-dev/kcp/issues/4038">kcp#4038</a>). With this mode the owner is never impersonated.</li>
+  (see <a href="https://github.com/kcp-dev/kcp/issues/4038">kcp#4038</a>). The owner is never impersonated.</li>
 <li><strong>No materialized state.</strong> No <code>ClusterRole</code>/<code>ClusterRoleBinding</code> objects are created inside the workspace; the
   rules live on the <code>WorkspaceType</code> and are evaluated on the fly. Edits take effect immediately for all workspaces
   of that type.</li>
@@ -5570,13 +5578,18 @@ groups: the front-proxy's <code>--authentication-drop-groups</code> defaults str
 <p>When a <code>WorkspaceType</code> <code>gamma</code> extends <code>alpha</code> and <code>beta</code>, each initializer is evaluated independently against
 <strong>its own</strong> <code>WorkspaceType</code>'s <code>initializerPermissions</code> — there is no merging. A workspace of type <code>gamma</code> accessed
 through the <code>alpha</code> initializer is gated by <code>alpha</code>'s permissions only.</p>
-<h4 id="mode-2-owner-impersonation-default-backwards-compatible">Mode 2 — Owner impersonation (default, backwards compatible)<a class="headerlink" href="#mode-2-owner-impersonation-default-backwards-compatible" title="Permanent link">&para;</a></h4>
-<p>If <code>initializerPermissions</code> is unset or empty, the VW falls back to impersonating the workspace owner recorded in
-<code>LogicalCluster.spec.createdBy</code>. Because the owner is bound to the <code>cluster-admin</code> <code>ClusterRole</code> via the
-<code>workspace-admin</code> <code>ClusterRoleBinding</code>, the controller effectively gets cluster-admin in the workspace.</p>
-<p>This preserves historical behavior. It works well when the workspace creator is a regular user who lives in the
-same logical cluster as the workspace, but can fail when the creator is foreign to the new workspace (e.g. a
-<code>ServiceAccount</code> from another cluster). For new <code>WorkspaceType</code>s, prefer Mode 1.</p>
+<h4 id="workspacetypes-without-initializerpermissions">WorkspaceTypes without <code>initializerPermissions</code><a class="headerlink" href="#workspacetypes-without-initializerpermissions" title="Permanent link">&para;</a></h4>
+<p><code>initializerPermissions</code> is required when <code>initializer</code> is <code>true</code>. The <code>WorkspaceType</code> schema rejects a spec that sets
+<code>initializer</code> without them.</p>
+<p>Earlier versions impersonated the workspace owner for such types, which gave the controller cluster-admin in the
+workspace. This is no longer supported. <code>WorkspaceType</code>s stored by an earlier version without <code>initializerPermissions</code>
+keep working for metadata and status updates, but any change to their spec must add the permissions. Until then the
+content proxy answers their initializers with <code>403</code>. The initializers can still list and watch their <code>LogicalCluster</code>s
+and remove themselves from <code>status.initializers</code>.</p>
+<p>Before you upgrade, find the affected <code>WorkspaceType</code>s in each workspace that defines types, and add the rules their
+controllers need:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>workspacetypes<span class="w"> </span>-o<span class="w"> </span>json<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.items[] | select(.spec.initializer and ((.spec.initializerPermissions // []) | length == 0)) | .metadata.name'</span>
+</code></pre></div>
 <h2 id="writing-custom-initialization-controllers">Writing Custom Initialization Controllers<a class="headerlink" href="#writing-custom-initialization-controllers" title="Permanent link">&para;</a></h2>
 <h3 id="responsibilities-of-custom-initialization-controllers">Responsibilities Of Custom Initialization Controllers<a class="headerlink" href="#responsibilities-of-custom-initialization-controllers" title="Permanent link">&para;</a></h3>
 <p>Custom Initialization Controllers are responsible for handling initialization logic for custom WorkspaceTypes. They interact with kcp by:</p>
@@ -5589,12 +5602,12 @@ same logical cluster as the workspace, but can fail when the creator is foreign 
 <h3 id="the-initializingworkspaces-virtual-workspace">The <code>initializingworkspaces</code> Virtual Workspace<a class="headerlink" href="#the-initializingworkspaces-virtual-workspace" title="Permanent link">&para;</a></h3>
 <p>As a service provider, you can use the <code>initializingworkspaces</code> virtual workspace to manage workspace resources in the initializing phase. This virtual workspace allows you to fetch <code>LogicalCluster</code> objects that are in the initializing phase and request initialization by a specific controller.</p>
 <p>You can retrieve the url of a Virtual Workspace directly from the <code>.status.virtualWorkspaces</code> field of the corresponding WorkspaceType. Returning to our previous example using a custom WorkspaceType called "example", you will receive the following output:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>$<span class="w"> </span>kubectl<span class="w"> </span>get<span class="w"> </span>workspacetype<span class="w"> </span>example<span class="w"> </span>-o<span class="w"> </span>yaml
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>...
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>status:
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span>virtualWorkspaces:
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span>-<span class="w"> </span>url:<span class="w"> </span>https://&lt;shard-url&gt;/services/initializingworkspaces/root:example
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>$<span class="w"> </span>kubectl<span class="w"> </span>get<span class="w"> </span>workspacetype<span class="w"> </span>example<span class="w"> </span>-o<span class="w"> </span>yaml
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>...
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>status:
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span>virtualWorkspaces:
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">  </span>-<span class="w"> </span>url:<span class="w"> </span>https://&lt;shard-url&gt;/services/initializingworkspaces/root:example
 </code></pre></div>
 <p>You can use this url to construct a kubeconfig for your controller. To do so, use the url directly as the <code>cluster.server</code> in your kubeconfig and provide the subject with sufficient permissions (see <a href="#enforcing-permissions-for-initializers">Enforcing Permissions for Initializers</a>)</p>
 <h3 id="code-sample">Code Sample<a class="headerlink" href="#code-sample" title="Permanent link">&para;</a></h3>
