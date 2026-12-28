@@ -254,11 +254,34 @@ func TestWorkspaceTypes(t *testing.T) {
 				t.Helper()
 
 				universalPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path())
+				t.Logf("Expect type Foo with an initializer but without initializerPermissions to be rejected")
+				_, err := server.kcpClusterClient.Cluster(universalPath).TenancyV1alpha1().WorkspaceTypes().Create(ctx, &tenancyv1alpha1.WorkspaceType{
+					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
+					Spec: tenancyv1alpha1.WorkspaceTypeSpec{
+						Initializer: true,
+					},
+				}, metav1.CreateOptions{})
+				require.ErrorContains(t, err, "initializerPermissions must be set when initializer is true")
+
+				t.Logf("Expect type Foo with a terminator but without terminatorPermissions to be rejected")
+				_, err = server.kcpClusterClient.Cluster(universalPath).TenancyV1alpha1().WorkspaceTypes().Create(ctx, &tenancyv1alpha1.WorkspaceType{
+					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
+					Spec: tenancyv1alpha1.WorkspaceTypeSpec{
+						Terminator: true,
+					},
+				}, metav1.CreateOptions{})
+				require.ErrorContains(t, err, "terminatorPermissions must be set when terminator is true")
+
 				t.Logf("Create type Foo with an initializer")
 				wt, err := server.kcpClusterClient.Cluster(universalPath).TenancyV1alpha1().WorkspaceTypes().Create(ctx, &tenancyv1alpha1.WorkspaceType{
 					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
 					Spec: tenancyv1alpha1.WorkspaceTypeSpec{
 						Initializer: true,
+						InitializerPermissions: []rbacv1.PolicyRule{{
+							APIGroups: []string{""},
+							Resources: []string{"configmaps"},
+							Verbs:     []string{"get"},
+						}},
 					},
 				}, metav1.CreateOptions{})
 				require.NoError(t, err, "failed to create workspace type")

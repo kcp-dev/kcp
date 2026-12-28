@@ -165,7 +165,16 @@ func TestInitializingWorkspacesVirtualWorkspaceAccess(t *testing.T) {
 			},
 			Spec: tenancyv1alpha1.WorkspaceTypeSpec{
 				Initializer: true,
-				Extend:      workspacetypeExtensions[name],
+				InitializerPermissions: []rbacv1.PolicyRule{{
+					APIGroups: []string{""},
+					Resources: []string{"namespaces"},
+					Verbs:     []string{"create"},
+				}, {
+					APIGroups: []string{""},
+					Resources: []string{"configmaps"},
+					Verbs:     []string{"list", "create", "delete"},
+				}},
+				Extend: workspacetypeExtensions[name],
 			},
 		}, metav1.CreateOptions{})
 		require.NoError(t, err)

@@ -92,10 +92,9 @@ type WorkspaceTypeSpecApplyConfiguration struct {
 	// Rules are evaluated by the shard on each request; no ClusterRole or
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
-	// When empty (the default), the VW content proxy falls back to impersonating the
-	// workspace owner (full cluster-admin), preserving the historical behavior.
-	// Setting initializer without initializerPermissions is deprecated,
-	// initializerPermissions will become required for initializers.
+	// Required when initializer is true. Initializers of WorkspaceTypes that were
+	// stored without initializerPermissions cannot access workspace content until
+	// the permissions are set.
 	//
 	// Changes take effect immediately for all workspaces of this type.
 	InitializerPermissions []v1.PolicyRule `json:"initializerPermissions,omitempty"`
@@ -104,10 +103,9 @@ type WorkspaceTypeSpecApplyConfiguration struct {
 	// Rules are evaluated by the shard on each request; no ClusterRole or
 	// ClusterRoleBinding objects are created inside the workspace.
 	//
-	// When empty (the default), the VW content proxy falls back to impersonating the
-	// workspace owner (full cluster-admin), preserving the historical behavior.
-	// Setting terminator without terminatorPermissions is deprecated,
-	// terminatorPermissions will become required for terminators.
+	// Required when terminator is true. Terminators of WorkspaceTypes that were
+	// stored without terminatorPermissions cannot access workspace content until
+	// the permissions are set.
 	//
 	// Changes take effect immediately for all workspaces of this type.
 	TerminatorPermissions []v1.PolicyRule `json:"terminatorPermissions,omitempty"`

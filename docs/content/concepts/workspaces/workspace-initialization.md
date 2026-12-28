@@ -17,6 +17,10 @@ metadata:
   name: example
 spec:
   initializer: true
+  initializerPermissions:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create"]
   defaultChildWorkspaceType:
     name: universal
     path: root
@@ -35,6 +39,10 @@ metadata:
   name: child
 spec:
   initializer: true
+  initializerPermissions:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create"]
   extend:
     with:
     - name: parent
@@ -78,9 +86,9 @@ roleRef:
 
 The `initialize` verb above only gates **access to the initializing virtual workspace** (the URL where controllers
 list/watch `LogicalCluster` objects and modify `status.initializers`). The verb says **nothing** about what the
-controller is allowed to do **inside** the workspace it's initializing. There are two modes for that:
+controller is allowed to do **inside** the workspace it's initializing. That is declared on the `WorkspaceType`.
 
-#### Mode 1 — Declarative scoped permissions (recommended)
+#### Declarative scoped permissions
 
 Set `spec.initializerPermissions` on the `WorkspaceType` to a list of standard RBAC `PolicyRule`s. The VW content
 proxy forwards requests with the **controller's own identity** and the shard authorizes each of them against these
@@ -102,14 +110,14 @@ spec:
       verbs: ["get", "list", "create", "update", "delete"]
 ```
 
-Why this is the recommended mode:
+This has the following benefits:
 
 - **Least privilege.** A controller that only needs ConfigMaps gets only ConfigMaps — not full cluster-admin.
 - **Clear audit attribution.** Audit logs show the controller's actual identity, not the workspace owner being
   impersonated. With multiple initializers on a single workspace each one is distinguishable.
 - **Avoids cross-cluster impersonation problems.** Workspace owners (especially ServiceAccounts) are often foreign
   to the workspace they own, which previously caused initialization to fail with `User ... cannot create resource ...`
-  (see [kcp#4038](https://github.com/kcp-dev/kcp/issues/4038)). With this mode the owner is never impersonated.
+  (see [kcp#4038](https://github.com/kcp-dev/kcp/issues/4038)). The owner is never impersonated.
 - **No materialized state.** No `ClusterRole`/`ClusterRoleBinding` objects are created inside the workspace; the
   rules live on the `WorkspaceType` and are evaluated on the fly. Edits take effect immediately for all workspaces
   of that type.
@@ -137,15 +145,23 @@ When a `WorkspaceType` `gamma` extends `alpha` and `beta`, each initializer is e
 **its own** `WorkspaceType`'s `initializerPermissions` — there is no merging. A workspace of type `gamma` accessed
 through the `alpha` initializer is gated by `alpha`'s permissions only.
 
-#### Mode 2 — Owner impersonation (default, backwards compatible)
+#### WorkspaceTypes without `initializerPermissions`
 
-If `initializerPermissions` is unset or empty, the VW falls back to impersonating the workspace owner recorded in
-`LogicalCluster.spec.createdBy`. Because the owner is bound to the `cluster-admin` `ClusterRole` via the
-`workspace-admin` `ClusterRoleBinding`, the controller effectively gets cluster-admin in the workspace.
+`initializerPermissions` is required when `initializer` is `true`. The `WorkspaceType` schema rejects a spec that sets
+`initializer` without them.
 
-This preserves historical behavior. It works well when the workspace creator is a regular user who lives in the
-same logical cluster as the workspace, but can fail when the creator is foreign to the new workspace (e.g. a
-`ServiceAccount` from another cluster). For new `WorkspaceType`s, prefer Mode 1.
+Earlier versions impersonated the workspace owner for such types, which gave the controller cluster-admin in the
+workspace. This is no longer supported. `WorkspaceType`s stored by an earlier version without `initializerPermissions`
+keep working for metadata and status updates, but any change to their spec must add the permissions. Until then the
+content proxy answers their initializers with `403`. The initializers can still list and watch their `LogicalCluster`s
+and remove themselves from `status.initializers`.
+
+Before you upgrade, find the affected `WorkspaceType`s in each workspace that defines types, and add the rules their
+controllers need:
+
+```sh
+kubectl get workspacetypes -o json | jq -r '.items[] | select(.spec.initializer and ((.spec.initializerPermissions // []) | length == 0)) | .metadata.name'
+```
 
 ## Writing Custom Initialization Controllers
 

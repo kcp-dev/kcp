@@ -56,6 +56,8 @@ import (
 //     to APIExports they cannot bind directly.
 //
 // It warns when an initializer or terminator is set without its permissions.
+// The CRD schema rejects such a spec. The warning covers objects stored before
+// that, which can still be updated as long as their spec does not change.
 
 const (
 	PluginName = "tenancy.kcp.io/WorkspaceType"
@@ -149,14 +151,22 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 	return nil
 }
 
-// deprecationWarnings returns a warning for every deprecated use in the WorkspaceType.
+func lacksInitializerPermissions(wt *tenancyv1alpha1.WorkspaceType) bool {
+	return wt.Spec.Initializer && len(wt.Spec.InitializerPermissions) == 0
+}
+
+func lacksTerminatorPermissions(wt *tenancyv1alpha1.WorkspaceType) bool {
+	return wt.Spec.Terminator && len(wt.Spec.TerminatorPermissions) == 0
+}
+
+// deprecationWarnings returns a warning for every no longer supported use in the WorkspaceType.
 func deprecationWarnings(wt *tenancyv1alpha1.WorkspaceType) []string {
 	var warnings []string
-	if wt.Spec.Initializer && len(wt.Spec.InitializerPermissions) == 0 {
-		warnings = append(warnings, ".spec.initializer without .spec.initializerPermissions is deprecated: initializers then impersonate the workspace owner, .spec.initializerPermissions will become required")
+	if lacksInitializerPermissions(wt) {
+		warnings = append(warnings, ".spec.initializer without .spec.initializerPermissions is no longer supported: the initializer cannot access workspace content until .spec.initializerPermissions is set")
 	}
-	if wt.Spec.Terminator && len(wt.Spec.TerminatorPermissions) == 0 {
-		warnings = append(warnings, ".spec.terminator without .spec.terminatorPermissions is deprecated: terminators then impersonate the workspace owner, .spec.terminatorPermissions will become required")
+	if lacksTerminatorPermissions(wt) {
+		warnings = append(warnings, ".spec.terminator without .spec.terminatorPermissions is no longer supported: the terminator cannot access workspace content until .spec.terminatorPermissions is set")
 	}
 	return warnings
 }
