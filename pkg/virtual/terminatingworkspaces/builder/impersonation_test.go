@@ -24,6 +24,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
@@ -55,6 +56,20 @@ func TestTerminatorImpersonationConfig(t *testing.T) {
 				UserName: "controller",
 				UID:      "1",
 				Groups:   []string{"system:kcp:terminator:root:example", "team"},
+				Extra:    map[string][]string{"k": {"v"}},
+			},
+		},
+		"warrant of the caller is dropped whatever the spelling of its key": {
+			terminator: "root:example",
+			wst:        withRules,
+			caller: &user.DefaultInfo{Name: "controller", Extra: map[string][]string{
+				rbacregistryvalidation.WarrantExtraKey: {`{"user":"other"}`},
+				"Authorization.KCP.IO/Warrant":         {`{"user":"other"}`},
+				"k":                                    {"v"},
+			}},
+			want: rest.ImpersonationConfig{
+				UserName: "controller",
+				Groups:   []string{"system:kcp:terminator:root:example"},
 				Extra:    map[string][]string{"k": {"v"}},
 			},
 		},

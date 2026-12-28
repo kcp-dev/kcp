@@ -23,6 +23,7 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/client-go/rest"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 )
@@ -78,6 +79,21 @@ func TestOwnerImpersonationConfig(t *testing.T) {
 				UserName: "kcp-bootstrapper",
 				Groups:   []string{"system:authenticated", "system:kcp:tenancy:workspace-bootstrapper"},
 				Extra:    map[string][]string{},
+			},
+		},
+		{
+			name: "warrant is dropped whatever the spelling of its key",
+			createdBy: &corev1alpha1.OwnerUserInfo{
+				Username: "tenant",
+				Extra: map[string]authenticationv1.ExtraValue{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"other"}`},
+					"Authorization.KCP.IO/Warrant":         {`{"user":"other"}`},
+					"key":                                  {"value"},
+				},
+			},
+			want: rest.ImpersonationConfig{
+				UserName: "tenant",
+				Extra:    map[string][]string{"key": {"value"}},
 			},
 		},
 		{
