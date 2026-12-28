@@ -263,50 +263,86 @@ func TestValidate_DefaultAPIBindings(t *testing.T) {
 	}
 }
 
-func TestValidate_InitializerPermissions(t *testing.T) {
+func TestValidate_LifecyclePermissions(t *testing.T) {
 	t.Parallel()
 	tenantCluster := logicalcluster.Name("root-test")
-
-	workspaceType := func(initializer bool, rules ...rbacv1.PolicyRule) *tenancyv1alpha1.WorkspaceType {
-		wt := newWorkspaceType(tenantCluster, "x")
-		wt.Spec.Initializer = initializer
-		wt.Spec.InitializerPermissions = rules
-		return wt
-	}
 	rule := rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"}}
 
-	tests := map[string]struct {
-		op         admission.Operation
-		newWT      *tenancyv1alpha1.WorkspaceType
-		oldWT      *tenancyv1alpha1.WorkspaceType
-		wantForbid bool
+	// Initializers and terminators follow the same rules.
+	roles := map[string]struct {
+		workspaceType func(enabled bool, rules ...rbacv1.PolicyRule) *tenancyv1alpha1.WorkspaceType
+		wantErr       string
 	}{
-		"create without initializer":                          {op: admission.Create, newWT: workspaceType(false)},
-		"create with permissions":                             {op: admission.Create, newWT: workspaceType(true, rule)},
-		"create without permissions":                          {op: admission.Create, newWT: workspaceType(true), wantForbid: true},
-		"update enabling initializer without permissions":     {op: admission.Update, oldWT: workspaceType(false), newWT: workspaceType(true), wantForbid: true},
-		"update removing permissions":                         {op: admission.Update, oldWT: workspaceType(true, rule), newWT: workspaceType(true), wantForbid: true},
-		"update of existing type that lacks permissions":      {op: admission.Update, oldWT: workspaceType(true), newWT: workspaceType(true)},
-		"update adding permissions to existing type":          {op: admission.Update, oldWT: workspaceType(true), newWT: workspaceType(true, rule)},
-		"update disabling initializer and dropping its rules": {op: admission.Update, oldWT: workspaceType(true, rule), newWT: workspaceType(false)},
+		"initializer": {
+			workspaceType: func(enabled bool, rules ...rbacv1.PolicyRule) *tenancyv1alpha1.WorkspaceType {
+				wt := newWorkspaceType(tenantCluster, "x")
+				wt.Spec.Initializer = enabled
+				wt.Spec.InitializerPermissions = rules
+				return wt
+			},
+			wantErr: ".spec.initializerPermissions must be set",
+		},
+		"terminator": {
+			workspaceType: func(enabled bool, rules ...rbacv1.PolicyRule) *tenancyv1alpha1.WorkspaceType {
+				wt := newWorkspaceType(tenantCluster, "x")
+				wt.Spec.Terminator = enabled
+				wt.Spec.TerminatorPermissions = rules
+				return wt
+			},
+			wantErr: ".spec.terminatorPermissions must be set",
+		},
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			p, _ := newPlugin(authorizer.DecisionAllow, nil)
-			ctx := request.WithCluster(context.Background(), request.Cluster{Name: tenantCluster})
-			err := p.Validate(ctx, makeAttr(t, tt.op, tt.newWT, tt.oldWT, nil), nil)
-			if tt.wantForbid {
-				if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), ".spec.initializerPermissions must be set") {
-					t.Fatalf("expected forbidden error about initializerPermissions, got %v", err)
+
+	for role, r := range roles {
+		workspaceType := r.workspaceType
+		tests := map[string]struct {
+			op         admission.Operation
+			newWT      *tenancyv1alpha1.WorkspaceType
+			oldWT      *tenancyv1alpha1.WorkspaceType
+			wantForbid bool
+		}{
+			"create without " + role:                               {op: admission.Create, newWT: workspaceType(false)},
+			"create with permissions":                              {op: admission.Create, newWT: workspaceType(true, rule)},
+			"create without permissions":                           {op: admission.Create, newWT: workspaceType(true), wantForbid: true},
+			"update enabling " + role + " without permissions":     {op: admission.Update, oldWT: workspaceType(false), newWT: workspaceType(true), wantForbid: true},
+			"update removing permissions":                          {op: admission.Update, oldWT: workspaceType(true, rule), newWT: workspaceType(true), wantForbid: true},
+			"update of existing type that lacks permissions":       {op: admission.Update, oldWT: workspaceType(true), newWT: workspaceType(true)},
+			"update adding permissions to existing type":           {op: admission.Update, oldWT: workspaceType(true), newWT: workspaceType(true, rule)},
+			"update disabling " + role + " and dropping its rules": {op: admission.Update, oldWT: workspaceType(true, rule), newWT: workspaceType(false)},
+		}
+		for name, tt := range tests {
+			t.Run(role+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				p, _ := newPlugin(authorizer.DecisionAllow, nil)
+				ctx := request.WithCluster(context.Background(), request.Cluster{Name: tenantCluster})
+				err := p.Validate(ctx, makeAttr(t, tt.op, tt.newWT, tt.oldWT, nil), nil)
+				if tt.wantForbid {
+					if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), r.wantErr) {
+						t.Fatalf("expected forbidden error containing %q, got %v", r.wantErr, err)
+					}
+					return
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-		})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
+		}
 	}
+
+	t.Run("existing type that lacks initializer permissions cannot enable a terminator without permissions", func(t *testing.T) {
+		t.Parallel()
+		oldWT := newWorkspaceType(tenantCluster, "x")
+		oldWT.Spec.Initializer = true
+		newWT := oldWT.DeepCopy()
+		newWT.Spec.Terminator = true
+
+		p, _ := newPlugin(authorizer.DecisionAllow, nil)
+		ctx := request.WithCluster(context.Background(), request.Cluster{Name: tenantCluster})
+		err := p.Validate(ctx, makeAttr(t, admission.Update, newWT, oldWT, nil), nil)
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), ".spec.terminatorPermissions must be set") {
+			t.Fatalf("expected forbidden error about terminatorPermissions, got %v", err)
+		}
+	})
 }
 
 // ConditionsAwareAuthorize. This authorizer is not conditions-aware and therefore returns unconditional Authorize decision.

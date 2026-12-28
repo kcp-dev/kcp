@@ -140,6 +140,11 @@ func TestTerminatingWorkspacesVirtualWorkspaceAccess(t *testing.T) {
 			},
 			Spec: tenancyv1alpha1.WorkspaceTypeSpec{
 				Terminator: true,
+				TerminatorPermissions: []rbacv1.PolicyRule{{
+					APIGroups: []string{""},
+					Resources: []string{"configmaps"},
+					Verbs:     []string{"get"},
+				}},
 			},
 		}
 		workspaceTypes[name] = wst
@@ -538,6 +543,11 @@ func TestTerminatingWorkspacesVirtualWorkspaceWatch(t *testing.T) {
 			},
 			Spec: tenancyv1alpha1.WorkspaceTypeSpec{
 				Terminator: true,
+				TerminatorPermissions: []rbacv1.PolicyRule{{
+					APIGroups: []string{""},
+					Resources: []string{"configmaps"},
+					Verbs:     []string{"get"},
+				}},
 			},
 		}
 		workspaceTypes[name] = wst
@@ -719,6 +729,11 @@ func TestTerminatingWorkspacesVirtualWorkspaceWatchBookmark(t *testing.T) {
 		},
 		Spec: tenancyv1alpha1.WorkspaceTypeSpec{
 			Terminator: true,
+			TerminatorPermissions: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps"},
+				Verbs:     []string{"get"},
+			}},
 		},
 	}
 
@@ -889,6 +904,11 @@ func TestTerminatingWorkspacesVirtualWorkspaceContentAccess(t *testing.T) {
 		},
 		Spec: tenancyv1alpha1.WorkspaceTypeSpec{
 			Terminator: true,
+			TerminatorPermissions: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps"},
+				Verbs:     []string{"get", "list", "update", "delete"},
+			}},
 		},
 	}
 	require.EventuallyWithT(t, func(c *assert.CollectT) {

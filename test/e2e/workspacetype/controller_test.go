@@ -263,6 +263,15 @@ func TestWorkspaceTypes(t *testing.T) {
 				}, metav1.CreateOptions{})
 				require.ErrorContains(t, err, ".spec.initializerPermissions must be set")
 
+				t.Logf("Expect type Foo with a terminator but without terminatorPermissions to be rejected")
+				_, err = server.kcpClusterClient.Cluster(universalPath).TenancyV1alpha1().WorkspaceTypes().Create(ctx, &tenancyv1alpha1.WorkspaceType{
+					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
+					Spec: tenancyv1alpha1.WorkspaceTypeSpec{
+						Terminator: true,
+					},
+				}, metav1.CreateOptions{})
+				require.ErrorContains(t, err, ".spec.terminatorPermissions must be set")
+
 				t.Logf("Create type Foo with an initializer")
 				wt, err := server.kcpClusterClient.Cluster(universalPath).TenancyV1alpha1().WorkspaceTypes().Create(ctx, &tenancyv1alpha1.WorkspaceType{
 					ObjectMeta: metav1.ObjectMeta{Name: "foo"},

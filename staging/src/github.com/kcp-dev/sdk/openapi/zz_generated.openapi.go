@@ -6153,7 +6153,7 @@ func schema_sdk_apis_tenancy_v1alpha1_WorkspaceTypeSpec(ref common.ReferenceCall
 					},
 					"terminatorPermissions": {
 						SchemaProps: spec.SchemaProps{
-							Description: "terminatorPermissions are the RBAC rules granted to terminator controllers when they access workspace content through the terminating virtual workspace's content proxy. Rules are evaluated by the shard on each request; no ClusterRole or ClusterRoleBinding objects are created inside the workspace.\n\nWhen empty (the default), the VW content proxy falls back to impersonating the workspace owner (full cluster-admin), preserving the historical behavior. Setting terminator without terminatorPermissions is deprecated, terminatorPermissions will become required for terminators.\n\nChanges take effect immediately for all workspaces of this type.",
+							Description: "terminatorPermissions are the RBAC rules granted to terminator controllers when they access workspace content through the terminating virtual workspace's content proxy. Rules are evaluated by the shard on each request; no ClusterRole or ClusterRoleBinding objects are created inside the workspace.\n\nRequired when terminator is true. Terminators of WorkspaceTypes that were created without terminatorPermissions cannot access workspace content until the permissions are set.\n\nChanges take effect immediately for all workspaces of this type.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

@@ -55,10 +55,9 @@ import (
 //     the default-apibinding-controller to create APIBindings on their behalf
 //     to APIExports they cannot bind directly.
 //
-//   - .spec.initializerPermissions must be set when .spec.initializer is.
-//     WorkspaceTypes that already lack them can still be updated.
-//
-// It warns when a terminator is set without its permissions.
+//   - .spec.initializerPermissions must be set when .spec.initializer is,
+//     and .spec.terminatorPermissions when .spec.terminator is.
+//     WorkspaceTypes that already lack them can still be updated, with a warning.
 
 const (
 	PluginName = "tenancy.kcp.io/WorkspaceType"
@@ -141,7 +140,7 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 		}
 	}
 
-	if err := checkInitializerPermissions(a, wt); err != nil {
+	if err := checkLifecyclePermissions(a, wt); err != nil {
 		return err
 	}
 
@@ -156,15 +155,16 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 	return nil
 }
 
-// checkInitializerPermissions ensures that a WorkspaceType with an initializer
-// declares the permissions of that initializer.
+// checkLifecyclePermissions ensures that a WorkspaceType with an initializer or
+// a terminator declares the permissions of that controller.
 //
 // An update of a WorkspaceType that already lacks them is allowed. Objects
 // created before the permissions became required must stay updatable, e.g. for
-// status, labels and finalizers. Their initializers get no access to workspace
-// content until the permissions are set.
-func checkInitializerPermissions(a admission.Attributes, wt *tenancyv1alpha1.WorkspaceType) error {
-	if !lacksInitializerPermissions(wt) {
+// status, labels and finalizers. Their initializers and terminators get no
+// access to workspace content until the permissions are set.
+func checkLifecyclePermissions(a admission.Attributes, wt *tenancyv1alpha1.WorkspaceType) error {
+	lacksInitializer, lacksTerminator := lacksInitializerPermissions(wt), lacksTerminatorPermissions(wt)
+	if !lacksInitializer && !lacksTerminator {
 		return nil
 	}
 
@@ -177,26 +177,35 @@ func checkInitializerPermissions(a admission.Attributes, wt *tenancyv1alpha1.Wor
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(oldU.Object, oldWT); err != nil {
 			return fmt.Errorf("failed to convert old unstructured to WorkspaceType: %w", err)
 		}
-		if lacksInitializerPermissions(oldWT) {
-			return nil
-		}
+		lacksInitializer = lacksInitializer && !lacksInitializerPermissions(oldWT)
+		lacksTerminator = lacksTerminator && !lacksTerminatorPermissions(oldWT)
 	}
 
-	return admission.NewForbidden(a, errors.New(".spec.initializerPermissions must be set when .spec.initializer is true"))
+	if lacksInitializer {
+		return admission.NewForbidden(a, errors.New(".spec.initializerPermissions must be set when .spec.initializer is true"))
+	}
+	if lacksTerminator {
+		return admission.NewForbidden(a, errors.New(".spec.terminatorPermissions must be set when .spec.terminator is true"))
+	}
+	return nil
 }
 
 func lacksInitializerPermissions(wt *tenancyv1alpha1.WorkspaceType) bool {
 	return wt.Spec.Initializer && len(wt.Spec.InitializerPermissions) == 0
 }
 
-// deprecationWarnings returns a warning for every deprecated or no longer supported use in the WorkspaceType.
+func lacksTerminatorPermissions(wt *tenancyv1alpha1.WorkspaceType) bool {
+	return wt.Spec.Terminator && len(wt.Spec.TerminatorPermissions) == 0
+}
+
+// deprecationWarnings returns a warning for every no longer supported use in the WorkspaceType.
 func deprecationWarnings(wt *tenancyv1alpha1.WorkspaceType) []string {
 	var warnings []string
 	if lacksInitializerPermissions(wt) {
 		warnings = append(warnings, ".spec.initializer without .spec.initializerPermissions is no longer supported: the initializer cannot access workspace content until .spec.initializerPermissions is set")
 	}
-	if wt.Spec.Terminator && len(wt.Spec.TerminatorPermissions) == 0 {
-		warnings = append(warnings, ".spec.terminator without .spec.terminatorPermissions is deprecated: terminators then impersonate the workspace owner, .spec.terminatorPermissions will become required")
+	if lacksTerminatorPermissions(wt) {
+		warnings = append(warnings, ".spec.terminator without .spec.terminatorPermissions is no longer supported: the terminator cannot access workspace content until .spec.terminatorPermissions is set")
 	}
 	return warnings
 }

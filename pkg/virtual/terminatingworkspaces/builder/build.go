@@ -19,6 +19,7 @@ package builder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -221,46 +223,16 @@ func BuildVirtualWorkspace(
 					return
 				}
 
-				// Fetch the WorkspaceType the terminator originates from. If it
-				// declares terminatorPermissions, forward with the controller's
-				// identity + synthetic group, the shard authorizes the request
-				// against those rules, otherwise fall back to owner impersonation.
+				// Fetch the WorkspaceType the terminator originates from.
 				// See resolveTerminatorWorkspaceType for the fail-closed policy.
 				wst, lookupErr := resolveTerminatorWorkspaceType(terminator, localWSTIndexer, cachedWSTIndexer)
 				if lookupErr != nil {
 					klog.FromContext(request.Context()).Error(lookupErr, "WorkspaceType lookup for terminator failed; refusing to proxy", "terminator", terminator)
-					http.Error(writer, fmt.Sprintf("terminator %q: WorkspaceType not found in local or cached indexer; refusing to fall back to owner impersonation: %v", terminator, lookupErr), http.StatusServiceUnavailable)
+					http.Error(writer, fmt.Sprintf("terminator %q: WorkspaceType not found in local or cached indexer: %v", terminator, lookupErr), http.StatusServiceUnavailable)
 					return
 				}
 
-				if wst != nil && len(wst.Spec.TerminatorPermissions) > 0 {
-					caller := authorization.RequestUserInfo(request)
-					if caller == nil {
-						http.Error(writer, "no user information in request context", http.StatusInternalServerError)
-						return
-					}
-
-					thisCfg := rest.CopyConfig(cfg)
-					extra := map[string][]string{}
-					for k, v := range caller.GetExtra() {
-						extra[k] = v
-					}
-					thisCfg.Impersonate = rest.ImpersonationConfig{
-						UserName: caller.GetName(),
-						UID:      caller.GetUID(),
-						Groups:   append([]string{authorization.TerminatorGroup(terminator)}, caller.GetGroups()...),
-						Extra:    extra,
-					}
-					authenticatingTransport, err := rest.TransportFor(thisCfg)
-					if err != nil {
-						http.Error(writer, fmt.Sprintf("could not create round-tripper: %v", err), http.StatusInternalServerError)
-						return
-					}
-					virtualshared.ServeProxy(writer, request, forwardedHost, authenticatingTransport)
-					return
-				}
-
-				impersonate, err := virtualshared.OwnerImpersonationConfig(logicalCluster.Spec.CreatedBy)
+				impersonate, err := terminatorImpersonationConfig(terminator, wst, authorization.RequestUserInfo(request), logicalCluster.Spec.CreatedBy)
 				if err != nil {
 					http.Error(writer, fmt.Sprintf("LogicalCluster %s|%s: %v", cluster, corev1alpha1.LogicalClusterName, err), http.StatusForbidden)
 					return
@@ -332,14 +304,14 @@ func resolveWorkspaceContent(ctx context.Context, match framework.PathMatch) (ac
 //
 //   - (wst, nil)  — the terminator encodes a WST reference and the WST was
 //     found in the local or cache-server indexer; caller should evaluate
-//     wst.Spec.TerminatorPermissions (Mode 1).
+//     wst.Spec.TerminatorPermissions.
 //   - (nil, nil)  — the terminator is a known system terminator: well-formed
-//     but intentionally not backed by a WST. Caller should fall through to
-//     owner impersonation (Mode 2).
+//     but intentionally not backed by a WST. Caller should impersonate the
+//     workspace owner.
 //   - (nil, err)  — either the terminator is malformed (TypeFrom failed) or
 //     it encodes a real (non-system) WST reference that neither indexer has.
-//     Both cases must fail closed: granting Mode 2 to a terminator we cannot
-//     validate would be a silent privilege escalation.
+//     Both cases must fail closed: impersonating the owner for a terminator
+//     we cannot validate would be a silent privilege escalation.
 func resolveTerminatorWorkspaceType(
 	terminator corev1alpha1.LogicalClusterTerminator,
 	localWSTIndexer, cachedWSTIndexer cache.Indexer,
@@ -355,6 +327,45 @@ func resolveTerminatorWorkspaceType(
 			)
 		},
 	)
+}
+
+// terminatorImpersonationConfig returns the identity a request of the terminator is forwarded with.
+//
+// A terminator of a WorkspaceType keeps the identity of the caller, plus a
+// synthetic group. The shard authorizes the request against the
+// terminatorPermissions of the WorkspaceType. Without terminatorPermissions
+// there is nothing the terminator may do, so the request is refused.
+//
+// A nil wst means a system terminator. Those are run by kcp itself and
+// impersonate the workspace owner.
+func terminatorImpersonationConfig(
+	terminator corev1alpha1.LogicalClusterTerminator,
+	wst *tenancyv1alpha1.WorkspaceType,
+	caller user.Info,
+	createdBy *corev1alpha1.OwnerUserInfo,
+) (rest.ImpersonationConfig, error) {
+	if wst == nil {
+		return virtualshared.OwnerImpersonationConfig(createdBy)
+	}
+
+	if len(wst.Spec.TerminatorPermissions) == 0 {
+		return rest.ImpersonationConfig{}, fmt.Errorf("terminator %q may not access workspace content: its WorkspaceType does not set spec.terminatorPermissions", terminator)
+	}
+	if caller == nil {
+		return rest.ImpersonationConfig{}, errors.New("no user information in request context")
+	}
+
+	extra := make(map[string][]string, len(caller.GetExtra()))
+	for k, v := range caller.GetExtra() {
+		extra[k] = v
+	}
+	return rest.ImpersonationConfig{
+		UserName: caller.GetName(),
+		UID:      caller.GetUID(),
+		// The synthetic group identifies the request as coming from this terminator.
+		Groups: append([]string{authorization.TerminatorGroup(terminator)}, caller.GetGroups()...),
+		Extra:  extra,
+	}, nil
 }
 
 // URLFor returns the absolute path for the specified terminator.

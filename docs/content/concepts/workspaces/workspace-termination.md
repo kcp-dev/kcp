@@ -19,6 +19,10 @@ metadata:
   name: example
 spec:
   terminator: true
+  terminatorPermissions:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "delete"]
   defaultChildWorkspaceType:
     name: universal
     path: root
@@ -37,6 +41,10 @@ metadata:
   name: child
 spec:
   terminator: true
+  terminatorPermissions:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "delete"]
   extend:
     with:
     - name: parent
@@ -91,10 +99,10 @@ itself is deleted, the parent `Workspace` finishes deletion as well.
 ### Scoping Terminator Content Access
 
 The `terminate` verb above only gates **access to the terminating virtual workspace**. To control what the
-terminator controller is allowed to do **inside** the workspace it's tearing down, use one of the two modes below.
-The semantics mirror the [initializer](workspace-initialization.md#scoping-initializer-content-access) modes.
+terminator controller is allowed to do **inside** the workspace it's tearing down, declare its permissions on the
+`WorkspaceType`. The semantics mirror those of [initializers](workspace-initialization.md#scoping-initializer-content-access).
 
-#### Mode 1 — Declarative scoped permissions (recommended)
+#### Declarative scoped permissions
 
 Set `spec.terminatorPermissions` on the `WorkspaceType` to a list of standard RBAC `PolicyRule`s. The terminating
 VW content proxy forwards requests with the **controller's own identity** plus a synthetic group
@@ -117,7 +125,7 @@ spec:
       verbs: ["get", "list", "delete"]
 ```
 
-Why prefer this mode:
+This has the following benefits:
 
 - **Least privilege** — give terminator controllers exactly what they need to clean up, no more.
 - **Clear audit attribution** — audit logs show the terminator controller's identity, not the impersonated owner.
@@ -129,11 +137,23 @@ Why prefer this mode:
 The synthetic group prefix `system:kcp:terminator:*` is included in the front-proxy's
 `--authentication-drop-groups` defaults, so clients cannot self-assert it from outside.
 
-#### Mode 2 — Owner impersonation (default, backwards compatible)
+#### WorkspaceTypes without `terminatorPermissions`
 
-If `terminatorPermissions` is unset or empty, the terminating VW impersonates the workspace owner recorded in
-`LogicalCluster.spec.createdBy`. The owner has cluster-admin via the `workspace-admin` `ClusterRoleBinding`, so
-the controller gets full admin access. This preserves historical behavior; for new `WorkspaceType`s, prefer Mode 1.
+`terminatorPermissions` is required when `terminator` is `true`. kcp rejects a new `WorkspaceType` that sets only
+`terminator`.
+
+Earlier versions impersonated the workspace owner for such types, which gave the controller cluster-admin in the
+workspace. This is no longer supported. Existing `WorkspaceType`s without `terminatorPermissions` can still be updated,
+but the content proxy answers their terminators with `403` until the permissions are set. The terminators can still
+list and watch their `LogicalCluster`s and remove themselves from `status.terminators`, so workspace deletion does
+not get stuck.
+
+Before you upgrade, find the affected `WorkspaceType`s in each workspace that defines types, and add the rules their
+controllers need:
+
+```sh
+kubectl get workspacetypes -o json | jq -r '.items[] | select(.spec.terminator and ((.spec.terminatorPermissions // []) | length == 0)) | .metadata.name'
+```
 
 ## Writing Custom Termination Controllers
 

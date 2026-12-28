@@ -178,7 +178,7 @@ func TestResolveTerminatorWorkspaceType(t *testing.T) {
 			wantWST:    nil,
 		},
 		{
-			name:           "malformed terminator (no colon) — error, no Mode 2 fallback",
+			name:           "malformed terminator (no colon) — error, no owner impersonation",
 			terminator:     corev1alpha1.LogicalClusterTerminator("garbage"),
 			wantParseError: true,
 		},

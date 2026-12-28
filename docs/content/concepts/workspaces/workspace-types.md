@@ -174,9 +174,8 @@ When set, the VW forwards requests with the controller's **own identity** plus a
 synthetic group (`system:kcp:initializer:<name>` / `system:kcp:terminator:<name>`) that
 identifies the initializer or terminator to the shard's authorizer.
 
-`initializerPermissions` is required when `initializer` is `true`. When `terminatorPermissions` is
-unset, the terminating VW falls back to impersonating the workspace owner (`spec.createdBy` on the
-`LogicalCluster`).
+`initializerPermissions` is required when `initializer` is `true`, and `terminatorPermissions` when
+`terminator` is `true`.
 
 ```yaml
 apiVersion: tenancy.kcp.io/v1alpha1
