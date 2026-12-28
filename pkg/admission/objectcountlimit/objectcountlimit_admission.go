@@ -54,8 +54,9 @@ func Register(plugins *admission.Plugins) {
 // objectCountLimit is a validating admission plugin enforcing a hard limit on
 // the total number of objects in a logical cluster. The current count is
 // tracked by the objectcount.Registry: an authoritative base from a periodic
-// etcd scan plus a delta maintained here (+1 per admitted create, -1 per
-// delete). The limit is resolved from the core.kcp.io/max-total-objects
+// etcd scan plus a delta maintained here (+1 per admitted create).
+// Deletes free up capacity with the next scan.
+// The limit is resolved from the core.kcp.io/max-total-objects
 // annotation on the LogicalCluster, falling back to the shard-wide default.
 type objectCountLimit struct {
 	*admission.Handler
@@ -80,7 +81,8 @@ func (o *objectCountLimit) ValidateInitialization() error {
 }
 
 // Validate enforces the total object count limit of the logical cluster of
-// the request. Deletes are always allowed and decrement the tracked count.
+// the request. Deletes are always allowed and never change the tracked count.
+// Dry-run creates are validated like real ones but are not counted.
 func (o *objectCountLimit) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	if !o.registry.EnforcementActive() {
 		return nil
@@ -111,8 +113,11 @@ func (o *objectCountLimit) Validate(ctx context.Context, a admission.Attributes,
 		return err
 	}
 
+	// An admitted delete does not reduce the object count - only the
+	// regular scan when it updates from etcd reconciles the counts.
+	// Otherwise a failing delete could drift the real count below the
+	// actual number.
 	if a.GetOperation() == admission.Delete {
-		o.registry.Dec(cluster.Name)
 		return nil
 	}
 
@@ -124,18 +129,27 @@ func (o *objectCountLimit) Validate(ctx context.Context, a admission.Attributes,
 			// Fail open: enforcing quota is less important than availability.
 			klog.FromContext(ctx).Error(err, "failed to get LogicalCluster, skipping object count limit", "cluster", cluster.Name)
 		}
+		if a.IsDryRun() {
+			return nil
+		}
 		o.registry.Inc(cluster.Name)
 		return nil
 	}
 
 	// Don't enforce before the logical cluster is fully bootstrapped.
 	if logicalCluster.Status.Phase != corev1alpha1.LogicalClusterPhaseReady {
+		if a.IsDryRun() {
+			return nil
+		}
 		o.registry.Inc(cluster.Name)
 		return nil
 	}
 
 	limit := o.registry.LimitFor(cluster.Name, logicalCluster.Annotations)
 	if limit <= 0 {
+		if a.IsDryRun() {
+			return nil
+		}
 		o.registry.Inc(cluster.Name)
 		return nil
 	}
@@ -146,6 +160,9 @@ func (o *objectCountLimit) Validate(ctx context.Context, a admission.Attributes,
 			cluster.Name, count, limit))
 	}
 
+	if a.IsDryRun() {
+		return nil
+	}
 	o.registry.Inc(cluster.Name)
 	return nil
 }
