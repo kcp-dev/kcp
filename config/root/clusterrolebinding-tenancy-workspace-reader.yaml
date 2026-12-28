@@ -7,6 +7,9 @@ roleRef:
   kind: ClusterRole
   name: system:kcp:tenancy:reader
 subjects:
+{{- if index .Batteries "home-workspaces" }}
 - apiGroup: rbac.authorization.k8s.io
   kind: Group
   name: system:authenticated
+{{- else }} []
+{{- end }}

@@ -2,6 +2,8 @@ apiVersion: tenancy.kcp.io/v1alpha1
 kind: WorkspaceType
 metadata:
   name: home
+  annotations:
+    bootstrap.kcp.io/battery: home-workspaces
 spec:
   extend:
     with:
