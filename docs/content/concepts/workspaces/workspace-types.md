@@ -67,6 +67,17 @@ path `user:<user-name>`.
     `root:users:a8:f1:adam`. Those "bucket-style" home workspaces are still resolved if
     they exist, but new ones are no longer created that way.
 
+!!! warning
+    Enabling the feature grants all `system:authenticated` users access to the root workspace
+    and lets them list its workspaces and workspace types.
+
+When the feature is disabled, kcp revokes these grants on the next start of the root shard.
+Existing home workspaces and the `home` workspace type are not deleted, but `~` and
+`user:<user-name>` no longer resolve. Existing home workspaces stay reachable by their logical
+cluster name. To keep the root workspace readable without home
+workspaces, bind `system:kcp:workspace:access` and `system:kcp:tenancy:reader` to the desired
+groups in the root workspace, using your own `ClusterRoleBinding` names.
+
 ## Organization Workspaces
 
 Organization workspaces are workspaces of type `Organization`, defined in the
