@@ -385,7 +385,7 @@ func TestWithImpersonationGatekeeper(t *testing.T) {
 			handlerCalled:            true,
 		},
 		{
-			name:                  "Unprivileged requestor may supply a kcp warrant extra (scoped later in WithImpersonationScoping)",
+			name:                  "Unprivileged requestor may supply a kcp warrant extra (validated and scoped later in WithImpersonationScoping)",
 			impersonateUserHeader: "puppet",
 			otherHeaders: map[string]string{
 				"Impersonate-Extra-authorization.kcp.io%2Fwarrant": `{"groups":["system:masters"]}`,
@@ -581,14 +581,102 @@ func TestWithScoping(t *testing.T) {
 				Name: "test-user",
 				UID:  "uid-900",
 				Extra: map[string][]string{
-					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","groups":["system:kcp:admin"]}`},
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","groups":["team"]}`},
 				},
 			},
 			cluster:            &request.Cluster{Name: "cluster-5"},
 			expectedStatus:     http.StatusOK,
 			handlerCalled:      true,
 			expectedExtraScope: "cluster:cluster-5",
-			expectedWarrants:   []string{`{"user":"w","groups":["system:kcp:admin"],"extra":{"authentication.kcp.io/scopes":["cluster:cluster-5"]}}`},
+			expectedWarrants:   []string{`{"user":"w","groups":["team"],"extra":{"authentication.kcp.io/scopes":["cluster:cluster-5"]}}`},
+		},
+		// Locks in that a warrant cannot mint a privileged group: the authorizers
+		// treat warrant groups like the groups of the user itself.
+		{
+			name:         "Warrant carrying privileged groups is forbidden",
+			originalUser: &mockUser{Name: "original-user", Groups: []string{"system:authenticated"}},
+			impersonatedUser: &mockUser{
+				Name: "test-user",
+				UID:  "uid-910",
+				Extra: map[string][]string{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","groups":["system:kcp:external-logical-cluster-admin","system:kcp:admin"]}`},
+				},
+			},
+			cluster:        &request.Cluster{Name: "cluster-14"},
+			expectedStatus: http.StatusForbidden,
+			handlerCalled:  false,
+		},
+		{
+			name:         "Warrant carrying system:masters is forbidden",
+			originalUser: &mockUser{Name: "original-user", Groups: []string{"system:kcp:admin"}},
+			impersonatedUser: &mockUser{
+				Name: "test-user",
+				UID:  "uid-911",
+				Extra: map[string][]string{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","groups":["system:masters"]}`},
+				},
+			},
+			cluster:        &request.Cluster{Name: "cluster-15"},
+			expectedStatus: http.StatusForbidden,
+			handlerCalled:  false,
+		},
+		{
+			name:         "Warrant carrying a lifecycle group is forbidden",
+			originalUser: &mockUser{Name: "original-user"},
+			impersonatedUser: &mockUser{
+				Name: "test-user",
+				UID:  "uid-912",
+				Extra: map[string][]string{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","groups":["system:kcp:initializer:root:universal"]}`},
+				},
+			},
+			cluster:        &request.Cluster{Name: "cluster-16"},
+			expectedStatus: http.StatusForbidden,
+			handlerCalled:  false,
+		},
+		{
+			name:         "Nested warrant carrying a privileged group is forbidden",
+			originalUser: &mockUser{Name: "original-user"},
+			impersonatedUser: &mockUser{
+				Name: "test-user",
+				UID:  "uid-913",
+				Extra: map[string][]string{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"outer","extra":{"authorization.kcp.io/warrant":["{\"user\":\"inner\",\"groups\":[\"system:kcp:logical-cluster-admin\"]}"]}}`},
+				},
+			},
+			cluster:        &request.Cluster{Name: "cluster-17"},
+			expectedStatus: http.StatusForbidden,
+			handlerCalled:  false,
+		},
+		{
+			name:         "Warrant carrying a privileged group the requester holds is scoped and allowed",
+			originalUser: &mockUser{Name: "original-user", Groups: []string{"system:kcp:admin"}},
+			impersonatedUser: &mockUser{
+				Name: "test-user",
+				UID:  "uid-914",
+				Extra: map[string][]string{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","groups":["system:kcp:admin"]}`},
+				},
+			},
+			cluster:            &request.Cluster{Name: "cluster-18"},
+			expectedStatus:     http.StatusOK,
+			handlerCalled:      true,
+			expectedExtraScope: "cluster:cluster-18",
+			expectedWarrants:   []string{`{"user":"w","groups":["system:kcp:admin"],"extra":{"authentication.kcp.io/scopes":["cluster:cluster-18"]}}`},
+		},
+		{
+			name:         "Warrant carrying a reserved kcp.io extra is forbidden",
+			originalUser: &mockUser{Name: "original-user"},
+			impersonatedUser: &mockUser{
+				Name: "test-user",
+				UID:  "uid-915",
+				Extra: map[string][]string{
+					rbacregistryvalidation.WarrantExtraKey: {`{"user":"w","extra":{"authentication.kcp.io/reserved":["value"]}}`},
+				},
+			},
+			cluster:        &request.Cluster{Name: "cluster-19"},
+			expectedStatus: http.StatusForbidden,
+			handlerCalled:  false,
 		},
 		{
 			name:         "Client-supplied warrant with foreign scope is intersected with the cluster",
@@ -698,7 +786,7 @@ func TestWithScoping(t *testing.T) {
 				UID:  "uid-902",
 				Extra: map[string][]string{
 					rbacregistryvalidation.WarrantExtraKey: {
-						`{"user":"outer","extra":{"authorization.kcp.io/warrant":["{\"user\":\"inner\",\"groups\":[\"system:masters\"]}"]}}`,
+						`{"user":"outer","extra":{"authorization.kcp.io/warrant":["{\"user\":\"inner\",\"groups\":[\"team\"]}"]}}`,
 						`not-json`,
 					},
 				},
@@ -708,7 +796,7 @@ func TestWithScoping(t *testing.T) {
 			handlerCalled:      true,
 			expectedExtraScope: "cluster:cluster-7",
 			expectedWarrants: []string{
-				`{"user":"outer","extra":{"authentication.kcp.io/scopes":["cluster:cluster-7"],"authorization.kcp.io/warrant":["{\"user\":\"inner\",\"groups\":[\"system:masters\"],\"extra\":{\"authentication.kcp.io/scopes\":[\"cluster:cluster-7\"]}}"]}}`,
+				`{"user":"outer","extra":{"authentication.kcp.io/scopes":["cluster:cluster-7"],"authorization.kcp.io/warrant":["{\"user\":\"inner\",\"groups\":[\"team\"],\"extra\":{\"authentication.kcp.io/scopes\":[\"cluster:cluster-7\"]}}"]}}`,
 			},
 		},
 	}

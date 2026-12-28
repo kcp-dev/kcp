@@ -475,7 +475,8 @@ cluster.
 When impersonating a user in a logical cluster, the resulting user identity is
 scoped to the logical cluster the impersonation is happening in. Warrants (see
 next section) supplied through impersonation headers are scoped to that logical
-cluster as well, including nested warrants. A service account cluster name
+cluster as well, including nested warrants. A warrant may only carry the groups
+the impersonating user could impersonate directly. A service account cluster name
 (`authentication.kcp.io/cluster-name`) supplied through impersonation, directly
 or inside a warrant, must name that same logical cluster, because the global
 service account identity derived from it is not subject to scopes. Only members
