@@ -245,7 +245,7 @@ func TestSelectionEqual(t *testing.T) {
 		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Sometimes"}},
 	}})
 
-	require.True(t, everything.Equal(everything))
+	require.True(t, everything.Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{})))
 	require.True(t, selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("a", "b")}).
 		Equal(selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("b", "a")})))
 	require.False(t, selectionFor(cachev1alpha1.ClusterCachedResourceSpec{LabelSelector: in("a")}).
