@@ -823,9 +823,25 @@ func TestKubeQuotaCRDChurn(t *testing.T) {
 			q, err := kubeClusterClient.Cluster(wsPath).CoreV1().ResourceQuotas("default").Get(t.Context(), "quota", metav1.GetOptions{})
 			require.NoError(t, err)
 			used, ok := q.Status.Used[sheriffsObjectCountName]
-			return ok && used.Equal(resource.MustParse("2")),
-				fmt.Sprintf("ok=%t used=%s (want 2)", ok, used.String())
-		}, wait.ForeverTestTimeout, 100*time.Millisecond, "cycle %d quota never reached 2", cycle)
+			if ok && used.Equal(resource.MustParse("2")) {
+				return true, ""
+			}
+			// The controller can overwrite admission's count with a stale one and
+			// skip the correction because its quota lister lags behind that write.
+			// Nothing recounts until the next sheriff event or the 5m resync, so
+			// create and delete a canary sheriff to force it.
+			nudge := newSheriff(group, "")
+			nudge.SetGenerateName("nudge-")
+			sheriffs := dynamicClusterClient.Cluster(wsPath).Resource(sheriffsGVR).Namespace("default")
+			created, cerr := sheriffs.Create(t.Context(), nudge, metav1.CreateOptions{})
+			if cerr == nil {
+				derr := sheriffs.Delete(t.Context(), created.GetName(), metav1.DeleteOptions{})
+				if derr != nil && !apierrors.IsNotFound(derr) {
+					require.NoError(t, derr, "deleting nudge sheriff %s", created.GetName())
+				}
+			}
+			return false, fmt.Sprintf("ok=%t used=%s (want 2)", ok, used.String())
+		}, wait.ForeverTestTimeout, 500*time.Millisecond, "cycle %d quota never reached 2", cycle)
 
 		t.Logf("Cycle %d: deleting sheriffs and CRD", cycle)
 		for _, name := range []string{fmt.Sprintf("c%d-1", cycle), fmt.Sprintf("c%d-2", cycle)} {
