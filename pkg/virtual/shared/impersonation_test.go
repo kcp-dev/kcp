@@ -81,23 +81,6 @@ func TestOwnerImpersonationConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "scope and warrant extras are carried through",
-			createdBy: &corev1alpha1.OwnerUserInfo{
-				Username: "tenant",
-				Extra: map[string]authenticationv1.ExtraValue{
-					"authentication.kcp.io/scopes": {"cluster:root"},
-					"authorization.kcp.io/warrant": {`{"user":"other"}`},
-				},
-			},
-			want: rest.ImpersonationConfig{
-				UserName: "tenant",
-				Extra: map[string][]string{
-					"authentication.kcp.io/scopes": {"cluster:root"},
-					"authorization.kcp.io/warrant": {`{"user":"other"}`},
-				},
-			},
-		},
-		{
 			name: "regular owner",
 			createdBy: &corev1alpha1.OwnerUserInfo{
 				Username: "tenant",

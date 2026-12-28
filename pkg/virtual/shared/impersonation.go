@@ -19,10 +19,10 @@ package shared
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
 	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 
@@ -63,30 +63,25 @@ func OwnerImpersonationConfig(createdBy *corev1alpha1.OwnerUserInfo) (rest.Imper
 		return rest.ImpersonationConfig{}, fmt.Errorf("refusing to impersonate owner %q in privileged group(s) %v", createdBy.Username, sets.List(forbidden))
 	}
 
+	groups := slices.DeleteFunc(slices.Clone(createdBy.Groups), func(group string) bool {
+		return strings.HasPrefix(group, authorizationbootstrap.SystemKcpAPIExportGroupPrefix)
+	})
+
 	extra := make(map[string][]string, len(createdBy.Extra))
 	for k, v := range createdBy.Extra {
-		if forbiddenOwnerExtra(k) {
+		if authorizationbootstrap.ReservedExtraKey(k) {
 			return rest.ImpersonationConfig{}, fmt.Errorf("refusing to impersonate owner %q with reserved extra key %q", createdBy.Username, k)
+		}
+		// the shard lowercases the key of an impersonated extra
+		if strings.EqualFold(k, rbacregistryvalidation.WarrantExtraKey) {
+			continue
 		}
 		extra[k] = v
 	}
 	return rest.ImpersonationConfig{
 		UserName: createdBy.Username,
 		UID:      createdBy.UID,
-		Groups:   createdBy.Groups,
+		Groups:   groups,
 		Extra:    extra,
 	}, nil
-}
-
-// forbiddenOwnerExtra reports whether key is a kcp-reserved extra key, matching
-// what the shard's impersonation gatekeeper refuses: scopes only narrow access,
-// and warrants and service account cluster names are confined to the request's
-// cluster by impersonation scoping.
-func forbiddenOwnerExtra(key string) bool {
-	lower := strings.ToLower(key)
-	switch lower {
-	case rbacregistryvalidation.ScopeExtraKey, rbacregistryvalidation.WarrantExtraKey, serviceaccount.ClusterNameKey:
-		return false
-	}
-	return strings.Contains(lower, "kcp.io")
 }
