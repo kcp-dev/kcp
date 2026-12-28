@@ -65,7 +65,7 @@ func TestLogicalClusterTotalObjectCountLimit(t *testing.T) {
 	require.NoError(t, err, "error creating kube cluster client")
 
 	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
-	wsPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	wsPath, ws := kcptesting.NewWorkspaceFixture(t, server, orgPath)
 
 	const limit = 40
 
@@ -94,6 +94,10 @@ func TestLogicalClusterTotalObjectCountLimit(t *testing.T) {
 		}
 	}, wait.ForeverTestTimeout, 100*time.Millisecond, "expected creates to eventually be forbidden")
 	require.NotEmpty(t, created, "expected at least one ConfigMap to be created before hitting the limit")
+
+	// Creates admitted during a scan can overshoot the limit, in which case a single delete frees no slot.
+	t.Logf("Setting the limit of %q to the object count of the scan", wsPath)
+	setLimitToScannedObjectCount(t, kcpClusterClient, kubeClusterClient, wsPath, ws.Spec.Cluster)
 
 	t.Logf("Deleting one ConfigMap to free up capacity")
 	err = kubeClusterClient.Cluster(wsPath).CoreV1().ConfigMaps("default").Delete(t.Context(), created[0], metav1.DeleteOptions{})
@@ -304,18 +308,7 @@ func TestLogicalClusterTotalObjectCountLimitCountsStoredObjects(t *testing.T) {
 	}
 
 	t.Logf("Setting the limit of %q to the object count of the scan", wsPath)
-	setMaxTotalObjectsAnnotation(t, kcpClusterClient, wsPath, "1")
-	kcptestinghelpers.Eventually(t, func() (bool, string) {
-		count, limit, err := scannedObjectCount(t.Context(), kubeClusterClient, ws.Spec.Cluster)
-		if err != nil {
-			return false, err.Error()
-		}
-		if count != limit {
-			setMaxTotalObjectsAnnotation(t, kcpClusterClient, wsPath, fmt.Sprintf("%d", count))
-			return false, fmt.Sprintf("scan counted %d objects with limit %d", count, limit)
-		}
-		return true, ""
-	}, wait.ForeverTestTimeout, time.Second, "expected the scan to count exactly as many objects as the limit")
+	setLimitToScannedObjectCount(t, kcpClusterClient, kubeClusterClient, wsPath, ws.Spec.Cluster)
 	stored := storedConfigMaps()
 	requireCreateForbidden(metav1.CreateOptions{}, "create must be rejected at the limit")
 
@@ -394,6 +387,31 @@ func TestLogicalClusterTotalObjectCountLimitCountsStoredObjects(t *testing.T) {
 	_, err = configMaps.Patch(t.Context(), held, types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`), metav1.PatchOptions{})
 	require.NoError(t, err, "error removing finalizer")
 	eventuallyCreate("quota-test-refill-3", "expected create to succeed after the finalized ConfigMap was removed")
+}
+
+// setLimitToScannedObjectCount sets the limit of a logical cluster to its stored object count and waits for a scan to confirm it.
+func setLimitToScannedObjectCount(t *testing.T, kcpClusterClient kcpclientset.ClusterInterface, kubeClusterClient *kcpkubernetesclientset.ClusterClientset, path logicalcluster.Path, cluster string) {
+	t.Helper()
+	// Wait for a marker limit to be published, the count of an earlier scan can miss the latest creates.
+	setMaxTotalObjectsAnnotation(t, kcpClusterClient, path, "1")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, limit, err := scannedObjectCount(t.Context(), kubeClusterClient, cluster)
+		if err != nil {
+			return false, err.Error()
+		}
+		return limit == 1, fmt.Sprintf("last scan used limit %d", limit)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "expected a scan to use the marker limit")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		count, limit, err := scannedObjectCount(t.Context(), kubeClusterClient, cluster)
+		if err != nil {
+			return false, err.Error()
+		}
+		if count != limit {
+			setMaxTotalObjectsAnnotation(t, kcpClusterClient, path, fmt.Sprintf("%d", count))
+			return false, fmt.Sprintf("scan counted %d objects with limit %d", count, limit)
+		}
+		return true, ""
+	}, wait.ForeverTestTimeout, time.Second, "expected the scan to count exactly as many objects as the limit")
 }
 
 // scannedObjectCount returns the object count and limit of a logical cluster as published by the last object count scan.
