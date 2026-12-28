@@ -183,17 +183,28 @@ func BuildVirtualWorkspace(
 					}, nil
 				},
 				func(ctx context.Context, apibindingVersion string, clusterName logicalcluster.Name, apiExportName string) (apidefinition.APIDefinition, error) {
+					ctx, cancelFn := context.WithCancel(ctx)
+
 					restProvider, err := provideAPIExportFilteredRestStorage(ctx, impersonatedDynamicClientGetter, clusterName, apiExportName)
 					if err != nil {
+						cancelFn()
 						return nil, err
 					}
 
-					return apiserver.CreateServingInfoFor(
+					def, err := apiserver.CreateServingInfoFor(
 						mainConfig,
 						schemas.ApisKcpDevSchemas["apibindings"],
 						apibindingVersion,
 						restProvider,
 					)
+					if err != nil {
+						cancelFn()
+						return nil, err
+					}
+					return &apiDefinitionWithCancel{
+						APIDefinition: def,
+						cancelFn:      cancelFn,
+					}, nil
 				},
 			)
 			if err != nil {

@@ -32,11 +32,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	authenticatorunion "k8s.io/apiserver/pkg/authentication/request/union"
 	"k8s.io/apiserver/pkg/endpoints/filters"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/informerfactoryhack"
 	"k8s.io/apiserver/pkg/quota/v1/generic"
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -558,7 +560,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	c.GenericConfig.BuildHandlerChainFunc = func(apiHandler http.Handler, genericConfig *genericapiserver.Config) (secure http.Handler) {
 		apiHandler = openapiv3.WithOpenAPIv3(apiHandler, c.openAPIv3ServiceCache) // will be initialized further down after apiextensions-apiserver
 		apiHandler = kcpfilters.WithWildcardListWatchGuard(apiHandler)
-		apiHandler = kcpfilters.WithResourceIdentity(apiHandler)
+		apiHandler = kcpfilters.WithBoundResourceIdentity(apiHandler, c.resourceIdentityBound)
 		apiHandler = authorization.WithSubjectAccessReviewAuditAnnotations(apiHandler)
 		apiHandler = authorization.WithDeepSubjectAccessReview(apiHandler)
 
@@ -635,6 +637,8 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromImpersonationToAuthz(apiHandler, genericConfig)
 		apiHandler = kcpfilters.WithImpersonationGatekeeper(apiHandler)
 		apiHandler = genericapiserver.DefaultBuildHandlerChainFromStartToBeforeImpersonation(apiHandler, genericConfig)
+		// Must wrap the whole generic chain: an identity left in the path reaches the authorizers as part of the resource.
+		apiHandler = kcpfilters.WithResourceIdentity(apiHandler, genericConfig.RequestInfoResolver)
 
 		// When workspace auth is enabled, it depends on the target cluster whether
 		// a custom authenticator exists or not. This needs to be determined before
@@ -964,4 +968,22 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 	}
 
 	return c, nil
+}
+
+// resourceIdentityBound reports whether an APIBinding in the cluster, or in any cluster for a wildcard request, binds the resource with the APIExport identity.
+func (c *Config) resourceIdentityBound(cluster *genericapirequest.Cluster, gr schema.GroupResource, identity string) (bool, error) {
+	apiBindings, err := indexers.ByIndex[*apisv1alpha2.APIBinding](
+		c.KcpSharedInformerFactory.Apis().V1alpha2().APIBindings().Informer().GetIndexer(),
+		indexers.APIBindingByIdentityAndGroupResource,
+		indexers.IdentityGroupResourceKeyFunc(identity, gr.Group, gr.Resource),
+	)
+	if err != nil {
+		return false, err
+	}
+	for _, apiBinding := range apiBindings {
+		if cluster.Wildcard || logicalcluster.From(apiBinding) == cluster.Name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
