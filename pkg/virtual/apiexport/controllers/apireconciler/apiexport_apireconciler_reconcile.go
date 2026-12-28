@@ -253,19 +253,25 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 	// always serve apibindings, either through a claim, or with this fallback
 	if !claimsAPIBindings {
 		for _, gvr := range []schema.GroupVersionResource{apisv1alpha1.SchemeGroupVersion.WithResource("apibindings"), apisv1alpha2.SchemeGroupVersion.WithResource("apibindings")} {
+			// Replacing the definition tears down its watches, so keep an existing fallback.
+			if oldDef, ok := oldSet[gvr].(apiResourceSchemaApiDefinition); ok && oldDef.fallbackAPIBinding {
+				newSet[gvr] = oldDef
+				preservedGVR = append(preservedGVR, gvrString(gvr))
+				continue
+			}
+
 			d, err := c.createAPIBindingAPIDefinition(ctx, gvr.Version, clusterName, apiExport.Name)
 			if err != nil {
 				// TODO(ncdc): would be nice to expose some sort of user-visible error
 				logger.Error(err, "error creating api definition for apibindings")
+				continue
 			}
 
 			newSet[gvr] = apiResourceSchemaApiDefinition{
-				APIDefinition: d,
+				APIDefinition:      d,
+				fallbackAPIBinding: true,
 			}
 			newGVRs = append(newGVRs, gvrString(gvr))
-			if _, ok := oldSet[gvr]; ok {
-				preservedGVR = append(preservedGVR, gvrString(gvr))
-			}
 		}
 	}
 
@@ -292,6 +298,9 @@ type apiResourceSchemaApiDefinition struct {
 
 	UID          types.UID
 	IdentityHash string
+
+	// fallbackAPIBinding marks the read-only apibindings definition served without a claim.
+	fallbackAPIBinding bool
 }
 
 func gvrString(gvr schema.GroupVersionResource) string {
