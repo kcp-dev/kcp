@@ -321,4 +321,101 @@ func TestScaleSubresourceThroughVW(t *testing.T) {
 	replicas, _, err = unstructured.NestedInt64(updated.Object, "spec", "replicas")
 	require.NoError(t, err)
 	require.Equal(t, int64(5), replicas)
+
+	// The virtual workspace reads the scaled object before it forwards a
+	// request for its scale, which the shard must allow without a claim for it.
+	t.Log("Create a second claimer APIExport claiming to list cowboys and their scale, but not to get them")
+	listClaim := apisv1alpha2.PermissionClaim{
+		GroupResource: cowboysClaim.GroupResource,
+		Verbs:         []string{"list"},
+		IdentityHash:  identityHash,
+	}
+	scalerExport := &apisv1alpha2.APIExport{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "cowboy-scaler",
+		},
+		Spec: apisv1alpha2.APIExportSpec{
+			PermissionClaims: []apisv1alpha2.PermissionClaim{
+				listClaim,
+				scaleClaim,
+			},
+		},
+	}
+	_, err = kcpClients.Cluster(claimerPath).ApisV1alpha2().APIExports().Create(t.Context(), scalerExport, metav1.CreateOptions{})
+	require.NoError(t, err)
+	scalerBinding := &apisv1alpha2.APIBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: scalerExport.Name,
+		},
+		Spec: apisv1alpha2.APIBindingSpec{
+			Reference: apisv1alpha2.BindingReference{
+				Export: &apisv1alpha2.ExportBindingReference{
+					Path: claimerPath.String(),
+					Name: scalerExport.Name,
+				},
+			},
+			PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{
+				{
+					State: apisv1alpha2.ClaimAccepted,
+					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+						PermissionClaim: listClaim,
+						Selector: apisv1alpha2.PermissionClaimSelector{
+							MatchAll: true,
+						},
+					},
+				},
+				{
+					State: apisv1alpha2.ClaimAccepted,
+					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+						PermissionClaim: scaleClaim,
+					},
+				},
+			},
+		},
+	}
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := kcpClients.Cluster(consumerPath).ApisV1alpha2().APIBindings().Create(t.Context(), scalerBinding, metav1.CreateOptions{})
+		return err == nil, fmt.Sprintf("error creating scaler APIBinding: %v", err)
+	}, wait.ForeverTestTimeout, time.Millisecond*100)
+
+	scalerVWCfg := rest.CopyConfig(cfg)
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		apiExportEndpointSlice, err := kcpClients.Cluster(claimerPath).ApisV1alpha1().APIExportEndpointSlices().Get(t.Context(), scalerExport.Name, metav1.GetOptions{})
+		if kcptestinghelpers.TolerateOrFail(t, err, apierrors.IsNotFound) {
+			return false, fmt.Sprintf("waiting on APIExportEndpointSlice to be available %v", err.Error())
+		}
+		var found bool
+		scalerVWCfg.Host, found, err = framework.VirtualWorkspaceURL(t.Context(), cfg, consumerWorkspace, framework.ExportVirtualWorkspaceURLs(apiExportEndpointSlice))
+		if err != nil {
+			return false, fmt.Sprintf("error getting VW URL: %v", err)
+		}
+		return found, fmt.Sprintf("waiting for virtual workspace URLs to be available: %v", apiExportEndpointSlice.Status.APIExportEndpoints)
+	}, wait.ForeverTestTimeout, time.Millisecond*100)
+	scalerVWClient, err := kcpdynamic.NewForConfig(scalerVWCfg)
+	require.NoError(t, err)
+	scalerVWCowboys := scalerVWClient.Cluster(consumerClusterName.Path()).Resource(cowboysGVR).Namespace("default")
+
+	t.Log("Update the scale subresource through the scaler VW")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		scale, err := scalerVWCowboys.Get(t.Context(), cowboy.GetName(), metav1.GetOptions{}, "scale")
+		if err != nil {
+			return false, fmt.Sprintf("error getting scale through scaler VW: %v", err)
+		}
+		if err := unstructured.SetNestedField(scale.Object, int64(7), "spec", "replicas"); err != nil {
+			return false, err.Error()
+		}
+		_, err = scalerVWCowboys.Update(t.Context(), scale, metav1.UpdateOptions{}, "scale")
+		return err == nil, fmt.Sprintf("error updating scale through scaler VW: %v", err)
+	}, wait.ForeverTestTimeout, time.Millisecond*100)
+
+	t.Log("Verify the scale update is visible in the consumer workspace")
+	updated, err = consumerCowboys.Get(t.Context(), cowboy.GetName(), metav1.GetOptions{})
+	require.NoError(t, err)
+	replicas, _, err = unstructured.NestedInt64(updated.Object, "spec", "replicas")
+	require.NoError(t, err)
+	require.Equal(t, int64(7), replicas)
+
+	t.Log("Getting the cowboy itself through the scaler VW stays forbidden")
+	_, err = scalerVWCowboys.Get(t.Context(), cowboy.GetName(), metav1.GetOptions{})
+	require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
 }

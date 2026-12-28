@@ -17,21 +17,29 @@ limitations under the License.
 package builder
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"k8s.io/apiserver/pkg/authentication/user"
+
+	"github.com/kcp-dev/kcp/pkg/authorization"
 )
 
 // TestNewImpersonationConfigConcurrency verifies that newImpersonationConfig
 // can be called concurrently with a shared user.Info without causing a race
-// on the Extra map. This is a regression test for
+// on the groups or the Extra map. This is a regression test for
 // https://github.com/kcp-dev/kcp/issues/3855.
 func TestNewImpersonationConfigConcurrency(t *testing.T) {
 	t.Parallel()
+	// spare capacity lets an append write into the shared backing array
+	groups := make([]string, 2, 8)
+	groups[0], groups[1] = "group1", "group2"
 	sharedUser := &user.DefaultInfo{
 		Name:   "testuser",
-		Groups: []string{"group1", "group2"},
+		Groups: groups,
 		Extra: map[string][]string{
 			"existing-key": {"val1", "val2"},
 		},
@@ -41,26 +49,19 @@ func TestNewImpersonationConfigConcurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
 
-	for range goroutines {
+	for i := range goroutines {
 		go func() {
 			defer wg.Done()
-			// Call the production helper that deep-copies Extra and appends warrants.
-			cfg := newImpersonationConfig(sharedUser, `{"user":"system:serviceaccount:default:rest"}`)
+			group := authorization.APIExportGroup("cluster", fmt.Sprintf("export-%d", i))
+			cfg := newImpersonationConfig(sharedUser, group)
 
-			// Verify the returned config has the warrant.
-			if len(cfg.Extra["authorization.kcp.io/warrant"]) != 1 {
-				t.Errorf("expected 1 warrant, got %d", len(cfg.Extra["authorization.kcp.io/warrant"]))
-			}
+			cfg.Groups[0] = "changed"
+			cfg.Extra["existing-key"][0] = "changed"
 		}()
 	}
 
 	wg.Wait()
 
-	// Verify the original user's Extra map was not mutated.
-	if _, found := sharedUser.Extra["authorization.kcp.io/warrant"]; found {
-		t.Fatal("original user Extra map was mutated: warrant key should not exist")
-	}
-	if got := sharedUser.Extra["existing-key"]; len(got) != 2 || got[0] != "val1" || got[1] != "val2" {
-		t.Fatalf("original user Extra values were mutated: got %v", got)
-	}
+	assert.Equal(t, []string{"group1", "group2"}, sharedUser.Groups, "original user groups were mutated")
+	assert.Equal(t, []string{"val1", "val2"}, sharedUser.Extra["existing-key"], "original user Extra values were mutated")
 }
