@@ -115,6 +115,20 @@ func TestWithInClusterServiceAccountRequestRewrite(t *testing.T) {
 			wantPath: "/api/v1/secrets",
 		},
 		{
+			// A name starting with system: is taken for a logical cluster name
+			// whatever follows, so only the check of the path rejects these.
+			name:     "system claim that leaves the clusters",
+			claims:   bound("system:../services/admin"),
+			path:     "/api/v1/secrets",
+			wantPath: "/api/v1/secrets",
+		},
+		{
+			name:     "system claim with a slash",
+			claims:   bound("system:admin/api/v1/namespaces/kube-system"),
+			path:     "/api/v1/secrets",
+			wantPath: "/api/v1/secrets",
+		},
+		{
 			name:     "cluster wildcard",
 			claims:   bound("*"),
 			path:     "/api/v1/secrets",
