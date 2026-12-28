@@ -28,6 +28,7 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/handlers"
+	"k8s.io/apiserver/pkg/registry/rest"
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
@@ -194,12 +195,41 @@ func Register(plugins *admission.Plugins) {
 		})
 }
 
-// reservedMetadata is a validating admission plugin protecting against mutating reserved kcp metadata.
+// reservedMetadata is an admission plugin protecting against mutating reserved kcp metadata.
 type reservedMetadata struct {
 	*admission.Handler
 }
 
 var _ = admission.ValidationInterface(&reservedMetadata{})
+var _ = admission.MutationInterface(&reservedMetadata{})
+
+// Admit drops the shard annotation from the object.
+// The annotation marks a cache server replica, whose system-owned metadata is
+// stored as sent. A shard stores no replicas, so on create the system-owned
+// metadata sent along with the annotation is wiped as well.
+func (o *reservedMetadata) Admit(_ context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
+	objMeta, err := meta.Accessor(a.GetObject())
+	//nolint:nilerr
+	if err != nil {
+		// The object we are dealing with doesn't have object metadata defined
+		// hence it doesn't have annotations to be dropped.
+		return nil
+	}
+
+	annotations := objMeta.GetAnnotations()
+	if _, found := annotations[shard.AnnotationKey]; !found {
+		return nil
+	}
+	delete(annotations, shard.AnnotationKey)
+	objMeta.SetAnnotations(annotations)
+
+	// subresource creates may rely on the metadata of the request object
+	if a.GetOperation() == admission.Create && a.GetSubresource() == "" {
+		rest.WipeObjectMetaSystemFields(objMeta)
+	}
+
+	return nil
+}
 
 // Validate asserts the underlying object for changes in labels and annotations to reserved kcp.io metadata.
 // Every key is classified into a reservation tier and every user into a clearance on the same
