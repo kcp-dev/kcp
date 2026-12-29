@@ -45,9 +45,9 @@ func TestContentAuthorizer(t *testing.T) {
 			expectedDecision: authorizer.DecisionDeny,
 		},
 		{
-			name:             "content access no opinion",
+			name:             "content access no opinion is denied",
 			contentDecision:  authorizer.DecisionNoOpinion,
-			expectedDecision: authorizer.DecisionNoOpinion,
+			expectedDecision: authorizer.DecisionDeny,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
