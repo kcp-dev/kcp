@@ -125,7 +125,15 @@ func NewServer(c CompletedConfig, delegationTarget genericapiserver.DelegationTa
 						Get(cacheclient.WithShardInContext(ctx, shard), name, metav1.GetOptions{})
 				},
 				APIResourceDiscoveryForResource: func(ctx context.Context, cfg *rest.Config, groupVersion schema.GroupVersion) (*metav1.APIResourceList, error) {
-					c, err := kcpdiscovery.NewForConfig(cfg)
+					httpClient, err := rest.HTTPClientFor(cfg)
+					if err != nil {
+						return nil, err
+					}
+					// The endpoint was validated, a location it redirects to was not.
+					httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+						return http.ErrUseLastResponse
+					}
+					c, err := kcpdiscovery.NewForConfigAndClient(cfg, httpClient)
 					if err != nil {
 						return nil, err
 					}

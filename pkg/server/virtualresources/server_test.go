@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -118,4 +119,73 @@ func TestDoesNotForwardTheCallersCredential(t *testing.T) {
 	header := forward(t, req)
 
 	require.Empty(t, header.Get("Authorization"))
+}
+
+// The endpoint is chosen by the owner of an APIExport. Whatever it is, the
+// cluster the request is for has to end up in the path the endpoint is asked
+// for: an endpoint ending in "?" used to turn it into a query.
+func Test_newVirtualResourceHandler(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		endpointURL string
+		// expectedURL is what the endpoint is asked for, nothing if the endpoint is refused.
+		expectedURL string
+	}{
+		"https": {
+			endpointURL: "https://backend.example.com/capture",
+			expectedURL: "https://backend.example.com/capture/clusters/consumer/apis/s3.dev/v1alpha1/bucketinfos?watch=true",
+		},
+		"no path": {
+			endpointURL: "https://backend.example.com",
+			expectedURL: "https://backend.example.com/clusters/consumer/apis/s3.dev/v1alpha1/bucketinfos?watch=true",
+		},
+		"trailing slash": {
+			endpointURL: "https://backend.example.com/capture/",
+			expectedURL: "https://backend.example.com/capture/clusters/consumer/apis/s3.dev/v1alpha1/bucketinfos?watch=true",
+		},
+		"empty fragment": {
+			endpointURL: "https://backend.example.com/capture#",
+			expectedURL: "https://backend.example.com/capture/clusters/consumer/apis/s3.dev/v1alpha1/bucketinfos?watch=true",
+		},
+		"encoded query delimiter": {
+			endpointURL: "https://backend.example.com/capture%3F",
+			expectedURL: "https://backend.example.com/capture%3F/clusters/consumer/apis/s3.dev/v1alpha1/bucketinfos?watch=true",
+		},
+		"encoded fragment delimiter": {
+			endpointURL: "https://backend.example.com/capture%23",
+			expectedURL: "https://backend.example.com/capture%23/clusters/consumer/apis/s3.dev/v1alpha1/bucketinfos?watch=true",
+		},
+		"empty query":  {endpointURL: "https://backend.example.com/capture?"},
+		"query":        {endpointURL: "https://backend.example.com/capture?x=1"},
+		"fragment":     {endpointURL: "https://backend.example.com/capture#x"},
+		"http":         {endpointURL: "http://backend.example.com/capture"},
+		"user info":    {endpointURL: "https://shard.example.com@backend.example.com/capture"},
+		"no host":      {endpointURL: "https:///capture"},
+		"not absolute": {endpointURL: "https:backend.example.com/capture"},
+		"empty":        {endpointURL: ""},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			handler, err := newVirtualResourceHandler(klog.Background(), &rest.Config{}, cas.endpointURL, "consumer", 0)
+			if cas.expectedURL == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+
+			proxy, ok := handler.(*httputil.ReverseProxy)
+			require.True(t, ok, "the handler is expected to be a reverse proxy")
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://shard.example.com/apis/s3.dev/v1alpha1/bucketinfos?watch=true", http.NoBody)
+			outbound := req.Clone(req.Context())
+			proxy.Rewrite(&httputil.ProxyRequest{In: req, Out: outbound})
+
+			require.Equal(t, cas.expectedURL, outbound.URL.String())
+			require.True(t, strings.HasPrefix(outbound.URL.Path, "/"), "the request target must be an absolute path, got %q", outbound.URL.Path)
+		})
+	}
 }
