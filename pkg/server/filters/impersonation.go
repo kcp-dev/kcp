@@ -109,7 +109,7 @@ func WithImpersonationGatekeeper(handler http.Handler) http.Handler {
 		// Don't allow non-system:masters to impersonate reserved kcp extra keys.
 		// Scopes, warrants and the service account cluster name are exempt here:
 		// scopes can only narrow access, and warrants and cluster names are
-		// confined to the request's cluster in WithImpersonationScoping.
+		// validated and confined to the request's cluster in WithImpersonationScoping.
 		if !sets.New(requester.GetGroups()...).Has(authorizationbootstrap.SystemMastersGroup) {
 			if key, found := forbiddenImpersonationExtra(req.Header); found {
 				responsewriters.ErrorNegotiated(
@@ -196,8 +196,10 @@ func WithImpersonationScoping(handler http.Handler) http.Handler {
 		// a client-supplied warrant must be scoped as well. Otherwise a user
 		// with impersonation rights in one workspace could carry a warrant that
 		// grants access in every other workspace.
+		// A warrant is an identity like the impersonated user, so it is held to
+		// the same group and extra restrictions as WithImpersonationGatekeeper applies.
 		if warrants, ok := extra[rbacregistryvalidation.WarrantExtraKey]; ok {
-			scoped, err := scopeWarrants(warrants, scope, cluster.Name.String())
+			scoped, err := scopeWarrants(warrants, scope, cluster.Name.String(), originalUser.GetGroups())
 			if err != nil {
 				responsewriters.ErrorNegotiated(
 					apierrors.NewForbidden(schema.GroupResource{}, "", err),
@@ -233,12 +235,7 @@ func forbiddenImpersonationExtra(header http.Header) (string, bool) {
 		if err != nil {
 			key = raw
 		}
-		lower := strings.ToLower(key)
-		switch lower {
-		case rbacregistryvalidation.ScopeExtraKey, rbacregistryvalidation.WarrantExtraKey, serviceaccount.ClusterNameKey:
-			continue
-		}
-		if strings.Contains(lower, "kcp.io") {
+		if authorizationbootstrap.ReservedExtraKey(key) {
 			return key, true
 		}
 	}
@@ -264,7 +261,12 @@ func checkClusterName(extra map[string][]string, clusterName string) error {
 // narrower scope stays in effect. Warrants that cannot be decoded are dropped.
 // A warrant claiming a service account cluster name other than the given
 // cluster is rejected, see checkClusterName.
-func scopeWarrants(warrants []string, scope, clusterName string) ([]string, error) {
+// A warrant carrying a group the requester may not impersonate, see
+// validImpersonation, or a reserved extra key, see
+// authorizationbootstrap.ReservedExtraKey, is
+// rejected: the authorizers treat the groups of a warrant like the groups of
+// the user itself.
+func scopeWarrants(warrants []string, scope, clusterName string, requesterGroups []string) ([]string, error) {
 	out := make([]string, 0, len(warrants))
 	for _, raw := range warrants {
 		var w rbacregistryvalidation.Warrant
@@ -274,12 +276,20 @@ func scopeWarrants(warrants []string, scope, clusterName string) ([]string, erro
 		if err := checkClusterName(w.Extra, clusterName); err != nil {
 			return nil, fmt.Errorf("warrant: %w", err)
 		}
+		if !validImpersonation(requesterGroups, w.Groups) {
+			return nil, fmt.Errorf("warrant: impersonating the groups %q is not allowed for the requestor", w.Groups)
+		}
+		for key := range w.Extra {
+			if authorizationbootstrap.ReservedExtraKey(key) {
+				return nil, fmt.Errorf("warrant: impersonating the extra key %q is not allowed for the requestor", key)
+			}
+		}
 		if w.Extra == nil {
 			w.Extra = map[string][]string{}
 		}
 		w.Extra[rbacregistryvalidation.ScopeExtraKey] = append(w.Extra[rbacregistryvalidation.ScopeExtraKey], scope)
 		if nested, ok := w.Extra[rbacregistryvalidation.WarrantExtraKey]; ok {
-			scopedNested, err := scopeWarrants(nested, scope, clusterName)
+			scopedNested, err := scopeWarrants(nested, scope, clusterName, requesterGroups)
 			if err != nil {
 				return nil, err
 			}

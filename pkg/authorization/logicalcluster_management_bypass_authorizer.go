@@ -18,9 +18,15 @@ package authorization
 
 import (
 	"context"
+	"maps"
 
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/apiserver/pkg/endpoints/request"
 	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
+
+	"github.com/kcp-dev/logicalcluster/v3"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 )
@@ -34,6 +40,8 @@ var logicalClusterManagementGroups = []string{
 
 // NewLogicalClusterManagementBypassAuthorizer admits requests from
 // logical cluster admin identities according to the bootstrap policy.
+// The bootstrap policy must grant the request to the identity carrying the
+// logical cluster admin group itself, not to another warrant of the user.
 func NewLogicalClusterManagementBypassAuthorizer(bootstrapPolicy authorizer.Authorizer) authorizer.Authorizer {
 	return &logicalClusterManagementBypassAuthorizer{
 		bootstrapPolicy: bootstrapPolicy,
@@ -50,27 +58,43 @@ func (a *logicalClusterManagementBypassAuthorizer) Authorize(ctx context.Context
 		return authorizer.DecisionNoOpinion, "deep SAR request", nil
 	}
 
-	effGroups := rbacregistryvalidation.EffectiveGroups(ctx, attr.GetUser())
+	var clusterName logicalcluster.Name
+	if cluster := request.ClusterFrom(ctx); cluster != nil {
+		clusterName = cluster.Name
+	}
+
 	found := false
-	for _, group := range logicalClusterManagementGroups {
-		if effGroups.Has(group) {
-			found = true
-			break
+	for _, eu := range rbacregistryvalidation.EffectiveUsers(clusterName, attr.GetUser()) {
+		if !sets.New(eu.GetGroups()...).HasAny(logicalClusterManagementGroups...) {
+			continue
+		}
+		found = true
+
+		dec, reason, err := a.bootstrapPolicy.Authorize(ctx, withOtherUser{Attributes: attr, user: withoutWarrants(eu)})
+		if err != nil {
+			return authorizer.DecisionNoOpinion, "error checking bootstrap policy", err
+		}
+		if dec == authorizer.DecisionAllow {
+			return authorizer.DecisionAllow, "logical cluster management: " + reason, nil
 		}
 	}
 	if !found {
 		return authorizer.DecisionNoOpinion, "not a logical cluster management identity", nil
 	}
 
-	dec, reason, err := a.bootstrapPolicy.Authorize(ctx, attr)
-	if err != nil {
-		return authorizer.DecisionNoOpinion, "error checking bootstrap policy", err
-	}
-	if dec != authorizer.DecisionAllow {
-		return authorizer.DecisionNoOpinion, "not covered by the bootstrap policy", nil
-	}
+	return authorizer.DecisionNoOpinion, "not covered by the bootstrap policy", nil
+}
 
-	return authorizer.DecisionAllow, "logical cluster management: " + reason, nil
+// withoutWarrants returns the user without its warrants.
+func withoutWarrants(u user.Info) user.Info {
+	extra := maps.Clone(u.GetExtra())
+	delete(extra, rbacregistryvalidation.WarrantExtraKey)
+	return &user.DefaultInfo{
+		Name:   u.GetName(),
+		UID:    u.GetUID(),
+		Groups: u.GetGroups(),
+		Extra:  extra,
+	}
 }
 
 // ConditionsAwareAuthorize. This authorizer is not conditions-aware and therefore returns unconditional Authorize decision.
