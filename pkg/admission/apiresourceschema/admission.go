@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	kschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
@@ -42,6 +43,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/admission/initializers"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexporthistory"
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
 )
 
 const (
@@ -51,8 +53,13 @@ const (
 func Register(plugins *admission.Plugins) {
 	plugins.Register(PluginName,
 		func(_ io.Reader) (admission.Interface, error) {
+			reservedAPIs, err := reservedapis.New()
+			if err != nil {
+				return nil, err
+			}
 			return &apiResourceSchemaValidation{
-				Handler: admission.NewHandler(admission.Create, admission.Update),
+				Handler:      admission.NewHandler(admission.Create, admission.Update),
+				reservedAPIs: reservedAPIs,
 			}, nil
 		})
 }
@@ -63,6 +70,7 @@ type apiResourceSchemaValidation struct {
 	hasSynced       func() bool
 	apiExportLister apisv1alpha2listers.APIExportClusterLister
 	historyLister   adminv1alpha1listers.APIExportHistoryClusterLister
+	reservedAPIs    *reservedapis.Classifier
 }
 
 // Ensure that the required admission interfaces are implemented.
@@ -93,6 +101,9 @@ func (o *apiResourceSchemaValidation) ValidateInitialization() error {
 	if o.hasSynced == nil {
 		return fmt.Errorf(PluginName + " plugin needs an informer sync check")
 	}
+	if o.reservedAPIs == nil {
+		return fmt.Errorf(PluginName + " plugin needs a reserved APIs classifier")
+	}
 	return nil
 }
 
@@ -119,6 +130,12 @@ func (o *apiResourceSchemaValidation) Validate(ctx context.Context, a admission.
 	var old *apisv1alpha1.APIResourceSchema
 	switch a.GetOperation() {
 	case admission.Create:
+		// The name and the spec are immutable, an update cannot change what is published.
+		// A reserved APIResourceSchema persisted before this check is not served and stays maintainable.
+		if err := o.validateNotReserved(ctx, a, schema); err != nil {
+			return err
+		}
+
 		if errs := ValidateAPIResourceSchema(ctx, schema); len(errs) > 0 {
 			return admission.NewForbidden(a, fmt.Errorf("%v", errs))
 		}
@@ -142,6 +159,23 @@ func (o *apiResourceSchemaValidation) Validate(ctx context.Context, a admission.
 		}
 	}
 
+	return nil
+}
+
+// validateNotReserved rejects a schema that defines an API kcp serves itself.
+// Only kcp itself passes, for the APIResourceSchemas it bootstraps in the root logical cluster.
+func (o *apiResourceSchemaValidation) validateNotReserved(ctx context.Context, a admission.Attributes, schema *apisv1alpha1.APIResourceSchema) error {
+	clusterName, err := request.ClusterNameFrom(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve cluster from context: %w", err)
+	}
+	gr := kschema.GroupResource{Group: schema.Spec.Group, Resource: schema.Spec.Names.Plural}
+	verdict := o.reservedAPIs.Schema(clusterName, schema.Name, gr)
+	// write access to the root logical cluster does not make its holder kcp
+	if !verdict.Publishable || verdict.Reserved && !isSystemPrivileged(a) {
+		return admission.NewForbidden(a, field.Forbidden(field.NewPath("spec", "names", "plural"),
+			fmt.Sprintf("%s is served by kcp itself and cannot be published by an APIResourceSchema", gr)))
+	}
 	return nil
 }
 
