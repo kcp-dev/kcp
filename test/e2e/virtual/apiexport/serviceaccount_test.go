@@ -133,7 +133,9 @@ func TestMintServiceAccountTokenThroughVW(t *testing.T) {
 					GroupResource: apisv1alpha2.GroupResource{
 						Resource: "serviceaccounts",
 					},
-					Verbs: []string{"get", "list"},
+					// No get: the virtual workspace reads the ServiceAccount itself
+					// before it forwards a token creation, which the shard must allow.
+					Verbs: []string{"list"},
 					DefaultSelector: &apisv1alpha2.PermissionClaimSelector{
 						LabelSelector: metav1.LabelSelector{
 							MatchLabels: map[string]string{
@@ -174,7 +176,7 @@ func TestMintServiceAccountTokenThroughVW(t *testing.T) {
 							GroupResource: apisv1alpha2.GroupResource{
 								Resource: "serviceaccounts",
 							},
-							Verbs: []string{"get", "list"},
+							Verbs: []string{"list"},
 						},
 						Selector: apisv1alpha2.PermissionClaimSelector{
 							LabelSelector: metav1.LabelSelector{
@@ -251,6 +253,12 @@ func TestMintServiceAccountTokenThroughVW(t *testing.T) {
 
 		val := saConfigMap.Data[randomStringKey]
 		assert.Equal(t, randomString, val, "expect data to match random test string")
+	})
+
+	t.Run("Verify that getting the claimed ServiceAccount fails without a claim for it", func(t *testing.T) {
+		t.Parallel()
+		_, err := vwClient.CoreV1().ServiceAccounts().Cluster(consumerClusterName.Path()).Namespace(claimedSA.Namespace).Get(t.Context(), claimedSA.Name, metav1.GetOptions{})
+		require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
 	})
 
 	t.Run("Verify that minting a token for the unclaimed ServiceAccount fails", func(t *testing.T) {

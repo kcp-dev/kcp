@@ -18,14 +18,13 @@ package builder
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	apiuser "k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -51,7 +50,6 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
-	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
 	aeadmission "github.com/kcp-dev/kcp/pkg/virtual/apiexport/admission"
 	virtualapiexportauth "github.com/kcp-dev/kcp/pkg/virtual/apiexport/authorizer"
 	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
@@ -130,23 +128,14 @@ func BuildVirtualWorkspace(
 					return dynamicClient, nil
 				}
 
-				// Add a warrant of a fake local service account giving full access
-				warrant := validation.Warrant{
-					User:   "system:serviceaccount:default:rest",
-					Groups: []string{bootstrap.SystemKcpAdminGroup},
-					Extra: map[string][]string{
-						serviceaccount.ClusterNameKey: {cluster.Name.Path().String()},
-					},
+				exportCluster, exportName, found := strings.Cut(string(dynamiccontext.APIDomainKeyFrom(ctx)), "/")
+				if !found {
+					return nil, errors.New("invalid API domain key")
 				}
 
-				bs, err := json.Marshal(warrant)
-				if err != nil {
-					return nil, fmt.Errorf("error marshaling warrant: %w", err)
-				}
-
-				// Impersonate the request user and add the warrant as an extra.
+				// Impersonate the request user, marked as forwarded for the owner of the APIExport.
 				impersonationConfig := rest.CopyConfig(cfg)
-				impersonationConfig.Impersonate = newImpersonationConfig(user, string(bs))
+				impersonationConfig.Impersonate = newImpersonationConfig(user, authorization.APIExportGroup(logicalcluster.Name(exportCluster), exportName))
 				impersonatedClient, err := kcpdynamic.NewForConfig(impersonationConfig)
 				if err != nil {
 					return nil, fmt.Errorf("error generating dynamic client: %w", err)
@@ -270,18 +259,31 @@ func (d *apiDefinitionWithCancel) TearDown() {
 	d.APIDefinition.TearDown()
 }
 
-// newImpersonationConfig builds a rest.ImpersonationConfig for the given user,
-// deep-copying the Extra map to avoid concurrent map writes when multiple
-// requests share the same user.Info reference.
-func newImpersonationConfig(u apiuser.Info, warrants ...string) rest.ImpersonationConfig {
+// newImpersonationConfig builds a rest.ImpersonationConfig for the given user
+// with apiExportGroup as its only synthetic group of the apiexport virtual
+// workspace, and without warrants: the shard authorizes by the group.
+// The groups and the Extra map are copied to avoid concurrent writes when
+// multiple requests share the same user.Info reference.
+func newImpersonationConfig(u apiuser.Info, apiExportGroup string) rest.ImpersonationConfig {
+	groups := make([]string, 0, len(u.GetGroups())+1)
+	for _, group := range u.GetGroups() {
+		if !authorization.IsAPIExportGroup(group) {
+			groups = append(groups, group)
+		}
+	}
+	groups = append(groups, apiExportGroup)
+
 	extra := make(map[string][]string, len(u.GetExtra()))
 	for k, v := range u.GetExtra() {
+		// the shard lowercases the key of an impersonated extra
+		if strings.EqualFold(k, validation.WarrantExtraKey) {
+			continue
+		}
 		extra[k] = slices.Clone(v)
 	}
-	extra[validation.WarrantExtraKey] = append(extra[validation.WarrantExtraKey], warrants...)
 	return rest.ImpersonationConfig{
 		UserName: u.GetName(),
-		Groups:   u.GetGroups(),
+		Groups:   groups,
 		UID:      u.GetUID(),
 		Extra:    extra,
 	}

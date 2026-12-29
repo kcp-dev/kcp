@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 	"k8s.io/utils/ptr"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
@@ -374,6 +375,11 @@ func initializerImpersonationConfig(
 
 	extra := make(map[string][]string, len(caller.GetExtra()))
 	for k, v := range caller.GetExtra() {
+		if strings.EqualFold(k, rbacregistryvalidation.WarrantExtraKey) {
+			// the lifecycle group authorizes the request, a warrant must not ride along
+			// the shard lowercases the key of an impersonated extra
+			continue
+		}
 		extra[k] = v
 	}
 	return rest.ImpersonationConfig{

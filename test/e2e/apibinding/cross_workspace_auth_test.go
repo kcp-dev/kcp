@@ -40,6 +40,7 @@ import (
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcptesting "github.com/kcp-dev/sdk/testing"
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
+	kcptestingserver "github.com/kcp-dev/sdk/testing/server"
 
 	"github.com/kcp-dev/kcp/config/helpers"
 	"github.com/kcp-dev/kcp/test/e2e/fixtures/authfixtures"
@@ -594,9 +595,12 @@ func TestScopedUser(t *testing.T) {
 // a per-workspace user.
 func TestUserWithWarrants(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, framework.SerialSuite)
 
-	server := kcptesting.SharedKcpServer(t)
+	server := kcptesting.PrivateKcpServer(t,
+		kcptesting.WithDefaultTokenAuthFile(t),
+		kcptestingserver.WithCustomArguments("--feature-gates=Warrants=true"),
+	)
 	baseWsPath, _ := kcptesting.NewWorkspaceFixture(t, server, logicalcluster.NewPath("root"), kcptesting.WithNamePrefix("apibinding-warrants"))
 
 	kcpConfig := server.BaseConfig(t)

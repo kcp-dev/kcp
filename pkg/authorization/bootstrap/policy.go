@@ -22,9 +22,11 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/apiserver/pkg/authentication/user"
 	rbacv1helpers "k8s.io/kubernetes/pkg/apis/rbac/v1"
 	rbacrest "k8s.io/kubernetes/pkg/registry/rbac/rest"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 	"k8s.io/kubernetes/plugin/pkg/auth/authorizer/rbac/bootstrappolicy"
 
 	"github.com/kcp-dev/sdk/apis/apis"
@@ -72,6 +74,13 @@ const (
 	// SystemKcpTerminatorGroupPrefix is the group prefix used by the terminating virtual
 	// workspace's content proxy. See SystemKcpInitializerGroupPrefix for semantics.
 	SystemKcpTerminatorGroupPrefix = "system:kcp:terminator:"
+	// SystemKcpAPIExportGroupPrefix is the group prefix used by the apiexport virtual workspace
+	// to mark a request as forwarded for the owner of an APIExport. Concrete groups are formed as
+	//   system:kcp:apiexport:<cluster-name>:<apiexport-name>
+	// Clients cannot self-assert these groups, see SystemKcpInitializerGroupPrefix.
+	// The shard's apiexport groups authorizer allows such a request if an APIBinding of the
+	// logical cluster provides the requested resource to the APIExport, and denies it otherwise.
+	SystemKcpAPIExportGroupPrefix = "system:kcp:apiexport:"
 )
 
 const (
@@ -86,9 +95,11 @@ const (
 // the initializing and terminating virtual-workspace content proxies to identify
 // the initializer or terminator a request is made for. The shard authorizes such
 // requests against the WorkspaceType's initializer/terminator permissions.
+// SystemKcpAPIExportGroupPrefix is injected by the apiexport virtual workspace.
 var ReservedGroupPrefixes = []string{
 	SystemKcpInitializerGroupPrefix,
 	SystemKcpTerminatorGroupPrefix,
+	SystemKcpAPIExportGroupPrefix,
 }
 
 // HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,
@@ -100,6 +111,21 @@ func HasReservedGroupPrefix(group string) bool {
 		}
 	}
 	return false
+}
+
+// ReservedExtraKey reports whether key is a kcp-reserved extra key that only
+// trusted kcp infrastructure may assert: any key containing "kcp.io" other
+// than scopes, warrants and the service account cluster name. Scopes only
+// narrow access, the other two are validated where they are accepted.
+// Keys are compared case-insensitively, as an extra key is lowercased when it
+// travels in an impersonation header.
+func ReservedExtraKey(key string) bool {
+	lower := strings.ToLower(key)
+	switch lower {
+	case rbacregistryvalidation.ScopeExtraKey, rbacregistryvalidation.WarrantExtraKey, serviceaccount.ClusterNameKey:
+		return false
+	}
+	return strings.Contains(lower, "kcp.io")
 }
 
 // ClusterRoleBindings return default rolebindings to the default roles.

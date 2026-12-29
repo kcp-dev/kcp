@@ -378,6 +378,9 @@ The extra field will contain the logical cluster _name_ (e.g. o43u2gh528rtfg721r
 
 ### Authorizer Order
 
+A user carrying a warrant is denied before any of these unless the `Warrants`
+feature gate is enabled, see [Warrants](#warrants).
+
 The authorizers are evaluated in five fixed groups:
 
 1. **Bypass**: These let e.g. system identities pass the authorization
@@ -387,7 +390,9 @@ The authorizers are evaluated in five fixed groups:
    first place, e.g. whether the logical cluster a request is made for
    exists.
 3. **Pre-grant**: Grants vital to kcp functionality, e.g. the permissions
-   a workspace type declares for its initializers and terminators.
+   a workspace type declares for its initializers and terminators, and
+   what an APIBinding provides to the owner of its APIExport through the
+   apiexport virtual workspace (group `system:kcp:apiexport:<cluster>:<name>`).
    They decide for the identities they are responsible for and have no
    opinion on all others.
    When a pre-grant allows a request the grant authorizers are skipped,
@@ -475,7 +480,8 @@ cluster.
 When impersonating a user in a logical cluster, the resulting user identity is
 scoped to the logical cluster the impersonation is happening in. Warrants (see
 next section) supplied through impersonation headers are scoped to that logical
-cluster as well, including nested warrants. A service account cluster name
+cluster as well, including nested warrants. A warrant may only carry the groups
+the impersonating user could impersonate directly. A service account cluster name
 (`authentication.kcp.io/cluster-name`) supplied through impersonation, directly
 or inside a warrant, must name that same logical cluster, because the global
 service account identity derived from it is not subject to scopes. Only members
@@ -486,6 +492,17 @@ cluster name.
 A scope mismatch does not invalidate the warrants (see next section) of a user.
 
 ### Warrants
+
+!!! warning
+    Warrants are disabled by default. Every request and `SubjectAccessReview` of a user
+    carrying a warrant is denied, whoever attached it, unless the `Warrants` feature gate
+    is enabled on each shard:
+
+    ```bash
+    kcp start --feature-gates=Warrants=true
+    ```
+
+    kcp itself does not use warrants.
 
 Warrants are a way to grant extra access to a user. It can be limited by the scope of a logical cluster.
 A warrant is attached by adding a `authorization.kcp.io/warrant` extra field to the user identity

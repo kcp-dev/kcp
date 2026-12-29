@@ -102,21 +102,7 @@ func (a *workspaceContentAuthorizer) Authorize(ctx context.Context, attr authori
 		return authorizer.DecisionNoOpinion, "error getting LogicalCluster", err
 	}
 
-	switch logicalCluster.Status.Phase {
-	case corev1alpha1.LogicalClusterPhaseInitializing,
-		corev1alpha1.LogicalClusterPhaseReady,
-		// Inactive: WithBlockInactiveLogicalClusters denies content access at the HTTP filter
-		// layer while permitting /openapi and the LogicalCluster resource itself, so the cluster
-		// can be reactivated. The authorizer must not also deny based on phase, otherwise the
-		// LC GET/UPDATE used to clear the inactive annotation is rejected.
-		corev1alpha1.LogicalClusterPhaseInactive,
-		// Terminating: registered terminator controllers are running and need to clean up content.
-		// Deleting: terminators are done; standard kube finalization (GC, namespace deletion,
-		// finalizer removal) still needs content access until the LogicalCluster object is gone.
-		corev1alpha1.LogicalClusterPhaseTerminating,
-		corev1alpha1.LogicalClusterPhaseDeleting:
-		// allowed
-	default: // Scheduling, Unavailable, Unknown, or any future phases are not allowed to access workspace content
+	if !contentAccessible(logicalCluster.Status.Phase) {
 		return authorizer.DecisionNoOpinion, fmt.Sprintf("not permitted due to phase %q", logicalCluster.Status.Phase), nil
 	}
 
@@ -156,6 +142,27 @@ func (a *workspaceContentAuthorizer) Authorize(ctx context.Context, attr authori
 			return dec, "no verb=access permission on /", nil
 		}
 		return DelegateAuthorization("user logical cluster access", a.delegate).Authorize(ctx, attr)
+	}
+}
+
+// contentAccessible reports whether the content of a logical cluster in phase may be accessed.
+func contentAccessible(phase corev1alpha1.LogicalClusterPhaseType) bool {
+	switch phase {
+	case corev1alpha1.LogicalClusterPhaseInitializing,
+		corev1alpha1.LogicalClusterPhaseReady,
+		// Inactive: WithBlockInactiveLogicalClusters denies content access at the HTTP filter
+		// layer while permitting /openapi and the LogicalCluster resource itself, so the cluster
+		// can be reactivated. The authorizer must not also deny based on phase, otherwise the
+		// LC GET/UPDATE used to clear the inactive annotation is rejected.
+		corev1alpha1.LogicalClusterPhaseInactive,
+		// Terminating: registered terminator controllers are running and need to clean up content.
+		// Deleting: terminators are done; standard kube finalization (GC, namespace deletion,
+		// finalizer removal) still needs content access until the LogicalCluster object is gone.
+		corev1alpha1.LogicalClusterPhaseTerminating,
+		corev1alpha1.LogicalClusterPhaseDeleting:
+		return true
+	default: // Scheduling, Unavailable, Unknown, or any future phases are not allowed to access workspace content
+		return false
 	}
 }
 

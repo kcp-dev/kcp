@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -38,11 +39,13 @@ import (
 
 	kcpkubernetesinformers "github.com/kcp-dev/client-go/informers"
 	"github.com/kcp-dev/logicalcluster/v3"
+	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
 	authz "github.com/kcp-dev/kcp/pkg/authorization"
+	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 )
 
@@ -179,7 +182,9 @@ func (s *Authorization) AddFlags(fs *pflag.FlagSet) {
 }
 
 func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Config, kubeInformers, globalKubeInformers kcpkubernetesinformers.SharedInformerFactory, kcpInformers, globalKcpInformers kcpinformers.SharedInformerFactory) error {
-	// authorizers are sorted into five distinct groups:
+	// authorizers are sorted into five distinct groups, behind the
+	// warrants gate that denies every user carrying a warrant unless
+	// the Warrants feature gate is enabled:
 	// 1. bypass: These _must_ be consulted first and if they Allow
 	//       access MUST be allowed, as they e.g. let system identities
 	//       bypass authorization checks.
@@ -223,6 +228,27 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		}
 		return obj, nil
 	}
+
+	getAPIBindings := func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+		return kcpInformers.Apis().V1alpha2().APIBindings().Lister().Cluster(cluster).List(labels.Everything())
+	}
+
+	// APIExports of other shards are only visible through the global informers
+	localAPIExportLister := kcpInformers.Apis().V1alpha2().APIExports().Lister()
+	globalAPIExportLister := globalKcpInformers.Apis().V1alpha2().APIExports().Lister()
+	getAPIExport := func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error) {
+		obj, err := localAPIExportLister.Cluster(cluster).Get(name)
+		if errors.IsNotFound(err) {
+			return globalAPIExportLister.Cluster(cluster).Get(name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return obj, nil
+	}
+
+	// Warrants are denied for everybody unless enabled, before anything can allow.
+	warrantsGate := authz.NewDecorator("gate-warrants", authz.NewWarrantsGateAuthorizer(kcpfeatures.DefaultFeatureGate.Enabled(kcpfeatures.Warrants))).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
 	// Always allow groups and paths must run before other checks.
 	// Otherwise a webhook could deny access to e.g. health endpoints.
@@ -274,6 +300,12 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 		{
 			AuthorizerName: "pregrant-lifecycle",
 			Authorizer:     authz.NewDecorator("pregrant-lifecycle", authz.NewLifecycleGroupsAuthorizer(getLogicalCluster, getWorkspaceType)).AddAuditLogging().AddAnonymization().AddReasonAnnotation(),
+		},
+		// The owner of an APIExport acts through the apiexport virtual workspace according to
+		// what the APIBindings of the logical cluster provide to the APIExport.
+		{
+			AuthorizerName: "pregrant-apiexport",
+			Authorizer:     authz.NewDecorator("pregrant-apiexport", authz.NewAPIExportGroupsAuthorizer(getLogicalCluster, getAPIBindings, getAPIExport)).AddAuditLogging().AddAnonymization().AddReasonAnnotation(),
 		},
 	}
 
@@ -406,6 +438,13 @@ func (s *Authorization) ApplyTo(ctx context.Context, config *genericapiserver.Co
 	})
 
 	config.Authorization.Authorizer = authorizer.AuthorizerFunc(func(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+		// check warrants, the allow groups must not carry them either
+		if dec, reason, err := warrantsGate.Authorize(ctx, attr); err != nil {
+			return authorizer.DecisionNoOpinion, reason, err
+		} else if dec == authorizer.DecisionDeny {
+			return dec, reason, nil
+		}
+
 		// check allow groups/paths
 		if dec, reason, err := bypassAuth.Authorize(ctx, attr); err != nil {
 			return authorizer.DecisionNoOpinion, "", err
