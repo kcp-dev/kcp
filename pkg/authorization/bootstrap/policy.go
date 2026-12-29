@@ -17,12 +17,16 @@ limitations under the License.
 package bootstrap
 
 import (
+	"strings"
+
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/apiserver/pkg/authentication/user"
 	rbacv1helpers "k8s.io/kubernetes/pkg/apis/rbac/v1"
 	rbacrest "k8s.io/kubernetes/pkg/registry/rbac/rest"
+	rbacregistryvalidation "k8s.io/kubernetes/pkg/registry/rbac/validation"
 	"k8s.io/kubernetes/plugin/pkg/auth/authorizer/rbac/bootstrappolicy"
 
 	"github.com/kcp-dev/sdk/apis/apis"
@@ -75,6 +79,43 @@ const (
 	// Users should not be added to this group.
 	SystemMastersGroup = user.SystemPrivilegedGroup
 )
+
+// ReservedGroupPrefixes are group-name prefixes reserved for synthetic groups
+// that only trusted kcp infrastructure may assert — today the lifecycle groups
+// (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix) injected by
+// the initializing and terminating virtual-workspace content proxies after they
+// have evaluated a request against a WorkspaceType's initializer/terminator
+// permissions.
+var ReservedGroupPrefixes = []string{
+	SystemKcpInitializerGroupPrefix,
+	SystemKcpTerminatorGroupPrefix,
+}
+
+// HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,
+// i.e. it is a synthetic group that only trusted infrastructure may assert.
+func HasReservedGroupPrefix(group string) bool {
+	for _, prefix := range ReservedGroupPrefixes {
+		if strings.HasPrefix(group, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReservedExtraKey reports whether key is a kcp-reserved extra key that only
+// trusted kcp infrastructure may assert: any key containing "kcp.io" other
+// than scopes, warrants and the service account cluster name. Scopes only
+// narrow access, the other two are validated where they are accepted.
+// Keys are compared case-insensitively, as an extra key is lowercased when it
+// travels in an impersonation header.
+func ReservedExtraKey(key string) bool {
+	lower := strings.ToLower(key)
+	switch lower {
+	case rbacregistryvalidation.ScopeExtraKey, rbacregistryvalidation.WarrantExtraKey, serviceaccount.ClusterNameKey:
+		return false
+	}
+	return strings.Contains(lower, "kcp.io")
+}
 
 // ClusterRoleBindings return default rolebindings to the default roles.
 func clusterRoleBindings() []rbacv1.ClusterRoleBinding {
