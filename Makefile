@@ -250,6 +250,7 @@ codegen: $(KCP_APIGEN_GEN) client-go-codegen code-generator-codegen crds ## Gene
 	go mod download
 	./hack/update-codegen-clients.sh
 	./hack/gen-patch-defaultrestmapper.sh
+	go generate ./pkg/reservedapis/...
 	$(MAKE) imports
 .PHONY: codegen
 
