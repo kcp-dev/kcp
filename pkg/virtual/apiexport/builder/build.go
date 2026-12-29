@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	apiuser "k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -38,6 +39,7 @@ import (
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
+	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
@@ -159,8 +161,19 @@ func BuildVirtualWorkspace(
 
 					var wrapper forwardingregistry.StorageWrapper
 					if len(optionalLabelRequirements) > 0 {
-						wrapper = forwardingregistry.WithLabelSelector(func(_ context.Context) labels.Requirements {
-							return optionalLabelRequirements
+						wildcardRequirements, err := readableRequirements(optionalLabelRequirements)
+						if err != nil {
+							cancelFn()
+							return nil, err
+						}
+						wrapper = forwardingregistry.WithLabelSelector(func(ctx context.Context) labels.Requirements {
+							if cluster := genericapirequest.ClusterFrom(ctx); cluster == nil || !cluster.Wildcard {
+								return optionalLabelRequirements
+							}
+							if info, ok := genericapirequest.RequestInfoFrom(ctx); ok && info.Verb == "watch" {
+								return wildcardRequirements.watch
+							}
+							return wildcardRequirements.list
 						})
 					}
 
@@ -234,6 +247,32 @@ func BuildVirtualWorkspace(
 	return []rootapiserver.NamedVirtualWorkspace{
 		{Name: VirtualWorkspaceName, Patterns: []string{pathPattern(rootPathPrefix)}, VirtualWorkspace: boundOrClaimedWorkspaceContent},
 	}, nil
+}
+
+type wildcardRequirements struct {
+	list, watch labels.Requirements
+}
+
+// readableRequirements returns the claim label requirements narrowed to objects which may be listed or watched.
+// The authorizer checks the verbs of a claim in the workspace of the request, which wildcard requests do not name.
+func readableRequirements(claimed labels.Requirements) (*wildcardRequirements, error) {
+	result := &wildcardRequirements{
+		list:  slices.Clone(claimed),
+		watch: slices.Clone(claimed),
+	}
+	for _, requirement := range claimed {
+		noList, err := labels.NewRequirement(permissionclaims.ToNoListLabelKey(requirement.Key()), selection.DoesNotExist, nil)
+		if err != nil {
+			return nil, fmt.Errorf("creating list requirement: %w", err)
+		}
+		noWatch, err := labels.NewRequirement(permissionclaims.ToNoWatchLabelKey(requirement.Key()), selection.DoesNotExist, nil)
+		if err != nil {
+			return nil, fmt.Errorf("creating watch requirement: %w", err)
+		}
+		result.list = append(result.list, *noList)
+		result.watch = append(result.watch, *noWatch)
+	}
+	return result, nil
 }
 
 // resolveRootPath keys the API domain by <apiexport cluster>/<apiexport name>.
