@@ -39,7 +39,7 @@ import (
 
 func TestWorkspaceForbiddenOrNonExistentWSTShowsAsForbidden(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, "control-plane")
 
 	server := kcptesting.SharedKcpServer(t)
 	cfg := server.BaseConfig(t)

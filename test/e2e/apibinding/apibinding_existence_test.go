@@ -42,7 +42,7 @@ import (
 // A user must not be able to tell an APIExport they may not bind from one that does not exist.
 func TestAPIBindingDoesNotTellWhetherAnAPIExportExists(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, "control-plane")
 
 	server := kcptesting.SharedKcpServer(t)
 	cfg := server.BaseConfig(t)

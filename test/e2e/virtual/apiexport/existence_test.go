@@ -43,7 +43,7 @@ import (
 
 func TestAPIExportVWRespondsUniformlyForBadRequests(t *testing.T) {
 	t.Parallel()
-	framework.Suite(t, framework.ParallelSuite)
+	framework.Suite(t, "control-plane")
 
 	server := kcptesting.SharedKcpServer(t)
 	cfg := server.BaseConfig(t)
@@ -75,7 +75,7 @@ func TestAPIExportVWRespondsUniformlyForBadRequests(t *testing.T) {
 		if err != nil {
 			return false, err.Error()
 		}
-		raw, found, err := framework.VirtualWorkspaceURL(t.Context(), cfg, consumer, framework.ExportVirtualWorkspaceURLs(slice))
+		raw, found, err := framework.VirtualWorkspaceURL(t.Context(), kcpClient, consumer, framework.ExportVirtualWorkspaceURLs(slice))
 		if err != nil || !found {
 			return false, fmt.Sprintf("waiting for the virtual workspace URL: %v", err)
 		}
