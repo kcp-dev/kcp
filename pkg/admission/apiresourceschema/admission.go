@@ -23,9 +23,12 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
 
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
+
+	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 )
 
 const (
@@ -61,6 +64,10 @@ func (o *apiResourceSchemaValidation) Validate(ctx context.Context, a admission.
 	schema := &apisv1alpha1.APIResourceSchema{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, schema); err != nil {
 		return fmt.Errorf("failed to convert unstructured to APIResourceSchema: %w", err)
+	}
+
+	if err := helpers.ValidateRootOnlyGroup(ctx, schema.Spec.Group); err != nil {
+		return admission.NewForbidden(a, field.Forbidden(field.NewPath("spec", "group"), err.Error()))
 	}
 
 	// first all steps where we need no lister

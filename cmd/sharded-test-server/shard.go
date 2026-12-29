@@ -31,6 +31,8 @@ import (
 	"github.com/kcp-dev/sdk/testing/third_party/library-go/crypto"
 
 	shard "github.com/kcp-dev/kcp/cmd/test-server/kcp"
+	"github.com/kcp-dev/kcp/pkg/authorization/bootstrap"
+	"github.com/kcp-dev/kcp/pkg/endpointslice"
 )
 
 func newShard(ctx context.Context, n int, args []string, standaloneVW bool, servingCA *crypto.CA, hostIP string, logDirPath, workDirPath, cacheServerConfigPath string, clientCA *crypto.CA, externalEtcdServers string) (*shard.Shard, error) {
@@ -64,6 +66,18 @@ func newShard(ctx context.Context, n int, args []string, standaloneVW bool, serv
 	_, err = clientCA.MakeClientCertificate(shardClientCert, shardClientCertKey, shardUser, 365)
 	if err != nil {
 		fmt.Printf("failed to create shard client cert: %v\n", err)
+		os.Exit(1)
+	}
+
+	// What the shard presents at the endpoint of a virtual resource: a client certificate of
+	// an identity that is allowed nothing but to forward, unlike the one above. It is issued
+	// by the client CA, so every shard and virtual workspace server knows it.
+	forwarderClientCert := filepath.Join(shardDir, "virtual-resource-forwarder.crt")
+	forwarderClientCertKey := filepath.Join(shardDir, "virtual-resource-forwarder.key")
+	forwarderUser := &user.DefaultInfo{Name: endpointslice.ForwarderUserName, Groups: []string{bootstrap.SystemKcpVirtualResourceForwarderGroup}}
+	_, err = clientCA.MakeClientCertificate(forwarderClientCert, forwarderClientCertKey, forwarderUser, 365)
+	if err != nil {
+		fmt.Printf("failed to create virtual resource forwarder client cert: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -120,6 +134,8 @@ func newShard(ctx context.Context, n int, args []string, standaloneVW bool, serv
 		fmt.Sprintf("--shard-client-cert-file=%s", shardClientCert),
 		fmt.Sprintf("--shard-client-key-file=%s", shardClientCertKey),
 		fmt.Sprintf("--shard-virtual-workspace-ca-file=%s", filepath.Join(kcpDir, "serving-ca.crt")),
+		fmt.Sprintf("--virtual-resource-endpoint-client-cert-file=%s", forwarderClientCert),
+		fmt.Sprintf("--virtual-resource-endpoint-client-key-file=%s", forwarderClientCertKey),
 		fmt.Sprintf("--mount-proxy-client-cert-file=%s", filepath.Join(kcpDir, "mounts-proxy.crt")),
 		fmt.Sprintf("--mount-proxy-client-key-file=%s", filepath.Join(kcpDir, "mounts-proxy.key")),
 		fmt.Sprintf("--mount-proxy-server-ca-file=%s", filepath.Join(kcpDir, "serving-ca.crt")),
