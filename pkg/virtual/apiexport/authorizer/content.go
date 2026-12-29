@@ -85,6 +85,8 @@ func (a *apiExportsContentAuthorizer) Authorize(ctx context.Context, attr author
 		return a.delegate.Authorize(ctx, attr)
 	}
 
-	return dec, fmt.Sprintf("API export: %q, workspace: %q RBAC decision: %v",
+	// Always deny: the shard has no opinion for a logical cluster that exists and denies for one that does not,
+	// which reaches the user as a different message.
+	return authorizer.DecisionDeny, fmt.Sprintf("API export: %q, workspace: %q RBAC decision: %v",
 		apiExportName, apiExportCluster, reason), nil
 }
