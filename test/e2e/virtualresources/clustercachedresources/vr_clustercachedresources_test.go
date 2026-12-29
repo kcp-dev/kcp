@@ -29,8 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionshelpers "k8s.io/apiextensions-apiserver/pkg/apihelpers"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -42,6 +44,7 @@ import (
 
 	kcpapiextensionsclientset "github.com/kcp-dev/client-go/apiextensions/client"
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
+	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
@@ -420,6 +423,85 @@ func TestClusterCachedResources(t *testing.T) {
 			verifyListAndGet(t, ctx, cfg, consumerCluster, resourceName, objName, expected)
 		}
 	}
+
+	// A consumer reads the resource it binds with what it may do in its own
+	// workspace, and needs no permissions in the provider workspace for it.
+	t.Log("Verify that a consumer without permissions in the provider workspace can read sheriffs")
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	framework.AdmitWorkspaceAccess(ctx, t, kubeClusterClient, consumer1Path, []string{"user-1"}, nil, false)
+	_, err = kubeClusterClient.Cluster(consumer1Path).RbacV1().ClusterRoles().Create(ctx, &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "sheriff-reader",
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{wildwestv1alpha1.SchemeGroupVersion.Group},
+			Resources: []string{"sheriffs"},
+			Verbs:     []string{"get", "list", "watch"},
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = kubeClusterClient.Cluster(consumer1Path).RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "sheriff-reader",
+		},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     "sheriff-reader",
+		},
+		Subjects: []rbacv1.Subject{{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "User",
+			Name:     "user-1",
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	consumerCfg := framework.StaticTokenUserConfig("user-1", cfg)
+	consumerDynClusterClient, err := kcpdynamic.NewForConfig(consumerCfg)
+	require.NoError(t, err)
+	consumerKcpClusterClient, err := kcpclientset.NewForConfig(consumerCfg)
+	require.NoError(t, err)
+	consumerSheriffs := consumerDynClusterClient.Cluster(consumer1Path).Resource(wildwestv1alpha1.SchemeGroupVersion.WithResource("sheriffs"))
+
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		list, err := consumerSheriffs.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, fmt.Sprintf("failed to list sheriffs as the consumer: %v", err)
+		}
+		return len(list.Items) == 1 && list.Items[0].GetName() == "sheriffs-1", fmt.Sprintf("expected sheriffs-1, got %d sheriffs", len(list.Items))
+	}, wait.ForeverTestTimeout, time.Second, "waiting for the consumer to list sheriffs")
+	_, err = consumerSheriffs.Get(ctx, "sheriffs-1", metav1.GetOptions{})
+	require.NoError(t, err, "the consumer should get a sheriff")
+	consumerWatch, err := consumerSheriffs.Watch(ctx, metav1.ListOptions{})
+	require.NoError(t, err, "the consumer should watch sheriffs")
+	consumerWatch.Stop()
+	resourceList, err := consumerKcpClusterClient.Cluster(consumer1Path).Discovery().ServerResourcesForGroupVersion(wildwestv1alpha1.SchemeGroupVersion.String())
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(resourceList.APIResources, func(e metav1.APIResource) bool {
+		return e.Name == "sheriffs"
+	}), "the consumer should discover sheriffs")
+
+	t.Log("Verify that the consumer cannot read sheriffs from the provider's virtual workspace itself")
+	endpointSlice, err := kcpClusterClient.Cluster(providerPath).CacheV1alpha1().ClusterCachedResourceEndpointSlices().Get(ctx, "sheriffs.wildwest.dev", metav1.GetOptions{})
+	require.NoError(t, err)
+	replicationURL, found, err := framework.VirtualWorkspaceURL(ctx, cfg, consumer1WS, framework.ReplicationVirtualWorkspaceURLs(endpointSlice))
+	require.NoError(t, err)
+	require.True(t, found, "no replication virtual workspace URL for the shard of %q", consumer1Path)
+	directCfg := rest.CopyConfig(consumerCfg)
+	directCfg.Host = replicationURL
+	directDynClusterClient, err := kcpdynamic.NewForConfig(directCfg)
+	require.NoError(t, err)
+	_, err = directDynClusterClient.Cluster(logicalcluster.NewPath(consumer1WS.Spec.Cluster)).Resource(wildwestv1alpha1.SchemeGroupVersion.WithResource("sheriffs")).List(ctx, metav1.ListOptions{})
+	require.True(t, apierrors.IsForbidden(err), "expected the consumer to be forbidden in the virtual workspace, got: %v", err)
+	// The same request as an admin of the provider workspace works, so the refusal is about the consumer.
+	adminDirectCfg := rest.CopyConfig(cfg)
+	adminDirectCfg.Host = replicationURL
+	adminDirectDynClusterClient, err := kcpdynamic.NewForConfig(adminDirectCfg)
+	require.NoError(t, err)
+	_, err = adminDirectDynClusterClient.Cluster(logicalcluster.NewPath(consumer1WS.Spec.Cluster)).Resource(wildwestv1alpha1.SchemeGroupVersion.WithResource("sheriffs")).List(ctx, metav1.ListOptions{})
+	require.NoError(t, err, "an admin of the provider workspace should list sheriffs in the virtual workspace")
 
 	// Verify that APIBinding's conflict checker blocks creating Sheriff CRD in consumer1WS.
 	t.Log("Creating a CRD with conflicting name, it should NOT be accepted")
