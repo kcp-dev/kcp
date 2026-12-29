@@ -45,6 +45,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,7 +105,7 @@ var (
 // server of its own, and a consumer whose users read that resource through
 // kcp.
 //
-//nolint:paralleltest // the subtests move one endpoint from plain http to TLS and read what it saw, in order.
+//nolint:paralleltest // the subtests move one endpoint between servers and read what they saw, in order.
 func TestExternalVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	framework.Suite(t, "control-plane")
@@ -140,7 +141,8 @@ func TestExternalVirtualWorkspace(t *testing.T) {
 
 	//
 	// The provider's server. It serves over plain http and over TLS; which
-	// one kcp reaches is what the endpoint slice says.
+	// one kcp is sent to is what the endpoint slice says. kcp only forwards
+	// over TLS: a request names its caller.
 	//
 
 	external := &externalVirtualWorkspace{t: t, pki: pki}
@@ -196,7 +198,7 @@ func TestExternalVirtualWorkspace(t *testing.T) {
 			return true, ""
 		}, wait.ForeverTestTimeout, 100*time.Millisecond, "pointing the endpoint slice at %s", url)
 	}
-	pointAt(plain.URL)
+	pointAt(secure.URL)
 
 	gr := metav1.GroupResource{Group: wildwestv1alpha1.SchemeGroupVersion.Group, Resource: cowboysResource}
 	cowboysSchema, err := apisv1alpha1.CRDToAPIResourceSchema(wildwest.CRD(t, gr), "today")
@@ -376,17 +378,16 @@ func TestExternalVirtualWorkspace(t *testing.T) {
 	}
 
 	t.Run("a request reaches the provider's server with who it is from", func(t *testing.T) {
-		seen := listed(false)
+		seen := listed(true)
 		require.Equal(t, consumerCluster.String(), seen.cluster, "the request is for the consumer's logical cluster")
 		require.Equal(t, "user-1", seen.header.Get("X-Remote-User"), "the shard names the caller")
 		require.Contains(t, seen.header.Values("X-Remote-Group"), "system:authenticated")
 	})
 
 	t.Run("nothing that authenticates to kcp is sent to the provider's server", func(t *testing.T) {
-		// Over plain http, where anything sent is readable by whoever
-		// answers at the address the provider wrote: discovery and the
-		// request alike.
-		listed(false)
+		// Whoever answers at the address the provider wrote reads what is
+		// sent there: discovery and the request alike.
+		listed(true)
 		seen := external.requests()
 		require.NotEmpty(t, seen)
 		for _, request := range seen {
@@ -417,6 +418,69 @@ func TestExternalVirtualWorkspace(t *testing.T) {
 		}, wait.ForeverTestTimeout, 500*time.Millisecond, "waiting for the provider to refuse user-2")
 		require.GreaterOrEqual(t, external.reviewed("user-1"), 1, "the provider asked kcp about user-1")
 		require.GreaterOrEqual(t, external.reviewed("user-2"), 1, "the provider asked kcp about user-2")
+	})
+
+	discoverAs := func(user string) {
+		client, err := kcpclientset.NewForConfig(framework.StaticTokenUserConfig(user, cfg))
+		require.NoError(t, err)
+		// What is asked of the provider's server is what matters, not the answer.
+		_, _ = client.Cluster(consumerPath).Discovery().ServerResourcesForGroupVersion(wildwestv1alpha1.SchemeGroupVersion.String())
+	}
+	// refused waits until kcp refuses to forward to the endpoint, and fails
+	// when anything is sent to the provider's server afterwards.
+	refused := func() {
+		t.Helper()
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := listAs("user-1")
+			return apierrors.IsInternalError(err), fmt.Sprintf("want the forward to be refused, got: %v", err)
+		}, wait.ForeverTestTimeout, 500*time.Millisecond, "waiting for kcp to refuse the endpoint")
+		external.forget()
+		_, err := listAs("user-1")
+		require.True(t, apierrors.IsInternalError(err), "want the forward to be refused, got: %v", err)
+		discoverAs("user-1")
+		require.Empty(t, external.requests(), "nothing is sent to an endpoint kcp refuses")
+	}
+
+	t.Run("an endpoint that is not https is refused", func(t *testing.T) {
+		// A request names its caller, which is not for whoever listens in.
+		pointAt(plain.URL)
+		refused()
+	})
+
+	t.Run("an endpoint with a query is refused", func(t *testing.T) {
+		// The cluster a request is for is appended to the endpoint. After
+		// a "?" it was a query, and the provider's server was asked for a
+		// path of no cluster.
+		pointAt(secure.URL)
+		listed(true)
+		pointAt(secure.URL + "?")
+		refused()
+	})
+
+	t.Run("a redirect of the endpoint is not followed for discovery", func(t *testing.T) {
+		// kcp validated the endpoint, not where it sends kcp next.
+		var redirected atomic.Int32
+		redirector := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirected.Add(1)
+			http.Redirect(w, r, secure.URL+r.URL.Path, http.StatusTemporaryRedirect)
+		}))
+		redirector.TLS = &tls.Config{
+			Certificates: []tls.Certificate{pki.serving},
+			MinVersion:   tls.VersionTLS12,
+		}
+		redirector.StartTLS()
+		t.Cleanup(redirector.Close)
+
+		pointAt(secure.URL)
+		listed(true)
+		pointAt(redirector.URL)
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			external.forget()
+			redirected.Store(0)
+			discoverAs("user-1")
+			return redirected.Load() > 0, "the redirecting server was not asked yet"
+		}, wait.ForeverTestTimeout, 500*time.Millisecond, "waiting for discovery to reach the redirecting server")
+		require.Empty(t, external.requests(), "kcp does not follow the redirect")
 	})
 }
 

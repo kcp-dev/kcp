@@ -485,7 +485,8 @@ func TestContentAuthorizerForwarder(t *testing.T) {
 		Name:   "system:kcp:virtual-resource-forwarder",
 		Groups: []string{bootstrap.SystemKcpVirtualResourceForwarderGroup, user.AllAuthenticated},
 	}
-	newAuthorizer := func(bound bool) contentAuthorizer {
+	// boundExportPath is the export the caller's workspace binds the resource from, none if empty.
+	newAuthorizer := func(boundExportPath string) contentAuthorizer {
 		return contentAuthorizer{
 			getClusterCachedResourceEndpointSlice: func(cluster logicalcluster.Name, name string) (*cachev1alpha1.ClusterCachedResourceEndpointSlice, error) {
 				return &cachev1alpha1.ClusterCachedResourceEndpointSlice{
@@ -497,6 +498,10 @@ func TestContentAuthorizerForwarder(t *testing.T) {
 			},
 			getAPIExportByPath: func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error) {
 				return &apisv1alpha2.APIExport{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        name,
+						Annotations: map[string]string{logicalcluster.AnnotationKey: path.String()},
+					},
 					Spec: apisv1alpha2.APIExportSpec{Resources: []apisv1alpha2.ResourceSchema{{
 						Group: "group",
 						Name:  "resource",
@@ -512,13 +517,22 @@ func TestContentAuthorizerForwarder(t *testing.T) {
 			},
 			getLogicalCluster: func(clusterName logicalcluster.Name) (*corev1alpha1.LogicalCluster, error) {
 				lc := &corev1alpha1.LogicalCluster{}
-				if bound {
+				if boundExportPath != "" {
 					lc.Annotations = map[string]string{apibinding.ResourceBindingsAnnotationKey: `{"resource.group": {"n": "apibinding-1"}}`}
 				}
 				return lc, nil
 			},
 			getAPIBinding: func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIBinding, error) {
-				return &apisv1alpha2.APIBinding{}, nil
+				return &apisv1alpha2.APIBinding{
+					Spec: apisv1alpha2.APIBindingSpec{
+						Reference: apisv1alpha2.BindingReference{
+							Export: &apisv1alpha2.ExportBindingReference{
+								Path: boundExportPath,
+								Name: "apiexport-1",
+							},
+						},
+					},
+				}, nil
 			},
 			// The forwarder holds no apiexports/content, and is not asked for it.
 			newDelegatedAuthorizer: func(cluster logicalcluster.Name) (authorizer.Authorizer, error) {
@@ -534,7 +548,7 @@ func TestContentAuthorizerForwarder(t *testing.T) {
 		return authorizer.AttributesRecord{Verb: verb, User: u, APIGroup: "group", APIVersion: "v1", Resource: "resources", ResourceRequest: true}
 	}
 
-	a := newAuthorizer(true)
+	a := newAuthorizer("root:provider")
 	dec, _, err := a.Authorize(ctx, attr("list", forwarder))
 	require.NoError(t, err)
 	require.Equal(t, authorizer.DecisionAllow, dec, "the workspace is bound to the export")
@@ -547,8 +561,15 @@ func TestContentAuthorizerForwarder(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, authorizer.DecisionDeny, dec, "the virtual workspace is read-only to everybody")
 
-	a = newAuthorizer(false)
+	a = newAuthorizer("")
 	dec, _, err = a.Authorize(ctx, attr("list", forwarder))
 	require.NoError(t, err)
 	require.Equal(t, authorizer.DecisionDeny, dec, "the workspace is not bound to the export")
+
+	// A workspace that binds a resource of the same name from an export of its
+	// own passed for one that binds this export.
+	a = newAuthorizer("root:other")
+	dec, _, err = a.Authorize(ctx, attr("list", forwarder))
+	require.NoError(t, err)
+	require.Equal(t, authorizer.DecisionDeny, dec, "the workspace binds the resource from another export")
 }
