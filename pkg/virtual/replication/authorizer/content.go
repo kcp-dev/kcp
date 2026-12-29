@@ -39,6 +39,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
+	"github.com/kcp-dev/kcp/pkg/virtual/replication"
 	"github.com/kcp-dev/kcp/pkg/virtual/replication/apidomainkey"
 )
 
@@ -131,12 +132,8 @@ func (a *contentAuthorizer) Authorize(ctx context.Context, attr authorizer.Attri
 
 		// Find the GR from the export's resource entry that references this endpoint slice.
 		var wrappedGR schema.GroupResource
-		for _, res := range export.Spec.Resources {
-			if res.Storage.Virtual != nil &&
-				res.Storage.Virtual.Reference.Name == slice.Name {
-				wrappedGR = schema.GroupResource{Group: res.Group, Resource: res.Name}
-				break
-			}
+		if res := replication.ResourceSchemaFor(export, slice); res != nil {
+			wrappedGR = schema.GroupResource{Group: res.Group, Resource: res.Name}
 		}
 
 		var binding *apisv1alpha2.APIBinding
