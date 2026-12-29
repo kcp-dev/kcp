@@ -46,6 +46,7 @@ import (
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
 
 	rootphase0 "github.com/kcp-dev/kcp/config/root-phase0"
+	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 	"github.com/kcp-dev/kcp/test/e2e/framework"
 )
 
@@ -182,11 +183,21 @@ func TestAPIExportReservedAPIs(t *testing.T) {
 				}
 				reserved.Insert(gr)
 
+				// a group kcp keeps to root is refused by its group, before the API is looked at
+				requireRefused := requireReserved
+				if helpers.IsRootOnlyGroup(gr.Group) {
+					requireRefused = func(t *testing.T, err error, msgAndArgs ...any) {
+						t.Helper()
+						require.True(t, apierrors.IsForbidden(err), "expected Forbidden, got: %v", err)
+						require.Contains(t, err.Error(), "is a reserved group", msgAndArgs...)
+					}
+				}
+
 				sch := newSchema(gr.Group, gr.Resource, resource.Kind)
 				_, err = providerClient.Cluster(providerPath).ApisV1alpha1().APIResourceSchemas().Create(t.Context(), sch, metav1.CreateOptions{})
-				requireReserved(t, err, "APIResourceSchema for %s", gr)
+				requireRefused(t, err, "APIResourceSchema for %s", gr)
 				_, err = providerClient.Cluster(providerPath).ApisV1alpha2().APIExports().Create(t.Context(), newExport(gr.Resource, sch), metav1.CreateOptions{})
-				requireReserved(t, err, "APIExport for %s", gr)
+				requireRefused(t, err, "APIExport for %s", gr)
 			}
 		}
 
