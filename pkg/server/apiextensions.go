@@ -263,11 +263,17 @@ func (c *apiBindingAwareCRDLister) Get(ctx context.Context, name string) (*apiex
 	}
 
 	partialMetadataRequest := kcpfilters.IsPartialMetadataRequest(ctx)
+	identity := kcpfilters.IdentityFromContext(ctx)
+
+	// A system CRD doesn't have an identity, so if a system CRD was
+	// found that has an identity its an error.
+	if crd != nil && identity != "" {
+		return nil, apierrors.NewNotFound(apiextensionsv1.Resource("customresourcedefinitions"), name)
+	}
 
 	if crd == nil {
 		// Not a system CRD, so check in priority order: identity, wildcard, "normal" single cluster
 
-		identity := kcpfilters.IdentityFromContext(ctx)
 		if clusterName == "*" && identity != "" {
 			// Priority 2: APIBinding CRD
 			crd, err = c.getForIdentityWildcard(ctx, name, identity)
