@@ -117,6 +117,25 @@ func WithVirtualWorkspacesProxy(apiHandler http.Handler, shardVirtualWorkspaceUR
 	}
 }
 
+// rejectResourceIdentity fails resource requests carrying an APIExport identity.
+// The built-in APIs it guards are not stored per identity.
+func rejectResourceIdentity(req *restful.Request, res *restful.Response, chain *restful.FilterChain) {
+	ctx := req.Request.Context()
+	identity := kcpfilters.IdentityFromContext(ctx)
+	if identity == "" {
+		chain.ProcessFilter(req, res)
+		return
+	}
+
+	gv := schema.GroupVersion{}
+	gr := schema.GroupResource{}
+	if requestInfo, ok := request.RequestInfoFrom(ctx); ok {
+		gv = schema.GroupVersion{Group: requestInfo.APIGroup, Version: requestInfo.APIVersion}
+		gr = schema.GroupResource{Group: requestInfo.APIGroup, Resource: requestInfo.Resource + ":" + identity}
+	}
+	responsewriters.ErrorNegotiated(apierrors.NewNotFound(gr, ""), errorCodecs, gv, res.ResponseWriter, req.Request)
+}
+
 func mergeCRDsIntoCoreGroup(crdLister kcp.ClusterAwareCRDClusterLister, crdHandler, coreHandler func(res http.ResponseWriter, req *http.Request)) restful.FilterFunction {
 	return func(req *restful.Request, res *restful.Response, chain *restful.FilterChain) {
 		ctx := req.Request.Context()

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,7 @@ import (
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/admission/helpers"
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
 )
 
 func createAttr(s *apisv1alpha1.APIResourceSchema) admission.Attributes {
@@ -48,6 +50,15 @@ func createAttr(s *apisv1alpha1.APIResourceSchema) admission.Attributes {
 		false,
 		&user.DefaultInfo{},
 	)
+}
+
+// newTestReservedAPIs returns the classifier the plugin is registered with.
+func newTestReservedAPIs(t *testing.T) *reservedapis.Classifier {
+	t.Helper()
+
+	classifier, err := reservedapis.New()
+	require.NoError(t, err)
+	return classifier
 }
 
 func TestValidate(t *testing.T) {
@@ -85,6 +96,86 @@ spec:
         spec:
           type: object
             `)),
+		},
+		{
+			name: "an APIResourceSchema cannot publish a built-in API",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v1.secrets.core
+spec:
+  group: ""
+  names:
+    plural: secrets
+    singular: secret
+    kind: Secret
+    listKind: SecretList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			expectedErrors: []string{
+				"spec.names.plural: Forbidden: secrets is served by kcp itself and cannot be published by an APIResourceSchema",
+			},
+		},
+		{
+			name: "an APIResourceSchema cannot publish the CRD management API",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v1.customresourcedefinitions.apiextensions.k8s.io
+  annotations:
+    api-approved.kubernetes.io: unapproved, experimental-only
+spec:
+  group: "apiextensions.k8s.io"
+  names:
+    plural: customresourcedefinitions
+    singular: customresourcedefinition
+    kind: CustomResourceDefinition
+    listKind: CustomResourceDefinitionList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			expectedErrors: []string{
+				"spec.names.plural: Forbidden: customresourcedefinitions.apiextensions.k8s.io is served by kcp itself and cannot be published by an APIResourceSchema",
+			},
+		},
+		{
+			name: "an APIResourceSchema cannot publish a system CRD",
+			attr: createAttr(unmarshalOrDie(`
+apiVersion: apis.kcp.sh/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v1.apiexports.apis.kcp.io
+spec:
+  group: "apis.kcp.io"
+  names:
+    plural: apiexports
+    singular: apiexport
+    kind: APIExport
+    listKind: APIExportList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+            `)),
+			expectedErrors: []string{
+				"spec.names.plural: Forbidden: apiexports.apis.kcp.io is served by kcp itself and cannot be published by an APIResourceSchema",
+			},
 		},
 		{
 			name: "an APIResourceSchema can fail admission",
@@ -380,7 +471,8 @@ spec:
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			o := &apiResourceSchemaValidation{
-				Handler: admission.NewHandler(admission.Create, admission.Update),
+				Handler:      admission.NewHandler(admission.Create, admission.Update),
+				reservedAPIs: newTestReservedAPIs(t),
 			}
 			cluster := tt.cluster
 			if cluster.Empty() {
@@ -400,6 +492,91 @@ spec:
 					}
 				}
 			}
+		})
+	}
+}
+
+// A reserved APIResourceSchema persisted by a version that accepted it rejected every
+// update. It could not lose a finalizer or a permission claim label, so it could
+// neither be deleted nor have a claim on it revoked.
+func TestValidateReservedUpdate(t *testing.T) {
+	t.Parallel()
+
+	newSchema := func(plural string, labels map[string]string, finalizers ...string) *apisv1alpha1.APIResourceSchema {
+		schema := unmarshalOrDie(`
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v1.secrets.core
+spec:
+  group: ""
+  names:
+    singular: secret
+    kind: Secret
+    listKind: SecretList
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      type: object
+`)
+		schema.Spec.Names.Plural = plural
+		schema.Labels = labels
+		schema.Finalizers = finalizers
+		return schema
+	}
+
+	cases := map[string]struct {
+		old     *apisv1alpha1.APIResourceSchema
+		obj     *apisv1alpha1.APIResourceSchema
+		wantErr string
+	}{
+		"finalizer removed": {
+			old: newSchema("secrets", nil, "example.io/protection"),
+			obj: newSchema("secrets", nil),
+		},
+		"label removed": {
+			old: newSchema("secrets", map[string]string{"claimed.internal.apis.kcp.io/abc": "def"}),
+			obj: newSchema("secrets", nil),
+		},
+		"spec changed": {
+			old:     newSchema("secrets", nil),
+			obj:     newSchema("configmaps", nil),
+			wantErr: "is immutable",
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			o := &apiResourceSchemaValidation{
+				Handler:      admission.NewHandler(admission.Create, admission.Update),
+				reservedAPIs: newTestReservedAPIs(t),
+			}
+			attr := admission.NewAttributesRecord(
+				helpers.ToUnstructuredOrDie(cas.obj),
+				helpers.ToUnstructuredOrDie(cas.old),
+				apisv1alpha1.Kind("APIResourceSchema").WithVersion("v1alpha1"),
+				"",
+				cas.obj.Name,
+				apisv1alpha1.Resource("apiresourceschemas").WithVersion("v1alpha1"),
+				"",
+				admission.Update,
+				&metav1.UpdateOptions{},
+				false,
+				&user.DefaultInfo{},
+			)
+
+			err := o.Validate(request.WithCluster(t.Context(), request.Cluster{Name: "tenant"}), attr, nil)
+			if cas.wantErr != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), cas.wantErr)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

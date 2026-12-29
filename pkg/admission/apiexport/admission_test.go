@@ -17,6 +17,7 @@ limitations under the License.
 package apiexport
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"testing"
@@ -280,9 +281,9 @@ func TestAdmission(t *testing.T) {
 			cluster:     "root",
 			modifyExport: func(ae *apisv1alpha2.APIExport) {
 				ae.Spec.Resources = append(ae.Spec.Resources, apisv1alpha2.ResourceSchema{
-					Name:   "clustercachedresourceendpointslices",
+					Name:   "cachedobjects",
 					Group:  "cache.kcp.io",
-					Schema: "today.clustercachedresourceendpointslices.cache.kcp.io",
+					Schema: "today.cachedobjects.cache.kcp.io",
 				})
 			},
 		},
@@ -298,6 +299,19 @@ func TestAdmission(t *testing.T) {
 					Schema: "today.things.mycache.kcp.io",
 				})
 			},
+		},
+		"ReservedBuiltInResource": {
+			kind:     "APIExport",
+			resource: "apiexports",
+			modifyExport: func(ae *apisv1alpha2.APIExport) {
+				ae.Spec.PermissionClaims = nil
+				ae.Spec.Resources = []apisv1alpha2.ResourceSchema{
+					{Name: "secrets", Schema: "v1.secrets.core"},
+				}
+			},
+			want: field.Forbidden(
+				field.NewPath("spec").Child("resources").Index(0),
+				"secrets is served by kcp itself and cannot be published by an APIExport"),
 		},
 		"ValidNoPermissionClaims": {
 			kind:     "APIExport",
@@ -340,10 +354,8 @@ func TestAdmission(t *testing.T) {
 			plugin := NewAPIExportAdmission(func(apis.GroupResource) bool {
 				return tc.isBuiltIn
 			})
-			ctx := context.Background()
-			if tc.cluster != "" {
-				ctx = request.WithCluster(ctx, request.Cluster{Name: logicalcluster.Name(tc.cluster)})
-			}
+			plugin.reservedAPIs = newTestReservedAPIs(t)
+			ctx := request.WithCluster(context.Background(), request.Cluster{Name: logicalcluster.Name(cmp.Or(tc.cluster, "root:org"))})
 			if err := plugin.Validate(ctx, attr, nil); err != nil {
 				require.Contains(t, err.Error(), tc.want.Error())
 				return

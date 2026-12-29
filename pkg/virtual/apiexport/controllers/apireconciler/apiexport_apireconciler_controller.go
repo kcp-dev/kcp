@@ -47,6 +47,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
 	"github.com/kcp-dev/kcp/pkg/reconciler/events"
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
 	"github.com/kcp-dev/kcp/pkg/tombstone"
 )
 
@@ -62,6 +63,7 @@ func NewAPIReconciler(
 	kcpClusterClient kcpclientset.ClusterInterface,
 	apiResourceSchemaInformer apisv1alpha1informers.APIResourceSchemaClusterInformer,
 	apiExportInformer apisv1alpha2informers.APIExportClusterInformer,
+	reservedAPIs *reservedapis.Classifier,
 	createAPIDefinition CreateAPIDefinitionFunc,
 	createAPIBindingAPIDefinition func(ctx context.Context, apibindingVersion string, clusterName logicalcluster.Name, apiExportName string) (apidefinition.APIDefinition, error),
 ) (*APIReconciler, error) {
@@ -83,6 +85,8 @@ func NewAPIReconciler(
 				Name: ControllerName,
 			},
 		),
+
+		reservedAPIs: reservedAPIs,
 
 		createAPIDefinition:           createAPIDefinition,
 		createAPIBindingAPIDefinition: createAPIBindingAPIDefinition,
@@ -137,6 +141,8 @@ type APIReconciler struct {
 	listAPIExports   func(clusterName logicalcluster.Name) ([]*apisv1alpha2.APIExport, error)
 
 	queue workqueue.TypedRateLimitingInterface[string]
+
+	reservedAPIs *reservedapis.Classifier
 
 	createAPIDefinition           CreateAPIDefinitionFunc
 	createAPIBindingAPIDefinition func(ctx context.Context, apibindingVersion string, clusterName logicalcluster.Name, apiExportName string) (apidefinition.APIDefinition, error)

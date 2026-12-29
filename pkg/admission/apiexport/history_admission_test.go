@@ -116,6 +116,7 @@ func TestValidateHistory(t *testing.T) {
 
 			e := NewAPIExportAdmission(func(apis.GroupResource) bool { return false })
 			e.hasSynced = func() bool { return true }
+			e.reservedAPIs = newTestReservedAPIs(t)
 			e.apiResourceSchemaLister = apisv1alpha1listers.NewAPIResourceSchemaClusterLister(newTestIndexer(t, tc.schema))
 			e.historyLister = adminv1alpha1listers.NewAPIExportHistoryClusterLister(newTestIndexer(t, tc.histories...))
 

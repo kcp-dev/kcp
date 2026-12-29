@@ -123,6 +123,7 @@ func TestValidateHistoryOnSchemaCreate(t *testing.T) {
 			o := &apiResourceSchemaValidation{
 				Handler:         admission.NewHandler(admission.Create, admission.Update),
 				hasSynced:       func() bool { return true },
+				reservedAPIs:    newTestReservedAPIs(t),
 				apiExportLister: apisv1alpha2listers.NewAPIExportClusterLister(newIndexer(apiExport)),
 				historyLister:   adminv1alpha1listers.NewAPIExportHistoryClusterLister(newIndexer(tc.histories...)),
 			}
