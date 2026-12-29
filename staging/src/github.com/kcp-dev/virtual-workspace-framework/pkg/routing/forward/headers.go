@@ -39,11 +39,18 @@ func SafeAllowedHeaders() []string {
 		// Flow control, audit and metrics tell clients apart by it.
 		"User-Agent",
 
-		// Discovery and OpenAPI answer 304 for a document the client has cached.
+		// Conditional requests - discovery and OpenAPI answer 304 for a document the client has cached.
 		"If-None-Match",
+		"If-Modified-Since",
+		"If-Match",
+
+		// Partial downloads and resumed event streams.
+		"Range",
 
 		// The audit ID of the request, so every server on its way logs the same one.
 		"Audit-Id",
+		// The request ID of clients and load balancers, for the same reason.
+		"X-Request-Id",
 		// The W3C trace context, so every server on its way reports to the same trace.
 		"Traceparent",
 		"Tracestate",
