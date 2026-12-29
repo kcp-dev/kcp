@@ -39,6 +39,7 @@ import (
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
 	"k8s.io/apiserver/pkg/util/compatibility"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
 	controlplaneapiserver "k8s.io/kubernetes/pkg/controlplane/apiserver"
@@ -103,6 +104,11 @@ func run() error {
 
 // builtInAPIs returns the resources of the storage providers kcp installs, sorted.
 func builtInAPIs() ([]schema.GroupResource, error) {
+	// Storage providers leave out the APIs whose feature gate is off.
+	if err := utilfeature.DefaultMutableFeatureGate.Set("AllAlpha=true,AllBeta=true"); err != nil {
+		return nil, fmt.Errorf("enabling all feature gates: %w", err)
+	}
+
 	config := &controlplaneapiserver.Config{Generic: genericapiserver.NewConfig(legacyscheme.Codecs)}
 	// the providers refuse to be built without these, their values are never used
 	config.Generic.Authorization.Authorizer = authorizerfactory.NewAlwaysDenyAuthorizer()
