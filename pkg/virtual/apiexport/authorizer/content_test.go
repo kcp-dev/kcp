@@ -45,9 +45,10 @@ func TestContentAuthorizer(t *testing.T) {
 			expectedDecision: authorizer.DecisionDeny,
 		},
 		{
-			name:             "content access no opinion",
+			// The user must not be able to tell apart why the shard does not allow.
+			name:             "content access no opinion is denied",
 			contentDecision:  authorizer.DecisionNoOpinion,
-			expectedDecision: authorizer.DecisionNoOpinion,
+			expectedDecision: authorizer.DecisionDeny,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
