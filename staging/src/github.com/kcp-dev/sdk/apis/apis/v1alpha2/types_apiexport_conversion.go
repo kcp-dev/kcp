@@ -37,6 +37,13 @@ const (
 func Convert_v1alpha2_APIExport_To_v1alpha1_APIExport(in *APIExport, out *apisv1alpha1.APIExport, s kubeconversion.Scope) error {
 	out.ObjectMeta = *in.ObjectMeta.DeepCopy()
 
+	// Prune the resource schemas annotation before storing overhangs.
+	// A v1alpha2 can carry the annotation with the resources it names
+	// and converting back would add them to the spec.
+	delete(out.Annotations, ResourceSchemasAnnotation)
+	if len(out.Annotations) == 0 {
+		out.Annotations = nil
+	}
 	// Before converting the spec, figure out which ResourceSchemas could not be represented in v1alpha1 and
 	// retain them via an annotation.
 	_, overhangingRS := Convert_v1alpha2_ResourceSchemas_To_v1alpha1_LatestResourceSchemas(in.Spec)

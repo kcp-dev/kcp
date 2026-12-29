@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -282,5 +283,59 @@ func TestConvertV1Alpha2APIExportToValidV1Alpha1PermissionClaims(t *testing.T) {
 		if pc.All == (len(pc.ResourceSelector) > 0) {
 			t.Errorf("claim on %s must have exactly one of all and resourceSelector: all=%v resourceSelector=%v", pc.Resource, pc.All, pc.ResourceSelector)
 		}
+	}
+}
+
+// A v1alpha2 APIExport written with the annotation that carries resources for v1alpha1
+// kept it when read as v1alpha1, and gained its content as resources when written back.
+func TestConvertV1Alpha2APIExportDropsStaleResourceSchemasAnnotation(t *testing.T) {
+	t.Parallel()
+
+	stale := `[{"group":"","name":"secrets","schema":"v1.secrets.core","storage":{"crd":{}}}]`
+	crd := ResourceSchema{
+		Group:  "bar",
+		Name:   "foo",
+		Schema: "v1.foo.bar",
+		Storage: ResourceSchemaStorage{
+			CRD: &ResourceSchemaStorageCRD{},
+		},
+	}
+	virtual := ResourceSchema{
+		Group:  "bar",
+		Name:   "virtual",
+		Schema: "v1.virtual.bar",
+		Storage: ResourceSchemaStorage{
+			Virtual: &ResourceSchemaStorageVirtual{},
+		},
+	}
+
+	cases := map[string][]ResourceSchema{
+		"no resources":             nil,
+		"CRD resource":             {crd},
+		"CRD and virtual resource": {crd, virtual},
+	}
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, AddToScheme(scheme))
+	require.NoError(t, apisv1alpha1.AddToScheme(scheme))
+
+	for title, resources := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			export := &APIExport{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{ResourceSchemasAnnotation: stale},
+				},
+				Spec: APIExportSpec{Resources: resources},
+			}
+
+			v1, err := scheme.ConvertToVersion(export, apisv1alpha1.SchemeGroupVersion)
+			require.NoError(t, err)
+			v2, err := scheme.ConvertToVersion(v1, SchemeGroupVersion)
+			require.NoError(t, err)
+
+			require.Equal(t, resources, v2.(*APIExport).Spec.Resources, "the round trip must not add the resources of a stale annotation")
+		})
 	}
 }
