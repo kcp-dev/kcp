@@ -25,7 +25,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
@@ -270,15 +269,13 @@ func (c *Controller) process(ctx context.Context, key string) error {
 		return c.finalizeLogicalCluster(ctx, logicalClusterCopy)
 	}
 
-	errs := []error{deleteErr}
-
 	oldResource := &Resource{ObjectMeta: logicalCluster.ObjectMeta, Spec: &logicalCluster.Spec, Status: &logicalCluster.Status}
 	newResource := &Resource{ObjectMeta: logicalClusterCopy.ObjectMeta, Spec: &logicalClusterCopy.Spec, Status: &logicalClusterCopy.Status}
 	if err := c.commit(ctx, oldResource, newResource); err != nil {
-		errs = append(errs, err)
+		return errors.Join(err, deleteErr)
 	}
 
-	return utilerrors.NewAggregate(errs)
+	return deleteErr
 }
 
 // finalizeLogicalCluster removes the specified finalizer and finalizes the logical cluster.
