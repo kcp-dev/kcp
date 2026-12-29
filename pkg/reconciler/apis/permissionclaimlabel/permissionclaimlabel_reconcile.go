@@ -113,12 +113,26 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 
 	expectedClaims := exportedClaims.Intersection(acceptedClaims)
 	unexpectedClaims := acceptedClaims.Difference(expectedClaims)
-	needToApply := expectedClaims.Difference(appliedClaims)
-	needToRemove := appliedClaims.Difference(acceptedClaims)
+
+	// claims are applied with the verbs both sides allow, a claim allowing none is withdrawn
+	allowedClaims := sets.New[string]()
+	allowedClaimsMap := make(map[string]apisv1alpha2.ScopedPermissionClaim)
+	for key := range expectedClaims {
+		claim := acceptedClaimsMap[key]
+		claim.Verbs = sets.List(permissionclaim.AllowedVerbs(claim.Verbs, exportedClaimsMap[key].Verbs))
+		if len(claim.Verbs) > 0 {
+			allowedClaims.Insert(key)
+			allowedClaimsMap[key] = claim
+		}
+	}
+
+	needToApply := allowedClaims.Difference(appliedClaims)
+	needToRemove := appliedClaims.Difference(acceptedClaims).Union(appliedClaims.Intersection(expectedClaims.Difference(allowedClaims)))
 	allChanges := needToApply.Union(needToRemove)
 
 	selectorChanges := detectSelectorChanges(expectedClaims, acceptedClaims, appliedClaims, acceptedClaimsMap, appliedClaimsMap, logger)
 	allChanges = allChanges.Union(selectorChanges)
+	allChanges = allChanges.Union(detectReadChanges(allowedClaimsMap, appliedClaimsMap))
 
 	logger.V(4).Info("claim set details",
 		"expected", expectedClaims,
@@ -292,12 +306,11 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 		conditions.MarkTrue(apiBinding, apisv1alpha2.PermissionClaimsValid)
 	}
 
-	fullyApplied := expectedClaims.Difference(applyErrors)
+	fullyApplied := allowedClaims.Difference(applyErrors)
 	apiBinding.Status.AppliedPermissionClaims = []apisv1alpha2.ScopedPermissionClaim{}
 	for _, s := range sets.List[string](fullyApplied) {
-		// fullyApplied = (exportedClaims ∩ acceptedClaims) ⊖ applyErrors,
-		// hence s must be in acceptedClaims (and exportedClaims).
-		apiBinding.Status.AppliedPermissionClaims = append(apiBinding.Status.AppliedPermissionClaims, acceptedClaimsMap[s])
+		// fullyApplied = allowedClaims ⊖ applyErrors, hence s must be in allowedClaims.
+		apiBinding.Status.AppliedPermissionClaims = append(apiBinding.Status.AppliedPermissionClaims, allowedClaimsMap[s])
 	}
 	for _, s := range sets.List[string](removeErrors) {
 		// the labels of these claims are still (partially) in place: keep
@@ -431,6 +444,24 @@ func detectSelectorChanges(
 		}
 	}
 	return selectorChanges
+}
+
+// detectReadChanges returns the applied claims which changed whether they allow to list or watch.
+func detectReadChanges(allowedClaims, appliedClaims map[string]apisv1alpha2.ScopedPermissionClaim) sets.Set[string] {
+	changes := sets.New[string]()
+	for key, allowed := range allowedClaims {
+		applied, found := appliedClaims[key]
+		if !found {
+			continue
+		}
+		allowedVerbs, appliedVerbs := sets.New(allowed.Verbs...), sets.New(applied.Verbs...)
+		for _, verb := range []string{"list", "watch"} {
+			if allowedVerbs.HasAny(verb, "*") != appliedVerbs.HasAny(verb, "*") {
+				changes.Insert(key)
+			}
+		}
+	}
+	return changes
 }
 
 // claimMismatch represents a mismatch between accepted and exported permission claims.
