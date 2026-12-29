@@ -19,6 +19,8 @@ package rootphase0
 import (
 	"context"
 	"embed"
+	"fmt"
+	iofs "io/fs"
 	"time"
 
 	"sigs.k8s.io/yaml"
@@ -30,6 +32,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
 
+	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
+	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	kcpclient "github.com/kcp-dev/sdk/client/clientset/versioned"
 
@@ -81,6 +85,35 @@ func Bootstrap(ctx context.Context, kcpClient kcpclient.Interface, rootDiscovery
 		}
 		return true, nil
 	})
+}
+
+// APIResourceSchemas returns the APIResourceSchemas kcp bootstraps in the root logical cluster.
+func APIResourceSchemas() ([]*apisv1alpha1.APIResourceSchema, error) {
+	return unmarshalAll[apisv1alpha1.APIResourceSchema]("apiresourceschema-*.yaml")
+}
+
+// APIExports returns the APIExports kcp bootstraps in the root logical cluster.
+func APIExports() ([]*apisv1alpha2.APIExport, error) {
+	return unmarshalAll[apisv1alpha2.APIExport]("apiexport-*.yaml")
+}
+
+// unmarshalAll YAML-decodes the embedded files matching pattern.
+func unmarshalAll[T any](pattern string) ([]*T, error) {
+	names, err := iofs.Glob(fs, pattern)
+	if err != nil {
+		return nil, fmt.Errorf("listing embedded %s: %w", pattern, err)
+	}
+
+	objs := make([]*T, 0, len(names))
+	for _, name := range names {
+		obj := new(T)
+		if err := Unmarshal(name, obj); err != nil {
+			return nil, fmt.Errorf("decoding %s: %w", name, err)
+		}
+		objs = append(objs, obj)
+	}
+
+	return objs, nil
 }
 
 // Unmarshal YAML-decodes the give embedded file name into the target.
