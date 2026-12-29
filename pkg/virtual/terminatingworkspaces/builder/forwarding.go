@@ -130,6 +130,7 @@ func filteredLogicalClusterStatusWriteOnly(
 				registry.WithStaticLabelSelector(labelRequirement),
 				withUpdateValidation(terminator),
 			},
+			registry.WithSchemalessApplyForwarding(),
 		)
 
 		// we want to expose some but not all the allowed endpoints, so filter by exposing just the funcs we need

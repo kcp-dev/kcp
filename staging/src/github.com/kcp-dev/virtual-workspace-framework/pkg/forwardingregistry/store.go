@@ -38,6 +38,7 @@ import (
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	dynamicextension "github.com/kcp-dev/virtual-workspace-framework/pkg/client/dynamic"
+	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 )
 
 // StoreFuncs holds proto-functions that can be mutated by successive actors to wrap behavior.
@@ -82,7 +83,13 @@ func DefaultDynamicDelegatedStoreFuncs(
 	subResources []string,
 	patchConflictRetryBackoff wait.Backoff,
 	stopWatchesCh <-chan struct{},
+	opts ...StoreOption,
 ) *StoreFuncs {
+	var storeOpts storeOptions
+	for _, opt := range opts {
+		opt(&storeOpts)
+	}
+
 	client := clientGetter(dynamicClusterClientFunc, strategy.NamespaceScoped(), resource, apiExportIdentityHash)
 	listerWatcher := listerWatcherGetter(dynamicClusterClientFunc, strategy.NamespaceScoped(), resource, apiExportIdentityHash)
 	s := &StoreFuncs{}
@@ -222,6 +229,30 @@ func DefaultDynamicDelegatedStoreFuncs(
 			return nil, false, err
 		}
 
+		if apply := dynamiccontext.ApplyRequestFrom(ctx); apply != nil && storeOpts.forwardApply {
+			config, err := decodeApplyConfig(apply.Body.Bytes())
+			if err != nil {
+				return nil, false, err
+			}
+			forwarder := &applyForwarder{
+				storeOptions: storeOpts,
+				resource:     resource.GroupResource(),
+				subResources: subResources,
+				delegate:     delegate,
+				getter:       s,
+				apply:        apply,
+				config:       config,
+				options:      options,
+			}
+			var result *unstructured.Unstructured
+			err = retry.OnError(patchConflictRetryBackoff, isRetriableApplyConflict, func() error {
+				var err error
+				result, err = forwarder.update(ctx, name, objInfo, createValidation, updateValidation)
+				return err
+			})
+			return result, false, err
+		}
+
 		requestInfo, _ := genericapirequest.RequestInfoFrom(ctx)
 
 		doUpdate := func() (*unstructured.Unstructured, error) {
@@ -230,7 +261,8 @@ func DefaultDynamicDelegatedStoreFuncs(
 			if err != nil {
 				// Continue on 404 when forceAllowCreate is enabled,
 				// or for PATCH requests, so server-side apply requests
-				// for non-existent objects can still be processed.
+				// for non-existent objects can still be processed if they
+				// are not forwarded as apply, see WithApplyForwarding.
 				if !apierrors.IsNotFound(err) ||
 					!forceAllowCreate &&
 						(requestInfo == nil || requestInfo.Verb != "patch") {
@@ -248,8 +280,8 @@ func DefaultDynamicDelegatedStoreFuncs(
 			// requests, i.e., for json, merge and strategic-merge PATCH requests,
 			// as it's not possible to construct the updated object out of the patch
 			// alone, when the object does not already exist.
-			// For server-side apply, the computed object is used as the body of the
-			// PUT request below, to create the object from the apply patch.
+			// For server-side apply requests that are not forwarded as apply, the computed
+			// object is used as the body of the request below.
 			obj, err := objInfo.UpdatedObject(ctx, oldObj)
 			if err != nil {
 				return nil, err

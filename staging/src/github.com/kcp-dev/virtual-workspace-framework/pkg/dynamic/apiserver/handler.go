@@ -78,6 +78,10 @@ func newResourceHandler(
 	minRequestTimeout time.Duration,
 	maxRequestBodyBytes int64,
 	staticOpenAPISpec *spec.Swagger) (*resourceHandler, error) {
+	if admission != nil {
+		admission = applyRecordingAdmission{Interface: admission}
+	}
+
 	ret := &resourceHandler{
 		apiSetRetriever:         apiSetRetriever,
 		versionDiscoveryHandler: versionDiscoveryHandler,
@@ -167,6 +171,10 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			errorCodecs, schema.GroupVersion{},
 			w, req)
 		return
+	}
+
+	if requestInfo.Verb == "patch" {
+		req = withApplyRequest(req)
 	}
 
 	verb := strings.ToUpper(requestInfo.Verb)

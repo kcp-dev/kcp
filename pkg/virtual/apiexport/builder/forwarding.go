@@ -97,6 +97,7 @@ func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc 
 			dynamicClusterClientFunc,
 			nil,
 			wrapper,
+			registry.WithApplyForwarding(),
 		)
 
 		// we want to expose some but not all the allowed endpoints, so filter by exposing just the funcs we need
