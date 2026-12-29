@@ -81,6 +81,16 @@ const (
 	// The shard's apiexport groups authorizer allows such a request if an APIBinding of the
 	// logical cluster provides the requested resource to the APIExport, and denies it otherwise.
 	SystemKcpAPIExportGroupPrefix = "system:kcp:apiexport:"
+
+	// SystemKcpVirtualResourceForwarderGroup is the group of a shard forwarding a request for
+	// a virtual resource to the endpoint an endpoint slice advertises for it. The shard has
+	// authorized the caller by then, and the endpoint serves the request on its word.
+	//
+	// The endpoint is wherever the slice says, so this identity is presented at URLs a
+	// provider chose, which may be kcp's own. It is therefore allowed nothing in kcp except
+	// by the virtual workspaces that serve virtual resources, and like the groups above it
+	// cannot be self-asserted.
+	SystemKcpVirtualResourceForwarderGroup = "system:kcp:virtual-resource-forwarder"
 )
 
 const (
@@ -90,16 +100,19 @@ const (
 )
 
 // ReservedGroupPrefixes are group-name prefixes reserved for synthetic groups
-// that only trusted kcp infrastructure may assert — today the lifecycle groups
+// that only trusted kcp infrastructure may assert — the lifecycle groups
 // (SystemKcpInitializerGroupPrefix, SystemKcpTerminatorGroupPrefix) injected by
 // the initializing and terminating virtual-workspace content proxies to identify
-// the initializer or terminator a request is made for. The shard authorizes such
-// requests against the WorkspaceType's initializer/terminator permissions.
-// SystemKcpAPIExportGroupPrefix is injected by the apiexport virtual workspace.
+// the initializer or terminator a request is made for (the shard authorizes such
+// requests against the WorkspaceType's initializer/terminator permissions), the
+// APIExport group (SystemKcpAPIExportGroupPrefix) injected by the apiexport virtual
+// workspace, and the group of a shard forwarding a virtual resource request
+// (SystemKcpVirtualResourceForwarderGroup).
 var ReservedGroupPrefixes = []string{
 	SystemKcpInitializerGroupPrefix,
 	SystemKcpTerminatorGroupPrefix,
 	SystemKcpAPIExportGroupPrefix,
+	SystemKcpVirtualResourceForwarderGroup,
 }
 
 // HasReservedGroupPrefix reports whether group falls under a ReservedGroupPrefix,

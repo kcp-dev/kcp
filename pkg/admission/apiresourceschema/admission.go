@@ -38,6 +38,7 @@ import (
 	adminv1alpha1listers "github.com/kcp-dev/sdk/client/listers/admin/v1alpha1"
 	apisv1alpha2listers "github.com/kcp-dev/sdk/client/listers/apis/v1alpha2"
 
+	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 	"github.com/kcp-dev/kcp/pkg/admission/initializers"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexporthistory"
@@ -108,6 +109,10 @@ func (o *apiResourceSchemaValidation) Validate(ctx context.Context, a admission.
 	schema := &apisv1alpha1.APIResourceSchema{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, schema); err != nil {
 		return fmt.Errorf("failed to convert unstructured to APIResourceSchema: %w", err)
+	}
+
+	if err := helpers.ValidateRootOnlyGroup(ctx, schema.Spec.Group); err != nil {
+		return admission.NewForbidden(a, field.Forbidden(field.NewPath("spec", "group"), err.Error()))
 	}
 
 	// first all steps where we need no lister

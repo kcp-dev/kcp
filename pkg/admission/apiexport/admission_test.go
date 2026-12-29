@@ -28,7 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/apis"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
@@ -94,6 +96,7 @@ func TestAdmission(t *testing.T) {
 		hasIdentity  bool
 		isBuiltIn    bool
 		modifyExport func(*apisv1alpha2.APIExport)
+		cluster      string
 		want         error
 	}{
 		"NotAPIExportKind": {
@@ -237,6 +240,65 @@ func TestAdmission(t *testing.T) {
 			hasIdentity: true,
 			isBuiltIn:   false,
 		},
+		"ForbiddenCacheGroupOutsideRoot": {
+			kind:        "APIExport",
+			resource:    "apiexports",
+			hasIdentity: true,
+			cluster:     "root:org:ws",
+			modifyExport: func(ae *apisv1alpha2.APIExport) {
+				ae.Spec.Resources = append(ae.Spec.Resources, apisv1alpha2.ResourceSchema{
+					Name:   "clustercachedresourceendpointslices",
+					Group:  "cache.kcp.io",
+					Schema: "today.clustercachedresourceendpointslices.cache.kcp.io",
+				})
+			},
+			want: field.Forbidden(
+				field.NewPath("spec").Child("resources").Index(0).Child("group"),
+				"cache.kcp.io is a reserved group"),
+		},
+		"ForbiddenCacheSubGroupOutsideRoot": {
+			update:      true,
+			kind:        "APIExport",
+			resource:    "apiexports",
+			hasIdentity: true,
+			cluster:     "root:org:ws",
+			modifyExport: func(ae *apisv1alpha2.APIExport) {
+				ae.Spec.Resources = append(ae.Spec.Resources, apisv1alpha2.ResourceSchema{
+					Name:   "things",
+					Group:  "my.cache.kcp.io",
+					Schema: "today.things.my.cache.kcp.io",
+				})
+			},
+			want: field.Forbidden(
+				field.NewPath("spec").Child("resources").Index(0).Child("group"),
+				"my.cache.kcp.io is a reserved group"),
+		},
+		"ValidCacheGroupInRoot": {
+			kind:        "APIExport",
+			resource:    "apiexports",
+			hasIdentity: true,
+			cluster:     "root",
+			modifyExport: func(ae *apisv1alpha2.APIExport) {
+				ae.Spec.Resources = append(ae.Spec.Resources, apisv1alpha2.ResourceSchema{
+					Name:   "clustercachedresourceendpointslices",
+					Group:  "cache.kcp.io",
+					Schema: "today.clustercachedresourceendpointslices.cache.kcp.io",
+				})
+			},
+		},
+		"ValidGroupMerelyEndingInCacheGroupOutsideRoot": {
+			kind:        "APIExport",
+			resource:    "apiexports",
+			hasIdentity: true,
+			cluster:     "root:org:ws",
+			modifyExport: func(ae *apisv1alpha2.APIExport) {
+				ae.Spec.Resources = append(ae.Spec.Resources, apisv1alpha2.ResourceSchema{
+					Name:   "things",
+					Group:  "mycache.kcp.io",
+					Schema: "today.things.mycache.kcp.io",
+				})
+			},
+		},
 		"ValidNoPermissionClaims": {
 			kind:     "APIExport",
 			resource: "apiexports",
@@ -278,7 +340,11 @@ func TestAdmission(t *testing.T) {
 			plugin := NewAPIExportAdmission(func(apis.GroupResource) bool {
 				return tc.isBuiltIn
 			})
-			if err := plugin.Validate(context.Background(), attr, nil); err != nil {
+			ctx := context.Background()
+			if tc.cluster != "" {
+				ctx = request.WithCluster(ctx, request.Cluster{Name: logicalcluster.Name(tc.cluster)})
+			}
+			if err := plugin.Validate(ctx, attr, nil); err != nil {
 				require.Contains(t, err.Error(), tc.want.Error())
 				return
 			}

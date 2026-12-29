@@ -42,6 +42,7 @@ import (
 	adminv1alpha1listers "github.com/kcp-dev/sdk/client/listers/admin/v1alpha1"
 	apisv1alpha1listers "github.com/kcp-dev/sdk/client/listers/apis/v1alpha1"
 
+	"github.com/kcp-dev/kcp/pkg/admission/helpers"
 	"github.com/kcp-dev/kcp/pkg/admission/initializers"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apiexporthistory"
@@ -231,8 +232,12 @@ func (e *APIExportAdmission) validatev1alpha2(ctx context.Context, a admission.A
 	}
 
 	for i, rs := range ae.Spec.Resources {
-		if err := validateResourceSchema(rs, field.NewPath("spec").Child("resources").Index(i)); err != nil {
+		path := field.NewPath("spec").Child("resources").Index(i)
+		if err := validateResourceSchema(rs, path); err != nil {
 			return admission.NewForbidden(a, err)
+		}
+		if err := helpers.ValidateRootOnlyGroup(ctx, rs.Group); err != nil {
+			return admission.NewForbidden(a, field.Forbidden(path.Child("group"), err.Error()))
 		}
 	}
 
