@@ -85,6 +85,9 @@ func (a *apiExportsContentAuthorizer) Authorize(ctx context.Context, attr author
 		return a.delegate.Authorize(ctx, attr)
 	}
 
-	return dec, fmt.Sprintf("API export: %q, workspace: %q RBAC decision: %v",
+	// Always deny, otherwise the user may get a different message
+	// depending on if the logical cluster exists or doesn't and if the
+	// user has access or not.
+	return authorizer.DecisionDeny, fmt.Sprintf("API export: %q, workspace: %q RBAC decision: %v",
 		apiExportName, apiExportCluster, reason), nil
 }
