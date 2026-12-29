@@ -42,8 +42,6 @@ import (
 	"k8s.io/klog/v2"
 	controlplaneapiserver "k8s.io/kubernetes/pkg/controlplane/apiserver"
 	"k8s.io/kubernetes/pkg/controlplane/apiserver/miniaggregator"
-	autoscalingrest "k8s.io/kubernetes/pkg/registry/autoscaling/rest"
-	flowcontrolrest "k8s.io/kubernetes/pkg/registry/flowcontrol/rest"
 
 	kcpmetadata "github.com/kcp-dev/client-go/metadata"
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -64,6 +62,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/reconciler/kubequota"
 	"github.com/kcp-dev/kcp/pkg/server/aggregatingcrdversiondiscovery"
 	"github.com/kcp-dev/kcp/pkg/server/options/batteries"
+	"github.com/kcp-dev/kcp/pkg/server/storageproviders"
 	"github.com/kcp-dev/kcp/pkg/server/virtualresources"
 
 	_ "net/http/pprof"
@@ -144,17 +143,7 @@ func NewServer(c CompletedConfig) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create storage providers: %w", err)
 	}
-	var storageProviders []controlplaneapiserver.RESTStorageProvider
-	for i := range allStorageProviders {
-		switch allStorageProviders[i].(type) {
-		case flowcontrolrest.RESTStorageProvider:
-		// TODO(sttts): remove this code when P&F is wired
-		case autoscalingrest.RESTStorageProvider:
-		default:
-			storageProviders = append(storageProviders, allStorageProviders[i])
-		}
-	}
-	if err := s.Apis.InstallAPIs(storageProviders...); err != nil {
+	if err := s.Apis.InstallAPIs(storageproviders.Served(allStorageProviders)...); err != nil {
 		return nil, fmt.Errorf("failed to install APIs: %w", err)
 	}
 
@@ -174,6 +163,9 @@ func NewServer(c CompletedConfig) (*Server, error) {
 			s.Apis.GenericAPIServer.Handler.GoRestfulContainer.ServeHTTP,
 		),
 	)
+	// must come after mergeCRDsIntoCoreGroup, which hands core group CRDs to the CRD handler.
+	s.Apis.GenericAPIServer.Handler.GoRestfulContainer.Filter(rejectResourceIdentity)
+	s.ApiExtensions.GenericAPIServer.Handler.GoRestfulContainer.Filter(rejectResourceIdentity)
 
 	metadataClusterClient, err := kcpmetadata.NewForConfig(
 		rest.AddUserAgent(rest.CopyConfig(s.MiniAggregator.GenericAPIServer.LoopbackClientConfig), "kcp-partial-metadata-informers"))
