@@ -92,10 +92,9 @@ func TestTerminatingWorkspacesVirtualWorkspaceDiscovery(t *testing.T) {
 				Verbs:              metav1.Verbs{"get", "list", "watch"},
 				StorageVersionHash: discovery.StorageVersionHash("", "core.kcp.io", "v1alpha1", "LogicalCluster"),
 			},
-			{
-				Kind: "LogicalCluster",
-				Name: "logicalclusters/status",
-			},
+			// No logicalclusters/status here: the wildcard endpoint is
+			// read-only and has no status storage, so discovery must not
+			// advertise the sub-resource.
 		},
 	}}, apiResourceLists))
 }
