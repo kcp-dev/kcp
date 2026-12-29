@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -258,6 +260,74 @@ func TestValidate_DefaultAPIBindings(t *testing.T) {
 			if tt.wantAuthorizerCluster != "" && *capturedCluster != tt.wantAuthorizerCluster {
 				t.Fatalf("expected authorizer cluster %q, got %q", tt.wantAuthorizerCluster, *capturedCluster)
 			}
+		})
+	}
+}
+
+func TestValidate_ExtendWith(t *testing.T) {
+	t.Parallel()
+	tenantCluster := logicalcluster.Name("root-test")
+
+	extending := func(refs ...tenancyv1alpha1.WorkspaceTypeReference) *tenancyv1alpha1.WorkspaceType {
+		wt := newWorkspaceType(tenantCluster, "x")
+		wt.Spec.Extend.With = refs
+		return wt
+	}
+	root := tenancyv1alpha1.WorkspaceTypeReference{Path: "root", Name: "universal"}
+	remote := tenancyv1alpha1.WorkspaceTypeReference{Path: "root:provider", Name: "remote"}
+	unknown := tenancyv1alpha1.WorkspaceTypeReference{Path: "root:unknown", Name: "remote"}
+	relative := tenancyv1alpha1.WorkspaceTypeReference{Name: "universal"}
+	relativeUnknown := tenancyv1alpha1.WorkspaceTypeReference{Name: "unknown"}
+
+	forbiddenFor := func(name string) string {
+		return "unable to extend workspace type " + name + ": it does not exist, or the verb='use' permission is missing on it"
+	}
+
+	tests := map[string]struct {
+		newWT, oldWT *tenancyv1alpha1.WorkspaceType
+		decision     authorizer.Decision
+		// wantErr is empty if the type is admitted.
+		wantErr string
+		// wantAuthorizerCluster is the logical cluster that decides, empty if none is asked.
+		wantAuthorizerCluster logicalcluster.Name
+	}{
+		"type in root with use":                       {newWT: extending(root), decision: authorizer.DecisionAllow, wantAuthorizerCluster: "root"},
+		"type in another workspace with use":          {newWT: extending(remote), decision: authorizer.DecisionAllow, wantAuthorizerCluster: "provider-cluster"},
+		"type in another workspace without use":       {newWT: extending(remote), decision: authorizer.DecisionNoOpinion, wantErr: forbiddenFor("root:provider:remote"), wantAuthorizerCluster: "provider-cluster"},
+		"type in a workspace that does not exist":     {newWT: extending(unknown), decision: authorizer.DecisionAllow, wantErr: forbiddenFor("root:unknown:remote")},
+		"type without a path is found in root":        {newWT: extending(relative), decision: authorizer.DecisionAllow, wantAuthorizerCluster: "root"},
+		"type without a path and without use":         {newWT: extending(relative), decision: authorizer.DecisionNoOpinion, wantErr: forbiddenFor("universal"), wantAuthorizerCluster: "root"},
+		"type without a path that does not exist":     {newWT: extending(relativeUnknown), decision: authorizer.DecisionAllow, wantErr: forbiddenFor("unknown")},
+		"update keeping a type the user may not use":  {newWT: extending(remote), oldWT: extending(remote), decision: authorizer.DecisionNoOpinion},
+		"update adding a type the user may not use":   {newWT: extending(root, remote), oldWT: extending(root), decision: authorizer.DecisionNoOpinion, wantErr: forbiddenFor("root:provider:remote"), wantAuthorizerCluster: "provider-cluster"},
+		"update removing a type the user may not use": {newWT: extending(), oldWT: extending(remote), decision: authorizer.DecisionNoOpinion},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, capturedCluster := newPlugin(tt.decision, map[string]logicalcluster.Name{"root:provider": "provider-cluster"})
+			p.getType = func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error) {
+				if path.String() == "root" && name == "universal" {
+					return newWorkspaceType("root", name), nil
+				}
+				return nil, apierrors.NewNotFound(tenancyv1alpha1.Resource("workspacetypes"), name)
+			}
+			op := admission.Create
+			if tt.oldWT != nil {
+				op = admission.Update
+			}
+			ctx := request.WithCluster(t.Context(), request.Cluster{Name: tenantCluster})
+
+			err := p.Validate(ctx, makeAttr(t, op, tt.newWT, tt.oldWT, nil), nil)
+
+			require.Equal(t, tt.wantAuthorizerCluster, *capturedCluster)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }
