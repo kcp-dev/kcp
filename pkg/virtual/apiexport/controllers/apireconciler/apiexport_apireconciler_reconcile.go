@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -74,13 +75,16 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 	c.mutex.RUnlock()
 
 	// Get schemas and identities for base api export.
-	apiResourceSchemas, err := c.getSchemasFromAPIExport(ctx, apiExport)
+	apiResourceSchemas, reserved, err := c.getSchemasFromAPIExport(ctx, apiExport)
 	if err != nil {
 		return err
 	}
 	identities := map[schema.GroupResource]string{}
 	for gr := range apiResourceSchemas {
-		identities[gr] = apiExport.Status.IdentityHash
+		// reserved APIs are not stored per identity
+		if !reserved.Has(gr) {
+			identities[gr] = apiExport.Status.IdentityHash
+		}
 	}
 
 	clusterName := logicalcluster.From(apiExport)
@@ -171,7 +175,7 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 			export := obj.(*apisv1alpha2.APIExport)
 			logger := logger.WithValues(logging.FromPrefix("candidateAPIExport", export)...)
 			logger.V(4).Info("getting APIResourceSchemas for candidate APIExport")
-			candidates, err := c.getSchemasFromAPIExport(ctx, export)
+			candidates, candidatesReserved, err := c.getSchemasFromAPIExport(ctx, export)
 			if err != nil {
 				return err
 			}
@@ -186,7 +190,11 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 				}
 				logger.V(4).Info("got a match!")
 				apiResourceSchemas[gr] = apiResourceSchema
-				identities[gr] = pc.IdentityHash
+				// reserved APIs are not stored per identity
+				delete(identities, gr)
+				if !candidatesReserved.Has(gr) {
+					identities[gr] = pc.IdentityHash
+				}
 				claims[gr] = pc
 			}
 		}
@@ -315,14 +323,16 @@ func gvrString(gvr schema.GroupVersionResource) string {
 	return fmt.Sprintf("%s.%s.%s", gvr.Resource, gvr.Version, group)
 }
 
-func (c *APIReconciler) getSchemasFromAPIExport(ctx context.Context, apiExport *apisv1alpha2.APIExport) (map[schema.GroupResource]*apisv1alpha1.APIResourceSchema, error) {
+// getSchemasFromAPIExport returns the APIResourceSchemas the APIExport may publish, and which of their APIs are reserved.
+func (c *APIReconciler) getSchemasFromAPIExport(ctx context.Context, apiExport *apisv1alpha2.APIExport) (map[schema.GroupResource]*apisv1alpha1.APIResourceSchema, sets.Set[schema.GroupResource], error) {
 	logger := klog.FromContext(ctx)
 	apiResourceSchemas := map[schema.GroupResource]*apisv1alpha1.APIResourceSchema{}
+	reserved := sets.New[schema.GroupResource]()
 	for _, resourceSchema := range apiExport.Spec.Resources {
 		apiExportClusterName := logicalcluster.From(apiExport)
 		apiResourceSchema, err := c.apiResourceSchemaLister.Cluster(apiExportClusterName).Get(resourceSchema.Schema)
 		if err != nil && !apierrors.IsNotFound(err) {
-			return nil, err
+			return nil, nil, err
 		}
 		if apierrors.IsNotFound(err) {
 			logger.WithValues(
@@ -332,10 +342,24 @@ func (c *APIReconciler) getSchemasFromAPIExport(ctx context.Context, apiExport *
 			).V(3).Info("APIResourceSchema for APIExport not found")
 			continue
 		}
-		apiResourceSchemas[schema.GroupResource{Group: apiResourceSchema.Spec.Group, Resource: apiResourceSchema.Spec.Names.Plural}] = apiResourceSchema
+		gr := schema.GroupResource{Group: apiResourceSchema.Spec.Group, Resource: apiResourceSchema.Spec.Names.Plural}
+		// admission does not cover APIResourceSchemas persisted before it rejected reserved APIs
+		verdict := c.reservedAPIs.Export(apiExportClusterName, apiExport.Name, resourceSchema.Schema, gr)
+		if !verdict.Publishable {
+			logger.WithValues(
+				"schema", resourceSchema.Schema,
+				"exportClusterName", apiExportClusterName,
+				"exportName", apiExport.Name,
+			).Info("not serving APIResourceSchema for an API served by kcp itself", "groupResource", gr)
+			continue
+		}
+		apiResourceSchemas[gr] = apiResourceSchema
+		if verdict.Reserved {
+			reserved.Insert(gr)
+		}
 	}
 
-	return apiResourceSchemas, nil
+	return apiResourceSchemas, reserved, nil
 }
 
 // claimedBuiltInGroupResources returns all built-in group/resources to register for a claim.
