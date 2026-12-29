@@ -34,6 +34,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/cache/client/shard"
 	"github.com/kcp-dev/kcp/pkg/endpointslice"
+	"github.com/kcp-dev/kcp/pkg/mounts"
 )
 
 // TODO(gman0): consider adding caching for already discovered types.
@@ -114,8 +115,13 @@ func newVirtualStorageVerbsProvider(
 		return nil, fmt.Errorf("failed to retrieve virtual workspace URL: %v", err)
 	}
 
+	// The endpoint is read from an object its owner can write.
+	vrEndpoint, err := mounts.ValidateURL(vrEndpointURL)
+	if err != nil {
+		return nil, fmt.Errorf("untrusted virtual workspace endpoint %q: %w", vrEndpointURL, err)
+	}
 	vwCfg := rest.CopyConfig(opts.VWClientConfig)
-	vwCfg.Host = vrEndpointURL
+	vwCfg.Host = vrEndpoint.String()
 
 	apiResource, err := opts.APIResourceDiscoveryForResource(ctx, vwCfg, vrResource.GroupVersion())
 	if err != nil {
