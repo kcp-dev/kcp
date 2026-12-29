@@ -44,6 +44,8 @@ var builtIn = []schema.GroupResource{
 	{Group: "authorization.k8s.io", Resource: "selfsubjectrulesreviews"},
 	{Group: "authorization.k8s.io", Resource: "subjectaccessreviews"},
 	{Group: "certificates.k8s.io", Resource: "certificatesigningrequests"},
+	{Group: "certificates.k8s.io", Resource: "clustertrustbundles"},
+	{Group: "certificates.k8s.io", Resource: "podcertificaterequests"},
 	{Group: "coordination.k8s.io", Resource: "leasecandidates"},
 	{Group: "coordination.k8s.io", Resource: "leases"},
 	{Group: "events.k8s.io", Resource: "events"},
@@ -52,4 +54,5 @@ var builtIn = []schema.GroupResource{
 	{Group: "rbac.authorization.k8s.io", Resource: "clusterroles"},
 	{Group: "rbac.authorization.k8s.io", Resource: "rolebindings"},
 	{Group: "rbac.authorization.k8s.io", Resource: "roles"},
+	{Group: "storagemigration.k8s.io", Resource: "storageversionmigrations"},
 }
