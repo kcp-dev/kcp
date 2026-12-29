@@ -44,8 +44,10 @@ func TestWithUniformEntryRefusal(t *testing.T) {
 	routing.Forbidden().ServeHTTP(uniform, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/namespaces", http.NoBody))
 
 	// alice may enter the workspace abc, bob may not.
+	// carol is only authorized for the request, as a virtual workspace forwards it.
 	alice := &user.DefaultInfo{Name: "alice"}
 	bob := &user.DefaultInfo{Name: "bob"}
+	carol := &user.DefaultInfo{Name: "carol"}
 	serviceAccountOf := func(cluster string) user.Info {
 		return &user.DefaultInfo{
 			Name:  "system:serviceaccount:default:controller",
@@ -91,6 +93,15 @@ func TestWithUniformEntryRefusal(t *testing.T) {
 			handler:    denied,
 			wantStatus: http.StatusForbidden,
 			wantBody:   `namespaces is forbidden: User \"alice\" cannot list resource \"namespaces\" in API group \"\" at the cluster scope: RBAC: access denied`,
+			wantAsked:  true,
+		},
+		{
+			name:       "caller authorized for the request but not for the access to the workspace",
+			cluster:    &request.Cluster{Name: "abc"},
+			user:       carol,
+			handler:    denied,
+			wantStatus: http.StatusForbidden,
+			wantBody:   `User \"carol\" cannot list resource \"namespaces\"`,
 			wantAsked:  true,
 		},
 		{
@@ -151,10 +162,19 @@ func TestWithUniformEntryRefusal(t *testing.T) {
 				if attributes.GetVerb() == "access" && attributes.GetPath() == "/" && attributes.GetUser().GetName() == "alice" {
 					return authorizer.DecisionAllow, "", nil
 				}
+				if attributes.GetVerb() == "list" && attributes.GetResource() == "namespaces" && attributes.GetUser().GetName() == "carol" {
+					return authorizer.DecisionAllow, "", nil
+				}
 				return authorizer.DecisionNoOpinion, "", nil
 			})
 
-			ctx := t.Context()
+			ctx := request.WithRequestInfo(t.Context(), &request.RequestInfo{
+				IsResourceRequest: true,
+				Verb:              "list",
+				APIVersion:        "v1",
+				Resource:          "namespaces",
+				Path:              "/api/v1/namespaces",
+			})
 			if tc.cluster != nil {
 				ctx = request.WithCluster(ctx, *tc.cluster)
 			}

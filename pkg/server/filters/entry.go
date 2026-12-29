@@ -22,6 +22,7 @@ import (
 	"net/http"
 
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/apiserver/pkg/endpoints/filters"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/endpoints/responsewriter"
 	"k8s.io/klog/v2"
@@ -104,6 +105,17 @@ func mayEnter(req *http.Request, authz authorizer.Authorizer) bool {
 		Verb: "access",
 		Path: "/",
 	})
+	if err == nil && decision == authorizer.DecisionAllow {
+		return true
+	}
+
+	// The virtual workspaces forward requests with a synthetic group that is authorized for single requests and never for the access verb.
+	// If this request is authorized the 403 is from behind the authorization, e.g. from admission.
+	attributes, err := filters.GetAuthorizerAttributes(ctx)
+	if err != nil {
+		return false
+	}
+	decision, _, err = authz.Authorize(ctx, attributes)
 	return err == nil && decision == authorizer.DecisionAllow
 }
 
