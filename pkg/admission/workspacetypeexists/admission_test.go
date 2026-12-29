@@ -205,6 +205,9 @@ func TestAdmit(t *testing.T) {
 				getType:                getType(tt.types),
 				logicalClusterLister:   fakeLogicalClusterClusterLister(tt.logicalClusters),
 				transitiveTypeResolver: NewTransitiveTypeResolver(typeLister.GetByPath),
+				createAuthorizer: func(logicalcluster.Name, kcpkubernetesclientset.ClusterInterface, delegated.Options) (authorizer.Authorizer, error) {
+					return &fakeAuthorizer{authorized: authorizer.DecisionAllow}, nil
+				},
 			}
 			ctx := request.WithCluster(context.Background(), request.Cluster{Name: tt.clusterName})
 			if err := o.Admit(ctx, tt.a, nil); (err != nil) != tt.wantErr {
@@ -551,6 +554,80 @@ type fakeAuthorizer struct {
 
 func (a *fakeAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorized authorizer.Decision, reason string, err error) {
 	return a.authorized, "reason", a.err
+}
+
+type verbAwareAuthorizer struct {
+	allow func(attr authorizer.Attributes) bool
+}
+
+func (a verbAwareAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+	if a.allow(attr) {
+		return authorizer.DecisionAllow, "", nil
+	}
+	return authorizer.DecisionNoOpinion, "denied by test", nil
+}
+
+// A user must not be able to tell a type they may not use from one that does not exist,
+// neither by using it nor by using a type of their own that extends it.
+func TestMissingAndForbiddenTypesAnswerTheSame(t *testing.T) {
+	t.Parallel()
+
+	parent := newType("root:org:parent").WorkspaceType
+	// The user may use every type but this one.
+	secret := newType("root:other:secret").withAdditionalLabel(map[string]string{"secret": "true"}).WorkspaceType
+	own := newType("root:org:ws:own").extending("root:other:secret").WorkspaceType
+
+	tests := map[string]struct {
+		types    []*tenancyv1alpha1.WorkspaceType
+		typeName string
+	}{
+		"type that does not exist": {
+			types:    []*tenancyv1alpha1.WorkspaceType{parent},
+			typeName: "root:other:secret",
+		},
+		"type without the use permission": {
+			types:    []*tenancyv1alpha1.WorkspaceType{parent, secret},
+			typeName: "root:other:secret",
+		},
+		"type extending one that does not exist": {
+			types:    []*tenancyv1alpha1.WorkspaceType{parent, own},
+			typeName: "root:org:ws:own",
+		},
+		"type extending one without the use permission": {
+			types:    []*tenancyv1alpha1.WorkspaceType{parent, own, secret},
+			typeName: "root:org:ws:own",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			o := &workspacetypeExists{
+				Handler: admission.NewHandler(admission.Create, admission.Update),
+				getType: getType(tt.types),
+				logicalClusterLister: fakeLogicalClusterClusterLister([]*corev1alpha1.LogicalCluster{
+					newLogicalCluster("root:org:ws").withType("root:org", "parent").LogicalCluster,
+				}),
+				createAuthorizer: func(logicalcluster.Name, kcpkubernetesclientset.ClusterInterface, delegated.Options) (authorizer.Authorizer, error) {
+					return verbAwareAuthorizer{allow: func(attr authorizer.Attributes) bool { return attr.GetName() != "secret" }}, nil
+				},
+				transitiveTypeResolver: NewTransitiveTypeResolver(fakeWorkspaceTypeClusterLister(tt.types).GetByPath),
+			}
+			attr := createAttr(newWorkspace("root:org:ws:test").withType(tt.typeName).Workspace)
+			ctx := request.WithCluster(t.Context(), request.Cluster{Name: "root:org:ws"})
+
+			err := o.Admit(ctx, attr, nil)
+			if err == nil {
+				err = o.Validate(ctx, attr, nil)
+			}
+			require.True(t, apierrors.IsForbidden(err), "expected forbidden, got: %v", err)
+			require.ErrorContains(t, err, "unable to use workspace type "+tt.typeName+": it does not exist, or the verb='use' permission is missing on it or on a type it extends")
+
+			labels := attr.GetObject().(metav1.Object).GetLabels()
+			require.NotContains(t, labels, "secret", "a webhook must not see the labels of the type")
+		})
+	}
 }
 
 func TestTransitiveTypeResolverResolve(t *testing.T) {
