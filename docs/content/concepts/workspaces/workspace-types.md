@@ -148,6 +148,11 @@ spec:
     not just in your own. The same applies when a `Workspace`'s `spec.type` references a
     type by path.
 
+    The permission is checked when you add the reference to a `WorkspaceType`, and again
+    when you create a `Workspace` of that type. A type referenced without a `path` has to
+    exist when you add the reference. A reference into a workspace that was just created
+    on another shard is refused until this shard knows that workspace, so retry it.
+
 ### Lifecycle Permissions
 
 A `WorkspaceType` can declare the RBAC rules its initializer and terminator controllers are

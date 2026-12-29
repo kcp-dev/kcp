@@ -29,9 +29,11 @@ import (
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
@@ -170,7 +172,11 @@ func (o *workspacetypeExists) Admit(ctx context.Context, a admission.Attributes,
 		Name: ws.Spec.Type.Name,
 	})
 	if err != nil {
-		return admission.NewForbidden(a, err)
+		return forbiddenType(ctx, a, *ws.Spec.Type, err)
+	}
+	// Must precede the changes below: webhooks see them, which tells the user that the type exists.
+	if err := o.checkUse(ctx, a.GetUserInfo(), wt); err != nil {
+		return forbiddenType(ctx, a, *ws.Spec.Type, err)
 	}
 	if ws.Spec.Type.Path == "" {
 		ws.Spec.Type.Path = canonicalPathFrom(wt).String()
@@ -181,11 +187,60 @@ func (o *workspacetypeExists) Admit(ctx context.Context, a admission.Attributes,
 	return updateUnstructured(u, ws)
 }
 
-func (o *workspacetypeExists) resolveTypeRef(workspacePath logicalcluster.Path, ref tenancyv1alpha1.WorkspaceTypeReference) (*tenancyv1alpha1.WorkspaceType, error) {
-	return resolveWorkspaceTypeReference(workspacePath, ref, o.getType)
+// checkUse returns an error if u may not use wt.
+// The error names wt and must not be returned to the user, see forbiddenType.
+func (o *workspacetypeExists) checkUse(ctx context.Context, u user.Info, wt *tenancyv1alpha1.WorkspaceType) error {
+	authz, err := o.createAuthorizer(logicalcluster.From(wt), o.deepSARClient, delegated.Options{})
+	if err != nil {
+		return fmt.Errorf("unable to determine access to workspace type %s: %w", canonicalPathFrom(wt).Join(wt.Name), err)
+	}
+	if err := CheckUse(ctx, u, wt.Name, authz); err != nil {
+		return fmt.Errorf("workspace type %s: %w", canonicalPathFrom(wt).Join(wt.Name), err)
+	}
+	return nil
 }
 
-func resolveWorkspaceTypeReference(workspacePath logicalcluster.Path, ref tenancyv1alpha1.WorkspaceTypeReference, getter func(logicalcluster.Path, string) (*tenancyv1alpha1.WorkspaceType, error)) (*tenancyv1alpha1.WorkspaceType, error) {
+// CheckUse returns an error if u does not have the 'use' verb on the workspace type.
+// The type does not have to exist.
+//
+// authz decides for the logical cluster of the type.
+func CheckUse(ctx context.Context, u user.Info, typeName string, authz authorizer.Authorizer) error {
+	decision, _, err := authz.Authorize(ctx, authorizer.AttributesRecord{
+		User:            u,
+		Verb:            "use",
+		APIGroup:        tenancyv1alpha1.SchemeGroupVersion.Group,
+		APIVersion:      tenancyv1alpha1.SchemeGroupVersion.Version,
+		Resource:        "workspacetypes",
+		Name:            typeName,
+		ResourceRequest: true,
+	})
+	if err != nil {
+		return fmt.Errorf("unable to determine access: %w", err)
+	}
+	if decision != authorizer.DecisionAllow {
+		return errors.New("missing verb='use' permission")
+	}
+	return nil
+}
+
+// forbiddenType returns the error for a workspace type that cannot be resolved or that the user may not use.
+// It is the same for both, also for the types ref extends, and only names ref:
+// the user must not learn whether a type exists or the path of its workspace.
+//
+// reason is logged.
+func forbiddenType(ctx context.Context, a admission.Attributes, ref tenancyv1alpha1.WorkspaceTypeReference, reason error) error {
+	name := logicalcluster.NewPath(ref.Path).Join(string(ref.Name))
+	klog.FromContext(ctx).V(4).Info("refusing workspace type", "type", name, "reason", reason.Error())
+	return admission.NewForbidden(a, fmt.Errorf("unable to use workspace type %s: it does not exist, or the verb='use' permission is missing on it or on a type it extends", name))
+}
+
+func (o *workspacetypeExists) resolveTypeRef(workspacePath logicalcluster.Path, ref tenancyv1alpha1.WorkspaceTypeReference) (*tenancyv1alpha1.WorkspaceType, error) {
+	return ResolveWorkspaceTypeReference(workspacePath, ref, o.getType)
+}
+
+// ResolveWorkspaceTypeReference returns the workspace type ref points to.
+// Without a path it is searched from workspacePath upwards and in root last.
+func ResolveWorkspaceTypeReference(workspacePath logicalcluster.Path, ref tenancyv1alpha1.WorkspaceTypeReference, getter func(logicalcluster.Path, string) (*tenancyv1alpha1.WorkspaceType, error)) (*tenancyv1alpha1.WorkspaceType, error) {
 	if ref.Path != "" {
 		wt, err := getter(logicalcluster.NewPath(ref.Path), string(ref.Name))
 		if err != nil {
@@ -272,36 +327,21 @@ func (o *workspacetypeExists) Validate(ctx context.Context, a admission.Attribut
 			Path: ws.Spec.Type.Path,
 		})
 		if err != nil {
-			return admission.NewForbidden(a, err)
+			return forbiddenType(ctx, a, *ws.Spec.Type, err)
 		}
 		wtAliases, err := o.transitiveTypeResolver.Resolve(wt)
 		if err != nil {
-			return admission.NewForbidden(a, err)
+			return forbiddenType(ctx, a, *ws.Spec.Type, err)
 		}
 
 		if ws.Spec.Type.Path == "" {
 			return admission.NewForbidden(a, fmt.Errorf("spec.type.path must be set"))
 		}
 
+		// Must precede every check with another answer: the user may define a type that extends one they may not use.
 		for _, alias := range wtAliases {
-			authz, err := o.createAuthorizer(logicalcluster.From(alias), o.deepSARClient, delegated.Options{})
-			if err != nil {
-				return admission.NewForbidden(a, fmt.Errorf("unable to determine access to workspace type %q", ws.Spec.Type))
-			}
-
-			useAttr := authorizer.AttributesRecord{
-				User:            a.GetUserInfo(),
-				Verb:            "use",
-				APIGroup:        tenancyv1alpha1.SchemeGroupVersion.Group,
-				APIVersion:      tenancyv1alpha1.SchemeGroupVersion.Version,
-				Resource:        "workspacetypes",
-				Name:            alias.Name,
-				ResourceRequest: true,
-			}
-			if decision, _, err := authz.Authorize(ctx, useAttr); err != nil {
-				return admission.NewForbidden(a, fmt.Errorf("unable to determine access to workspace type %s:%s: %w", canonicalPathFrom(alias), alias.Name, err))
-			} else if decision != authorizer.DecisionAllow {
-				return admission.NewForbidden(a, fmt.Errorf("unable to use workspace type %s:%s: missing verb='use' permission on workspacetype", canonicalPathFrom(alias), alias.Name))
+			if err := o.checkUse(ctx, a.GetUserInfo(), alias); err != nil {
+				return forbiddenType(ctx, a, *ws.Spec.Type, err)
 			}
 		}
 
@@ -444,7 +484,7 @@ func (r *transitiveTypeResolver) resolve(wt *tenancyv1alpha1.WorkspaceType, seen
 
 	ret := make([]*tenancyv1alpha1.WorkspaceType, 0, len(wt.Spec.Extend.With))
 	for _, baseTypeRef := range wt.Spec.Extend.With {
-		baseType, err := resolveWorkspaceTypeReference(canonicalPathFrom(wt), baseTypeRef, r.getter)
+		baseType, err := ResolveWorkspaceTypeReference(canonicalPathFrom(wt), baseTypeRef, r.getter)
 		if err != nil {
 			return nil, fmt.Errorf("unable to find inherited workspace type %s", baseTypeRef.Name)
 		}
