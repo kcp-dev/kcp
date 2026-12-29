@@ -48,6 +48,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/cache/client/shard"
 	"github.com/kcp-dev/kcp/pkg/endpointslice"
 	"github.com/kcp-dev/kcp/pkg/indexers"
+	"github.com/kcp-dev/kcp/pkg/mounts"
 	"github.com/kcp-dev/kcp/pkg/proxy/authheaders"
 	"github.com/kcp-dev/kcp/pkg/reconciler/dynamicrestmapper"
 	kcpfilters "github.com/kcp-dev/kcp/pkg/server/filters"
@@ -397,10 +398,20 @@ func (s *Server) getAPIBindingForRequest(
 }
 
 func newVirtualResourceHandler(cfg *rest.Config, vwURL, clusterNameOrWildcard string, inboundHops int) (http.Handler, error) {
-	scopedURL, err := url.Parse(virtualResourceURLWithCluster(vwURL, clusterNameOrWildcard))
+	// The endpoint is read from an object its owner can write and receives the identity of the caller.
+	vwEndpoint, err := mounts.ValidateURL(vwURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("untrusted virtual workspace endpoint %q: %w", vwURL, err)
 	}
+	// Formats the URL like so:
+	//     <Virtual resource VW endpoint>/clusters/<Target cluster>
+	// E.g.:
+	//     /services/replication/1oget0q1249b2vcy/sheriffs/clusters/385doly4poks8a45/apis/wildwest.dev/v1alpha1/sheriffs
+	if vwEndpoint.Path == "" {
+		// JoinPath yields a relative path from an empty one, which is not a valid request target.
+		vwEndpoint.Path = "/"
+	}
+	scopedURL := vwEndpoint.JoinPath("clusters", url.PathEscape(clusterNameOrWildcard))
 
 	tr, err := rest.TransportFor(cfg)
 	if err != nil {
@@ -433,12 +444,4 @@ func newVirtualResourceHandler(cfg *rest.Config, vwURL, clusterNameOrWildcard st
 	}
 
 	return proxy, nil
-}
-
-func virtualResourceURLWithCluster(vwURL, clusterNameOrWildcard string) string {
-	// Formats the URL like so:
-	//     <Virtual resource VW endpoint>/clusters/<Target cluster>
-	// E.g.:
-	//     /services/replication/1oget0q1249b2vcy/sheriffs/clusters/385doly4poks8a45/apis/wildwest.dev/v1alpha1/sheriffs
-	return fmt.Sprintf("%s/clusters/%s", vwURL, clusterNameOrWildcard)
 }

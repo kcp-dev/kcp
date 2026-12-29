@@ -19,36 +19,19 @@ package apireconciler
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/ptr"
 
 	"github.com/kcp-dev/logicalcluster/v3"
-	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	cachev1alpha1 "github.com/kcp-dev/sdk/apis/cache/v1alpha1"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apidefinition"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
-)
 
-func findResourceSchemaByClusterCachedResourceEndpointSlice(
-	export *apisv1alpha2.APIExport,
-	endpointSlice *cachev1alpha1.ClusterCachedResourceEndpointSlice,
-) *apisv1alpha2.ResourceSchema {
-	resIdx := slices.IndexFunc(export.Spec.Resources, func(res apisv1alpha2.ResourceSchema) bool {
-		return res.Storage.Virtual != nil &&
-			ptr.Deref(res.Storage.Virtual.Reference.APIGroup, "") == cachev1alpha1.SchemeGroupVersion.Group &&
-			res.Storage.Virtual.Reference.Kind == "ClusterCachedResourceEndpointSlice" &&
-			res.Storage.Virtual.Reference.Name == endpointSlice.Name
-	})
-	if resIdx >= 0 {
-		return &export.Spec.Resources[resIdx]
-	}
-	return nil
-}
+	"github.com/kcp-dev/kcp/pkg/virtual/replication"
+)
 
 func (c *APIReconciler) reconcile(ctx context.Context, endpointSlice *cachev1alpha1.ClusterCachedResourceEndpointSlice, apiDomainKey dynamiccontext.APIDomainKey) error {
 	logger := klog.FromContext(ctx)
@@ -90,7 +73,7 @@ func (c *APIReconciler) reconcile(ctx context.Context, endpointSlice *cachev1alp
 
 	// Next, we should be able to find this slice referenced in the export's resources.
 
-	res := findResourceSchemaByClusterCachedResourceEndpointSlice(export, endpointSlice)
+	res := replication.ResourceSchemaFor(export, endpointSlice)
 	if res == nil {
 		logger.Error(nil, "APIExport doesn't export this ClusterCachedResourceEndpointSlice")
 		return nil

@@ -39,6 +39,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
 	"github.com/kcp-dev/kcp/pkg/reconciler/apis/apibinding"
+	"github.com/kcp-dev/kcp/pkg/virtual/replication"
 	"github.com/kcp-dev/kcp/pkg/virtual/replication/apidomainkey"
 )
 
@@ -131,12 +132,8 @@ func (a *contentAuthorizer) Authorize(ctx context.Context, attr authorizer.Attri
 
 		// Find the GR from the export's resource entry that references this endpoint slice.
 		var wrappedGR schema.GroupResource
-		for _, res := range export.Spec.Resources {
-			if res.Storage.Virtual != nil &&
-				res.Storage.Virtual.Reference.Name == slice.Name {
-				wrappedGR = schema.GroupResource{Group: res.Group, Resource: res.Name}
-				break
-			}
+		if res := replication.ResourceSchemaFor(export, slice); res != nil {
+			wrappedGR = schema.GroupResource{Group: res.Group, Resource: res.Name}
 		}
 
 		var binding *apisv1alpha2.APIBinding
@@ -145,6 +142,19 @@ func (a *contentAuthorizer) Authorize(ctx context.Context, attr authorizer.Attri
 		}
 		if err != nil || binding == nil {
 			return authorizer.DecisionDeny, "could not find suitable APIBinding in target logical cluster", nil //nolint:nilerr // this is on purpose, we want to deny, not return a server error
+		}
+
+		// The resource may be bound from another export under the same name.
+		if binding.Spec.Reference.Export == nil {
+			return authorizer.DecisionDeny, "the APIBinding in target logical cluster is for another APIExport", nil
+		}
+		boundExportPath := logicalcluster.NewPath(binding.Spec.Reference.Export.Path)
+		if boundExportPath.Empty() {
+			boundExportPath = logicalcluster.From(binding).Path()
+		}
+		boundExport, err := a.getAPIExportByPath(boundExportPath, binding.Spec.Reference.Export.Name)
+		if err != nil || logicalcluster.From(boundExport) != logicalcluster.From(export) || boundExport.Name != export.Name {
+			return authorizer.DecisionDeny, "the APIBinding in target logical cluster is for another APIExport", nil //nolint:nilerr // this is on purpose, we want to deny, not return a server error
 		}
 	}
 
