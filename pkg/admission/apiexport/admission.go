@@ -25,15 +25,20 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/apis"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 
 	"github.com/kcp-dev/kcp/pkg/admission/helpers"
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
 	builtinapiexport "github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas/builtin"
 )
 
@@ -44,7 +49,13 @@ const PluginName = "apis.kcp.io/APIExport"
 func Register(plugins *admission.Plugins) {
 	plugins.Register(PluginName,
 		func(_ io.Reader) (admission.Interface, error) {
-			return NewAPIExportAdmission(builtinapiexport.IsBuiltInAPI), nil
+			reservedAPIs, err := reservedapis.New()
+			if err != nil {
+				return nil, err
+			}
+			plugin := NewAPIExportAdmission(builtinapiexport.IsBuiltInAPI)
+			plugin.reservedAPIs = reservedAPIs
+			return plugin, nil
 		})
 }
 
@@ -53,6 +64,8 @@ type APIExportAdmission struct {
 	*admission.Handler
 
 	isBuiltIn func(apis.GroupResource) bool
+
+	reservedAPIs *reservedapis.Classifier
 }
 
 // NewAPIExportAdmission constructs a new APIExportAdmission admission plugin.
@@ -118,6 +131,9 @@ func (e *APIExportAdmission) Validate(ctx context.Context, a admission.Attribute
 		ae := &apisv1alpha2.APIExport{}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, ae); err != nil {
 			return fmt.Errorf("failed to convert unstructured to APIExport: %w", err)
+		}
+		if err := validateNoResourceSchemasAnnotation(a, u); err != nil {
+			return admission.NewForbidden(a, err)
 		}
 		if err := e.validatev1alpha2(ctx, a, ae); err != nil {
 			return err
@@ -187,6 +203,24 @@ func (e *APIExportAdmission) validatev1alpha2(ctx context.Context, a admission.A
 		}
 	}
 
+	clusterName, err := request.ClusterNameFrom(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve cluster from context: %w", err)
+	}
+
+	// A resource the APIExport already has does not change what is published.
+	// A reserved one persisted before this check is not served and stays maintainable.
+	old, err := e.oldAPIExport(a)
+	if err != nil {
+		return err
+	}
+	persisted := sets.New[apisv1alpha2.ResourceSchema]()
+	if old != nil {
+		for _, rs := range old.Spec.Resources {
+			persisted.Insert(apisv1alpha2.ResourceSchema{Group: rs.Group, Name: rs.Name, Schema: rs.Schema})
+		}
+	}
+
 	for i, rs := range ae.Spec.Resources {
 		path := field.NewPath("spec").Child("resources").Index(i)
 		if err := validateResourceSchema(rs, path); err != nil {
@@ -195,6 +229,53 @@ func (e *APIExportAdmission) validatev1alpha2(ctx context.Context, a admission.A
 		if err := helpers.ValidateRootOnlyGroup(ctx, rs.Group); err != nil {
 			return admission.NewForbidden(a, field.Forbidden(path.Child("group"), err.Error()))
 		}
+		if persisted.Has(apisv1alpha2.ResourceSchema{Group: rs.Group, Name: rs.Name, Schema: rs.Schema}) {
+			continue
+		}
+		if err := e.validateNotReserved(a, clusterName, ae.Name, rs, path); err != nil {
+			return admission.NewForbidden(a, err)
+		}
+	}
+
+	return nil
+}
+
+func (e *APIExportAdmission) oldAPIExport(a admission.Attributes) (*apisv1alpha2.APIExport, error) {
+	u, ok := a.GetOldObject().(*unstructured.Unstructured)
+	if !ok {
+		return nil, nil
+	}
+
+	switch a.GetKind().GroupVersion().Version {
+	case apisv1alpha1.SchemeGroupVersion.Version:
+		old := &apisv1alpha1.APIExport{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, old); err != nil {
+			return nil, fmt.Errorf("failed to convert unstructured to APIExport: %w", err)
+		}
+		v2 := new(apisv1alpha2.APIExport)
+		if err := apisv1alpha2.Convert_v1alpha1_APIExport_To_v1alpha2_APIExport(old, v2, nil); err != nil {
+			return nil, fmt.Errorf("failed to convert v1alpha1 APIExport to v1alpha2: %w", err)
+		}
+		return v2, nil
+	case apisv1alpha2.SchemeGroupVersion.Version:
+		old := &apisv1alpha2.APIExport{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, old); err != nil {
+			return nil, fmt.Errorf("failed to convert unstructured to APIExport: %w", err)
+		}
+		return old, nil
+	}
+
+	return nil, nil
+}
+
+// validateNotReserved rejects a resource that publishes an API kcp serves itself, by its declared group and name.
+// Only kcp itself passes for the APIExports it bootstraps in the root logical cluster.
+func (e *APIExportAdmission) validateNotReserved(a admission.Attributes, clusterName logicalcluster.Name, exportName string, resourceSchema apisv1alpha2.ResourceSchema, path *field.Path) *field.Error {
+	gr := schema.GroupResource{Group: resourceSchema.Group, Resource: resourceSchema.Name}
+	verdict := e.reservedAPIs.Export(clusterName, exportName, resourceSchema.Schema, gr)
+	// write access to the root logical cluster does not make its holder kcp
+	if !verdict.Publishable || verdict.Reserved && !isSystemPrivileged(a) {
+		return field.Forbidden(path, fmt.Sprintf("%s is served by kcp itself and cannot be published by an APIExport", gr))
 	}
 
 	return nil
@@ -214,6 +295,23 @@ func validateResourceSchema(resourceSchema apisv1alpha2.ResourceSchema, path *fi
 	}
 
 	return nil
+}
+
+// validateNoResourceSchemasAnnotation rejects a v1alpha2 write that sets the annotation carrying the resources v1alpha1 cannot represent.
+// v1alpha2 has spec.resources for them, the annotation would only be picked up as resources by a later v1alpha1 write.
+// An annotation the object already has may stay, so that the object remains maintainable.
+func validateNoResourceSchemasAnnotation(a admission.Attributes, u *unstructured.Unstructured) *field.Error {
+	value, found := u.GetAnnotations()[apisv1alpha2.ResourceSchemasAnnotation]
+	if !found {
+		return nil
+	}
+	if old, ok := a.GetOldObject().(*unstructured.Unstructured); ok {
+		if oldValue, oldFound := old.GetAnnotations()[apisv1alpha2.ResourceSchemasAnnotation]; oldFound && oldValue == value {
+			return nil
+		}
+	}
+	return field.Forbidden(field.NewPath("metadata").Child("annotations").Key(apisv1alpha2.ResourceSchemasAnnotation),
+		"is set by kcp on v1alpha1 APIExports only, use spec.resources")
 }
 
 func validateOverhangingResourceSchemas(_ context.Context, _ admission.Attributes, ae *apisv1alpha1.APIExport) error {
