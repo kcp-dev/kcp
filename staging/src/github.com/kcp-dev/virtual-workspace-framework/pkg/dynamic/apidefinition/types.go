@@ -60,6 +60,21 @@ type RequestContexter interface {
 	WithRequestContext(ctx context.Context) context.Context
 }
 
+type dispatchAuthorizationKey struct{}
+
+// WithDispatchAuthorization marks the context of the authorization of a request for the definition it was dispatched to.
+func WithDispatchAuthorization(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dispatchAuthorizationKey{}, true)
+}
+
+// IsDispatchAuthorization reports whether a request is authorized for the definition it was dispatched to.
+// Its attributes passed the authorizer before the dispatch.
+// That does not hold for any other authorization while the request is served, e.g. of a create by an update or a patch.
+func IsDispatchAuthorization(ctx context.Context) bool {
+	marked, _ := ctx.Value(dispatchAuthorizationKey{}).(bool)
+	return marked
+}
+
 // APIDefinitionSet contains the APIDefinition objects for the APIs of an API domain.
 type APIDefinitionSet map[schema.GroupVersionResource]APIDefinition
 

@@ -164,7 +164,7 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			responsewriters.ErrorNegotiated(apierrors.NewInternalError(err), errorCodecs, schema.GroupVersion{}, w, req)
 			return
 		}
-		decision, reason, err := r.authorizer.Authorize(ctx, attributes)
+		decision, reason, err := r.authorizer.Authorize(apidefinition.WithDispatchAuthorization(ctx), attributes)
 		if err != nil {
 			responsewriters.ErrorNegotiated(apierrors.NewInternalError(err), errorCodecs, schema.GroupVersion{}, w, req)
 			return
