@@ -101,27 +101,7 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 			continue
 		}
 
-		apiBindingVerbs := sets.New(permissionClaim.Verbs...)
-
-		apiExportVerbs := sets.New[string]()
-		for _, exportPermissionClaim := range export.Spec.PermissionClaims {
-			if exportPermissionClaim.EqualGRI(permissionClaim.PermissionClaim) {
-				apiExportVerbs.Insert(exportPermissionClaim.Verbs...)
-				break
-			}
-		}
-
-		// a wildcard on either side allows everything the other side allows.
-		var allowedVerbs sets.Set[string]
-		switch {
-		case apiExportVerbs.Has(WildcardVerb):
-			allowedVerbs = apiBindingVerbs
-		case apiBindingVerbs.Has(WildcardVerb):
-			allowedVerbs = apiExportVerbs
-		default:
-			allowedVerbs = apiBindingVerbs.Intersection(apiExportVerbs)
-		}
-
+		allowedVerbs := permissionclaim.AllowedVerbs(permissionClaim.Verbs, permissionclaim.ExportedVerbs(export, permissionClaim.PermissionClaim))
 		if verbClaimed(allowedVerbs) {
 			return true
 		}
