@@ -21,23 +21,31 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/utils/ptr"
 
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
@@ -48,8 +56,10 @@ import (
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcptesting "github.com/kcp-dev/sdk/testing"
 	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
+	kcptestingserver "github.com/kcp-dev/sdk/testing/server"
 
 	"github.com/kcp-dev/kcp/config/helpers"
+	webhookserver "github.com/kcp-dev/kcp/test/e2e/fixtures/webhook"
 	"github.com/kcp-dev/kcp/test/e2e/framework"
 )
 
@@ -149,6 +159,139 @@ func TestServiceAccountTokenClaimSeveralBindings(t *testing.T) {
 	err = createToken("unselected")
 	require.True(t, apierrors.IsNotFound(err), "list must not allow to mint a token: %v", err)
 	require.NoError(t, createToken("selected"))
+}
+
+// TestServiceAccountTokenClaimReplacedAccount validates that a token is only minted for the ServiceAccount the virtual workspace checked the claims for, not for another one that took its name in the meantime.
+func TestServiceAccountTokenClaimReplacedAccount(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+	kcpClusterClient, err := kcpclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
+	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumer := logicalcluster.Name(consumerWorkspace.Spec.Cluster)
+	consumerServiceAccounts := kubeClusterClient.Cluster(consumerPath).CoreV1().ServiceAccounts("default")
+
+	mintable := map[string]string{"mintable": "yes"}
+	for _, name := range []string{"replaced", "eligible"} {
+		_, err := consumerServiceAccounts.Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: mintable}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+
+	list := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "serviceaccounts"}, Verbs: []string{"list"}}
+	mint := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "serviceaccounts/token"}, Verbs: []string{"create"}}
+	_, err = kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Create(t.Context(), &apisv1alpha2.APIExport{
+		ObjectMeta: metav1.ObjectMeta{Name: "tokens"},
+		Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{list, mint}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	bindClaims(t, kcpClusterClient, consumerPath, providerPath, "tokens", "tokens",
+		apisv1alpha2.ScopedPermissionClaim{
+			PermissionClaim: list,
+			Selector:        apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: mintable}},
+		},
+		apisv1alpha2.ScopedPermissionClaim{PermissionClaim: mint, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}},
+	)
+
+	t.Logf("A webhook in the consumer holds the token request back once the virtual workspace forwarded it")
+	scheme := runtime.NewScheme()
+	require.NoError(t, admissionv1.AddToScheme(scheme))
+	require.NoError(t, authenticationv1.AddToScheme(scheme))
+	var hold atomic.Bool
+	held, release := make(chan struct{}), make(chan struct{})
+	releaseHeld := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHeld)
+	webhook := webhookserver.AdmissionWebhookServer{
+		ResponseFn: func(_ runtime.Object, review *admissionv1.AdmissionReview) (*admissionv1.AdmissionResponse, error) {
+			if review.Request.Name == "replaced" && hold.CompareAndSwap(true, false) {
+				close(held)
+				<-release
+			}
+			return &admissionv1.AdmissionResponse{Allowed: true}, nil
+		},
+		ObjectGVK:    authenticationv1.SchemeGroupVersion.WithKind("TokenRequest"),
+		Deserializer: serializer.NewCodecFactory(scheme).UniversalDeserializer(),
+	}
+	port, err := kcptestingserver.GetFreePort(t)
+	require.NoError(t, err)
+	certDir := filepath.Dir(server.KubeconfigPath())
+	webhook.StartTLS(t, filepath.Join(certDir, "apiserver.crt"), filepath.Join(certDir, "apiserver.key"), cfg.Host, port)
+	webhookURL := webhook.GetURL()
+	_, err = kubeClusterClient.Cluster(consumerPath).AdmissionregistrationV1().MutatingWebhookConfigurations().Create(t.Context(), &admissionregistrationv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "hold-token-requests"},
+		Webhooks: []admissionregistrationv1.MutatingWebhook{{
+			Name: "hold-token-requests.kcp.io",
+			ClientConfig: admissionregistrationv1.WebhookClientConfig{
+				URL:      &webhookURL,
+				CABundle: cfg.CAData,
+			},
+			Rules: []admissionregistrationv1.RuleWithOperations{{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+				Rule: admissionregistrationv1.Rule{
+					APIGroups:   []string{""},
+					APIVersions: []string{"v1"},
+					Resources:   []string{"serviceaccounts/token"},
+				},
+			}},
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			TimeoutSeconds:          ptr.To[int32](30),
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	vwCfg := rest.CopyConfig(cfg)
+	vwCfg.Host = vwURL(t, kcpClusterClient, cfg, providerPath, "tokens", consumerWorkspace, consumerPath)
+	vwClient, err := kcpkubernetesclientset.NewForConfig(vwCfg)
+	require.NoError(t, err)
+	createToken := func(name string) error {
+		_, err := vwClient.Cluster(consumer.Path()).CoreV1().ServiceAccounts("default").CreateToken(t.Context(), name, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
+		return err
+	}
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		err := createToken("eligible")
+		return err == nil && webhook.Calls() > 0, fmt.Sprintf("webhook calls: %d, error: %v", webhook.Calls(), err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+	t.Logf("A token request naming a UID is only served for the ServiceAccount with that UID")
+	eligible, err := consumerServiceAccounts.Get(t.Context(), "eligible", metav1.GetOptions{})
+	require.NoError(t, err)
+	createTokenFor := func(uid types.UID) error {
+		_, err := vwClient.Cluster(consumer.Path()).CoreV1().ServiceAccounts("default").CreateToken(t.Context(), "eligible", &authenticationv1.TokenRequest{ObjectMeta: metav1.ObjectMeta{UID: uid}}, metav1.CreateOptions{})
+		return err
+	}
+	require.NoError(t, createTokenFor(eligible.UID))
+	err = createTokenFor("another-uid")
+	require.True(t, apierrors.IsConflict(err), "the token must not be minted for another UID than the request names: %v", err)
+
+	t.Logf("A token request for the selected ServiceAccount is pending in the consumer")
+	hold.Store(true)
+	pending := make(chan error, 1)
+	go func() { pending <- createToken("replaced") }()
+	select {
+	case <-held:
+	case err := <-pending:
+		require.FailNow(t, "the token request was not held back", "error: %v", err)
+	case <-time.After(wait.ForeverTestTimeout):
+		require.FailNow(t, "the token request did not reach the consumer")
+	}
+
+	t.Logf("The consumer replaces the ServiceAccount with one the claim does not select")
+	require.NoError(t, consumerServiceAccounts.Delete(t.Context(), "replaced", metav1.DeleteOptions{}))
+	_, err = consumerServiceAccounts.Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "replaced"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	releaseHeld()
+	err = <-pending
+	require.True(t, apierrors.IsConflict(err), "the token must not be minted for the ServiceAccount that took the name: %v", err)
+	require.NoError(t, createToken("eligible"), "tokens of other selected ServiceAccounts are still minted")
 }
 
 // TestPermissionClaimIdentities validates that a permission claim only grants access to the identity it names.

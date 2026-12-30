@@ -137,7 +137,12 @@ func (s *AdmissionWebhookServer) ServeHTTP(resp http.ResponseWriter, req *http.R
 		http.Error(resp, msg, http.StatusBadRequest)
 		return
 	}
-	obj, objGVK, err := s.Deserializer.Decode(requestedAdmissionReview.Request.Object.Raw, nil, nil)
+	raw := requestedAdmissionReview.Request.Object.Raw
+	if len(raw) == 0 {
+		// a delete only carries the object that is deleted
+		raw = requestedAdmissionReview.Request.OldObject.Raw
+	}
+	obj, objGVK, err := s.Deserializer.Decode(raw, nil, nil)
 	if err != nil {
 		msg := fmt.Sprintf("Unable to decode admissions requested object: %v", err)
 		s.t.Logf("%v", msg)
