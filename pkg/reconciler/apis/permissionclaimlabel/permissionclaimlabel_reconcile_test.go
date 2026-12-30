@@ -360,3 +360,33 @@ func TestClaimedResourceServed(t *testing.T) {
 		})
 	}
 }
+
+func TestDetectReadChanges(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		applied, allowed []string
+		changed          bool
+	}{
+		"unchanged":                   {applied: []string{"list", "watch"}, allowed: []string{"list", "watch"}},
+		"wildcard to list and watch":  {applied: []string{"*"}, allowed: []string{"list", "watch"}},
+		"verb which does not read":    {applied: []string{"list", "watch"}, allowed: []string{"create", "list", "watch"}},
+		"watch removed":               {applied: []string{"list", "watch"}, allowed: []string{"list"}, changed: true},
+		"list added":                  {applied: []string{"watch"}, allowed: []string{"list", "watch"}, changed: true},
+		"wildcard to create":          {applied: []string{"*"}, allowed: []string{"create"}, changed: true},
+		"claim which was not applied": {allowed: []string{"list"}},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			claims := func(verbs []string) map[string]apisv1alpha2.ScopedPermissionClaim {
+				if verbs == nil {
+					return nil
+				}
+				return map[string]apisv1alpha2.ScopedPermissionClaim{"claim": {PermissionClaim: apisv1alpha2.PermissionClaim{Verbs: verbs}}}
+			}
+			require.Equal(t, cas.changed, detectReadChanges(claims(cas.allowed), claims(cas.applied)).Has("claim"))
+		})
+	}
+}

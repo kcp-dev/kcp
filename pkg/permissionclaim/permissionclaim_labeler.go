@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	klabels "k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
@@ -90,6 +91,7 @@ func NormalizeEventGroupResource(gr schema.GroupResource) schema.GroupResource {
 // LabelsFor returns all the applicable labels for the cluster-group-resource relating to permission claims. This is
 // the intersection of (1) all APIBindings in the cluster that have accepted claims for the group-resource with (2)
 // associated APIExports that are claiming group-resource.
+// Objects no claim allows to list or watch are also labeled to be left out of the respective wildcard requests.
 func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, groupResource schema.GroupResource, resourceName string, resourceLabels map[string]string) (map[string]string, error) {
 	labels := map[string]string{}
 	if _, nonPersisted := NonPersistedResourcesClaimable[groupResource]; nonPersisted {
@@ -105,6 +107,9 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 	}
 
 	logger := klog.FromContext(ctx)
+
+	// several bindings to the same export share a label key, an object is readable if any of them allows it
+	allowedVerbs := map[string]sets.Set[string]{}
 
 	for _, binding := range bindings {
 		if !binding.DeletionTimestamp.IsZero() {
@@ -144,6 +149,11 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 				}
 			}
 
+			verbs := AllowedVerbs(claim.Verbs, ExportedVerbs(export, claim.PermissionClaim))
+			if verbs.Len() == 0 {
+				continue
+			}
+
 			k, v, err := permissionclaims.ToLabelKeyAndValue(logicalcluster.From(export), export.Name, claim.PermissionClaim)
 			if err != nil {
 				// extremely unlikely to get an error here - it means the json marshaling failed
@@ -152,6 +162,16 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 				continue
 			}
 			labels[k] = v
+			allowedVerbs[k] = verbs.Union(allowedVerbs[k])
+		}
+	}
+
+	for k, verbs := range allowedVerbs {
+		if !verbs.HasAny("list", wildcardVerb) {
+			labels[permissionclaims.ToNoListLabelKey(k)] = permissionclaims.ClaimDeniedLabelValue
+		}
+		if !verbs.HasAny("watch", wildcardVerb) {
+			labels[permissionclaims.ToNoWatchLabelKey(k)] = permissionclaims.ClaimDeniedLabelValue
 		}
 	}
 
@@ -175,6 +195,8 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 			if _, found := labels[k]; !found {
 				labels[k] = v
 			}
+			delete(labels, permissionclaims.ToNoListLabelKey(k))
+			delete(labels, permissionclaims.ToNoWatchLabelKey(k))
 		}
 	}
 
