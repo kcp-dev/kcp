@@ -551,6 +551,8 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		authIndex = authentication.NewLazyIndex(
 			ctx,
 			c.GenericConfig.Authentication.APIAudiences,
+			// The flag value, not the default derived from the service account issuer.
+			opts.GenericControlPlane.Authentication.APIAudiences,
 			localWSTIndexer, cacheWSTIndexer,
 			func(clusterName logicalcluster.Name, name string) (*tenancyv1alpha1.WorkspaceAuthenticationConfiguration, error) {
 				return wacLookup.Get(clusterName, "", name)

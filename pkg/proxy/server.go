@@ -127,7 +127,7 @@ func NewServer(ctx context.Context, c CompletedConfig) (*Server, error) {
 
 	if hasWorkspaceAuth {
 		// This controller is similar to the index controller, but keeps track of the per-workspace authenticators.
-		ctrl, err := authentication.NewController(ctx, s.KcpSharedInformerFactory.Core().V1alpha1().Shards(), getClientFunc, nil)
+		ctrl, err := authentication.NewController(ctx, s.KcpSharedInformerFactory.Core().V1alpha1().Shards(), getClientFunc, c.Options.Authentication.BuiltInOptions.APIAudiences)
 		if err != nil {
 			return nil, fmt.Errorf("failed to start authentication controller: %w", err)
 		}

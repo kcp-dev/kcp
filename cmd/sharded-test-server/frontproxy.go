@@ -148,6 +148,8 @@ func startFrontProxy(
 		"--requestheader-allowed-names=kcp-front-proxy,kcp-mounts-proxy",
 		fmt.Sprintf("--tls-cert-file=%s", filepath.Join(workDirPath, ".kcp-front-proxy", "apiserver.crt")),
 		fmt.Sprintf("--tls-private-key-file=%s", filepath.Join(workDirPath, ".kcp-front-proxy", "apiserver.key")),
+		// Workspace authentication only enforces explicitly configured audiences.
+		"--api-audiences=https://kcp.default.svc",
 		"--secure-port=6443",
 		"--v=4",
 	)

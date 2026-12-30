@@ -122,9 +122,19 @@ func MockJWTAuthenticator(t *testing.T, m *mockoidc.MockOIDC, ca *crypto.CA, use
 	}
 }
 
+// KcpAudience is the API audience of the e2e servers.
+const KcpAudience = "https://kcp.default.svc"
+
 var tokenLock sync.Mutex
 
 func CreateOIDCToken(t *testing.T, mock *mockoidc.MockOIDC, subject, email string, groups []string) string {
+	// To access kcp, a token needs to have both the kcp audience and match the audience configured
+	// in the WorkspaceAuthConfig object.
+	return CreateOIDCTokenWithAudiences(t, mock, subject, email, groups, []string{mock.Config().ClientID, KcpAudience})
+}
+
+// CreateOIDCTokenWithAudiences creates a token signed by mock for exactly the given audiences.
+func CreateOIDCTokenWithAudiences(t *testing.T, mock *mockoidc.MockOIDC, subject, email string, groups, audiences []string) string {
 	var (
 		cfg                 = mock.Config()
 		now                 = mockoidc.NowFunc()
@@ -146,14 +156,9 @@ func CreateOIDCToken(t *testing.T, mock *mockoidc.MockOIDC, subject, email strin
 	require.NoError(t, err)
 
 	// session.IDToken does not allow to customize the audience claim, so we have to build it by hand.
-	// To access kcp, a token needs to have both the kcp audience and match the audience configured
-	// in the WorkspaceAuthConfig object.
 	claims, err := session.User.Claims(session.Scopes, &mockoidc.IDTokenClaims{
 		RegisteredClaims: &jwt.RegisteredClaims{
-			Audience: jwt.ClaimStrings{
-				cfg.ClientID,
-				"https://kcp.default.svc",
-			},
+			Audience:  audiences,
 			ExpiresAt: jwt.NewNumericDate(now.Add(cfg.AccessTTL)),
 			ID:        session.SessionID,
 			IssuedAt:  jwt.NewNumericDate(now),
