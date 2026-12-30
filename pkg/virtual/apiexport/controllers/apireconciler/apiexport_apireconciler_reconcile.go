@@ -256,11 +256,17 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 				continue
 			}
 
+			claim, claimed := claims[gvr.GroupResource()]
 			newSet[gvr] = apiResourceSchemaApiDefinition{
 				APIDefinition: apiDefinition,
 				UID:           apiResourceSchema.UID,
 				IdentityHash:  identity,
 				labelSelector: selector,
+				dispatch: Dispatch{
+					IdentityHash:        identity,
+					Claimed:             claimed,
+					ClaimedIdentityHash: claim.IdentityHash,
+				},
 			}
 			newGVRs = append(newGVRs, gvrString(gvr))
 		}
@@ -320,26 +326,51 @@ type apiResourceSchemaApiDefinition struct {
 
 	// fallbackAPIBinding marks the read-only apibindings definition served without a claim.
 	fallbackAPIBinding bool
+
+	// dispatch is what requests served by the definition carry in their context.
+	dispatch Dispatch
 }
 
 // WithRequestContext implements apidefinition.RequestContexter.
 func (d apiResourceSchemaApiDefinition) WithRequestContext(ctx context.Context) context.Context {
-	return WithIdentityHash(ctx, d.IdentityHash)
+	return WithDispatch(ctx, d.dispatch)
 }
 
-type identityHashKey struct{}
+// Dispatch describes the API definition a request was dispatched to.
+type Dispatch struct {
+	// IdentityHash is the identity the request is forwarded with, empty for reserved APIs.
+	IdentityHash string
+	// Claimed reports whether the API is served through a permission claim of the APIExport.
+	Claimed bool
+	// ClaimedIdentityHash is the identity of that permission claim.
+	ClaimedIdentityHash string
+}
+
+type dispatchKey struct{}
+
+// WithDispatch adds the API definition the request was dispatched to the context.
+func WithDispatch(ctx context.Context, dispatch Dispatch) context.Context {
+	return context.WithValue(ctx, dispatchKey{}, dispatch)
+}
+
+// DispatchFrom returns the API definition the request was dispatched to.
+// The bool is false before the request was dispatched to an API.
+func DispatchFrom(ctx context.Context) (Dispatch, bool) {
+	dispatch, ok := ctx.Value(dispatchKey{}).(Dispatch)
+	return dispatch, ok
+}
 
 // WithIdentityHash adds the identity the request is forwarded with to the context.
 func WithIdentityHash(ctx context.Context, identityHash string) context.Context {
-	return context.WithValue(ctx, identityHashKey{}, identityHash)
+	return WithDispatch(ctx, Dispatch{IdentityHash: identityHash})
 }
 
 // IdentityHashFrom returns the identity the request is forwarded with.
 // It is empty for reserved APIs.
 // It is empty before the request was dispatched to an API.
 func IdentityHashFrom(ctx context.Context) string {
-	identityHash, _ := ctx.Value(identityHashKey{}).(string)
-	return identityHash
+	dispatch, _ := DispatchFrom(ctx)
+	return dispatch.IdentityHash
 }
 
 func gvrString(gvr schema.GroupVersionResource) string {
