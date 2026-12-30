@@ -56,6 +56,24 @@ func ToLabelKeyAndValue(exportClusterName logicalcluster.Name, exportName string
 	return apisv1alpha2.APIExportPermissionClaimLabelPrefix + exportHash, claimHash, nil
 }
 
+// ClaimDeniedLabelValue is the value of the labels denying list and watch, see ToNoListLabelKey.
+const ClaimDeniedLabelValue = "true"
+
+// ToNoListLabelKey returns the key of the label denying the APIExport to list an object across workspaces.
+// claimLabelKey is the key returned by ToLabelKeyAndValue.
+//
+// The label denies instead of allows because most permission claims allow to list and watch:
+// absence means allowed, so only the few objects which must not be read need another label.
+// It also keeps claimed objects visible which were labeled before the label was introduced.
+func ToNoListLabelKey(claimLabelKey string) string {
+	return claimLabelKey + ".no-list"
+}
+
+// ToNoWatchLabelKey is ToNoListLabelKey for watching an object.
+func ToNoWatchLabelKey(claimLabelKey string) string {
+	return claimLabelKey + ".no-watch"
+}
+
 // ToReflexiveAPIBindingLabelKeyAndValue returns label key and value that is set (as fallback for filtering)
 // on APIBindings that point to the given APIExport and the binding has not accepted a claim to it.
 func ToReflexiveAPIBindingLabelKeyAndValue(exportClusterName logicalcluster.Name, exportName string) (string, string) {
