@@ -45,6 +45,9 @@ type boundAPIAuthorizer struct {
 
 var readOnlyVerbs = []string{"get", "list", "watch"}
 
+// wildcardVerbs are the verbs a request across logical clusters may use.
+var wildcardVerbs = []string{"list", "watch"}
+
 func NewBoundAPIAuthorizer(delegate authorizer.Authorizer, apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer, apiExportInformer apisv1alpha2informers.APIExportClusterInformer, kubeClusterClient kcpkubernetesclientset.ClusterInterface) authorizer.Authorizer {
 	apiExportLister := apiExportInformer.Lister()
 	apiBindingLister := apiBindingInformer.Lister()
@@ -69,6 +72,12 @@ func (a *boundAPIAuthorizer) Authorize(ctx context.Context, attr authorizer.Attr
 	targetCluster, err := genericapirequest.ValidClusterFrom(ctx)
 	if err != nil {
 		return authorizer.DecisionNoOpinion, "", fmt.Errorf("error getting valid cluster from context: %w", err)
+	}
+
+	// No APIBinding is checked for wildcard requests, so nothing but reading collections may pass.
+	// NOTE(ntnn): This is also validated deeper in the stack, but nothing in the APIExport VW itself implemented this check.
+	if targetCluster.Wildcard && attr.GetResource() != "" && !slices.Contains(wildcardVerbs, attr.GetVerb()) {
+		return authorizer.DecisionDeny, "only list and watch are allowed across logical clusters", nil
 	}
 
 	if targetCluster.Wildcard || attr.GetResource() == "" {

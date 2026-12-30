@@ -1312,3 +1312,43 @@ func TestBoundAPIAuthorizer_severalBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundAPIAuthorizer_wildcard(t *testing.T) {
+	t.Parallel()
+
+	auth := &boundAPIAuthorizer{
+		delegate: authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+			return authorizer.DecisionAllow, "", nil
+		}),
+	}
+	secrets := func(verb, subresource string) authorizer.AttributesRecord {
+		return authorizer.AttributesRecord{Verb: verb, Resource: "secrets", Subresource: subresource, ResourceRequest: true}
+	}
+
+	cases := map[string]struct {
+		attr     authorizer.AttributesRecord
+		expected authorizer.Decision
+	}{
+		"list":                 {attr: secrets("list", ""), expected: authorizer.DecisionAllow},
+		"watch":                {attr: secrets("watch", ""), expected: authorizer.DecisionAllow},
+		"discovery":            {attr: authorizer.AttributesRecord{Verb: "get", Path: "/api/v1"}, expected: authorizer.DecisionAllow},
+		"get":                  {attr: secrets("get", ""), expected: authorizer.DecisionDeny},
+		"create":               {attr: secrets("create", ""), expected: authorizer.DecisionDeny},
+		"update":               {attr: secrets("update", ""), expected: authorizer.DecisionDeny},
+		"patch":                {attr: secrets("patch", ""), expected: authorizer.DecisionDeny},
+		"delete":               {attr: secrets("delete", ""), expected: authorizer.DecisionDeny},
+		"deletecollection":     {attr: secrets("deletecollection", ""), expected: authorizer.DecisionDeny},
+		"update a subresource": {attr: secrets("update", "status"), expected: authorizer.DecisionDeny},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := request.WithCluster(t.Context(), request.Cluster{Wildcard: true})
+			decision, _, err := auth.Authorize(ctx, cas.attr)
+			require.NoError(t, err)
+			require.Equal(t, cas.expected, decision)
+		})
+	}
+}
