@@ -134,8 +134,8 @@ func (a *apiExportGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 	}
 
 	for _, named := range exports {
-		binding := APIBindingForExport(bindings, named.cluster.String(), named.name)
-		if binding == nil {
+		exportBindings := APIBindingsForExport(bindings, named.cluster.String(), named.name)
+		if len(exportBindings) == 0 {
 			continue
 		}
 
@@ -152,12 +152,15 @@ func (a *apiExportGroupsAuthorizer) Authorize(ctx context.Context, attr authoriz
 			return authorizer.DecisionAllow, fmt.Sprintf("APIBindings are readable for APIExport %q|%q", named.cluster, named.name), nil
 		}
 
-		if APIExportProvides(export, binding, attr, forwardedVerbClaimed(attr.GetVerb())) {
-			return authorizer.DecisionAllow, fmt.Sprintf("provided to APIExport %q|%q by APIBinding %q", named.cluster, named.name, binding.Name), nil
-		}
+		// The virtual workspace restricts the request to the objects the claims select, which are unknown here.
+		for _, binding := range exportBindings {
+			if APIExportProvides(export, binding, attr, forwardedVerbClaimed(attr.GetVerb())) {
+				return authorizer.DecisionAllow, fmt.Sprintf("provided to APIExport %q|%q by APIBinding %q", named.cluster, named.name, binding.Name), nil
+			}
 
-		if providesParentRead(export, binding, attr) {
-			return authorizer.DecisionAllow, fmt.Sprintf("parent of a subresource provided to APIExport %q|%q by APIBinding %q", named.cluster, named.name, binding.Name), nil
+			if providesParentRead(export, binding, attr) {
+				return authorizer.DecisionAllow, fmt.Sprintf("parent of a subresource provided to APIExport %q|%q by APIBinding %q", named.cluster, named.name, binding.Name), nil
+			}
 		}
 	}
 
