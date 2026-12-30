@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
+	"github.com/kcp-dev/kcp/pkg/network"
 	proxyoptions "github.com/kcp-dev/kcp/pkg/proxy/options"
 	"github.com/kcp-dev/kcp/pkg/server/bootstrap"
 )
@@ -112,6 +113,7 @@ func NewConfig(ctx context.Context, opts *proxyoptions.Options) (*Config, error)
 		return nil, fmt.Errorf("failed to load shard kubeconfig: %w", err)
 	}
 	c.ShardsConfig.Wrap(kcpShardIdentityRoundTripper)
+	c.ShardsConfig.Wrap(network.RejectRedirects)
 
 	// Service account tokens name their logical cluster; the lookup finds the
 	// hosting shard through the index and asks it, with the shards credential.
