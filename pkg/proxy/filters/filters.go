@@ -68,7 +68,8 @@ func WithOptionalAuthentication(handler, failed http.Handler, auth authenticator
 			return
 		}
 
-		resp, ok, err := authenticator.AuthenticateRequest(req)
+		// Global authenticators do not validate this themselves.
+		resp, ok, err := authentication.RejectUntrimmedIdentity(authenticator).AuthenticateRequest(req)
 		if err != nil || !ok {
 			if err != nil {
 				logger := klog.FromContext(req.Context())
