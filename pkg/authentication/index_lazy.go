@@ -46,8 +46,9 @@ import (
 // requests like TokenReviews and similar requests coming through
 // virtual workspaces.
 type lazyIndex struct {
-	lifecycleCtx  context.Context //nolint:containedctx
-	baseAudiences authenticator.Audiences
+	lifecycleCtx      context.Context //nolint:containedctx
+	baseAudiences     authenticator.Audiences
+	requiredAudiences authenticator.Audiences
 
 	localWSTIndexer cache.Indexer
 	cacheWSTIndexer cache.Indexer
@@ -59,6 +60,11 @@ type lazyIndex struct {
 
 // NewLazyIndex creates an AuthenticatorIndex that builds authenticators on demand and caches them with a TTL.
 //
+// baseAudiences are the audiences reported for an authenticated token.
+//
+// requiredAudiences are the audiences of which a token must contain at least
+// one, in addition to an audience of its WorkspaceAuthenticationConfiguration.
+//
 // localWSTIndexer and cacheWSTIndexer are informer indexers for
 // WorkspaceType objects (local shard and cache server respectively).
 //
@@ -66,16 +72,17 @@ type lazyIndex struct {
 // cluster name and object name.
 func NewLazyIndex(
 	lifecycleCtx context.Context,
-	baseAudiences authenticator.Audiences,
+	baseAudiences, requiredAudiences authenticator.Audiences,
 	localWSTIndexer, cacheWSTIndexer cache.Indexer,
 	getWAC func(logicalcluster.Name, string) (*tenancyv1alpha1.WorkspaceAuthenticationConfiguration, error),
 ) AuthenticatorIndex {
 	idx := &lazyIndex{
-		lifecycleCtx:    lifecycleCtx,
-		baseAudiences:   baseAudiences,
-		localWSTIndexer: localWSTIndexer,
-		cacheWSTIndexer: cacheWSTIndexer,
-		getWAC:          getWAC,
+		lifecycleCtx:      lifecycleCtx,
+		baseAudiences:     baseAudiences,
+		requiredAudiences: requiredAudiences,
+		localWSTIndexer:   localWSTIndexer,
+		cacheWSTIndexer:   cacheWSTIndexer,
+		getWAC:            getWAC,
 		authenticators: shardlookup.NewTTLCacheWithOptions[authenticatorState](shardlookup.TTLOptions{
 			// TODO(ntnn): Make the TTLs configurable via flags? On busy
 			// instances with established patterns it might be
@@ -213,7 +220,7 @@ func (idx *lazyIndex) buildUnionAuthenticator(clusterPath logicalcluster.Path, w
 			return authenticatorState{}, err
 		}
 
-		state, err := buildAuthenticator(parentCtx, idx.baseAudiences, wac)
+		state, err := buildAuthenticator(parentCtx, idx.baseAudiences, idx.requiredAudiences, wac)
 		if err != nil {
 			err = fmt.Errorf("error building authenticator for WorkspaceAuthenticationConfiguration %q from %q: %w", ref.Name, clusterName, err)
 			parentCancel(err)
