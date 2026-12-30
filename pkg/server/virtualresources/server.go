@@ -395,14 +395,17 @@ func (s *Server) getVirtualResourceURL(ctx context.Context, apiExport *apisv1alp
 // shard needs is already published; read it from there, and keep the RESTMapper
 // as a fallback for the window before that object exists.
 //
-// Only a ClusterCachedResource the APIExport owns is read. The annotations and
-// the spec are writable by anyone who may write ClusterCachedResources in the
-// provider's workspace, which is less than being allowed to change the APIExport
-// or the object it references; without the owner check such a writer could add
-// a look-alike and have requests resolved against a resource of their choosing.
-// The owner reference is not unforgeable either, but an object that claims the
-// APIExport as its owner and is not wanted by it is deleted by the
-// apiexportreference controller.
+// Only a ClusterCachedResource the APIExport owns is read. The annotations
+// matched below are in the kcp.io domain, which the reserved metadata admission
+// plugin lets only the control plane write, so a user cannot make a look-alike
+// today. The owner check is a second line of defence that does not depend on
+// that: an object that names the APIExport as its owner and is not wanted by it
+// is deleted by the apiexportreference controller.
+//
+// Neither check covers the spec of the genuine object, which whoever may write
+// ClusterCachedResources in the provider's workspace can update. What is read
+// from it here cannot be changed that way: the group, version and resource of
+// a ClusterCachedResource are immutable.
 func (s *Server) resolveReferenceGVR(apiExport *apisv1alpha2.APIExport, ref corev1.TypedLocalObjectReference) (schema.GroupVersionResource, error) {
 	apiExportCluster := logicalcluster.From(apiExport)
 	group := ptr.Deref(ref.APIGroup, "")
