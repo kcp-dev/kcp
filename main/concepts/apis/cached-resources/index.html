@@ -5313,7 +5313,9 @@
 <li>The resource must be cluster scoped.</li>
 <li>The resource must not be a <a href=".././built-in/">built-in API</a> or kcp system API belonging to <code>apis.kcp.io</code> group.</li>
 <li>The resource may be originating from a CRD or an APIBinding.</li>
+<li>The group, version and resource cannot be changed once the ClusterCachedResource exists.</li>
 </ul>
+<p>To publish another version of a resource, create a second ClusterCachedResource for that version, point the APIExport at it, and delete the old one once nothing references it. The old cache keeps serving until the APIExport is updated.</p>
 <p>Once created, resource replication progress may be checked in ClusterCachedResource's status:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cache.kcp.io/v1alpha1</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ClusterCachedResource</span>
