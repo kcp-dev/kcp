@@ -21,15 +21,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/warning"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
 
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
@@ -40,6 +43,7 @@ import (
 
 	apibindingadmission "github.com/kcp-dev/kcp/pkg/admission/apibinding"
 	kcpinitializers "github.com/kcp-dev/kcp/pkg/admission/initializers"
+	"github.com/kcp-dev/kcp/pkg/admission/workspacetypeexists"
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 )
@@ -54,6 +58,9 @@ import (
 //     a privilege escalation where unprivileged users would otherwise cause
 //     the default-apibinding-controller to create APIBindings on their behalf
 //     to APIExports they cannot bind directly.
+//   - the user has the "use" verb on every WorkspaceType listed in
+//     spec.extend.with (newly added entries on update). Otherwise the errors
+//     for workspaces of the type would tell whether the extended one exists.
 //
 // It warns when an initializer or terminator is set without its permissions.
 // The CRD schema rejects such a spec. The warning covers objects stored before
@@ -73,6 +80,9 @@ func Register(plugins *admission.Plugins) {
 			p.getLogicalCluster = func(path logicalcluster.Path) (*corev1alpha1.LogicalCluster, error) {
 				return indexers.ByPathAndNameWithFallback[*corev1alpha1.LogicalCluster](corev1alpha1.Resource("logicalclusters"), p.logicalClusterIndexer, p.cacheLogicalClusterIndexer, path, corev1alpha1.LogicalClusterName)
 			}
+			p.getType = func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error) {
+				return indexers.ByPathAndNameWithFallback[*tenancyv1alpha1.WorkspaceType](tenancyv1alpha1.Resource("workspacetypes"), p.typeIndexer, p.cacheTypeIndexer, path, name)
+			}
 			return p, nil
 		})
 }
@@ -84,6 +94,11 @@ type workspacetype struct {
 
 	logicalClusterIndexer      cache.Indexer
 	cacheLogicalClusterIndexer cache.Indexer
+
+	getType func(path logicalcluster.Path, name string) (*tenancyv1alpha1.WorkspaceType, error)
+
+	typeIndexer      cache.Indexer
+	cacheTypeIndexer cache.Indexer
 
 	deepSARClient    kcpkubernetesclientset.ClusterInterface
 	createAuthorizer delegated.DelegatedAuthorizerFactory
@@ -141,6 +156,10 @@ func (o *workspacetype) Validate(ctx context.Context, a admission.Attributes, _ 
 	}
 
 	if err := o.checkDefaultAPIBindingsPermissions(ctx, a, clusterName, wt); err != nil {
+		return err
+	}
+
+	if err := o.checkExtendPermissions(ctx, a, clusterName, wt); err != nil {
 		return err
 	}
 
@@ -238,6 +257,76 @@ func (o *workspacetype) checkDefaultAPIBindingsPermissions(ctx context.Context, 
 	return nil
 }
 
+// checkExtendPermissions ensures the user creating or updating the WorkspaceType has the "use" verb on every WorkspaceType newly added to spec.extend.with.
+func (o *workspacetype) checkExtendPermissions(ctx context.Context, a admission.Attributes, clusterName logicalcluster.Name, wt *tenancyv1alpha1.WorkspaceType) error {
+	if len(wt.Spec.Extend.With) == 0 {
+		return nil
+	}
+
+	if !o.WaitForReady() {
+		return admission.NewForbidden(a, errors.New("not yet ready to handle request"))
+	}
+
+	var grandfathered []tenancyv1alpha1.WorkspaceTypeReference
+	if a.GetOperation() == admission.Update {
+		oldU, ok := a.GetOldObject().(*unstructured.Unstructured)
+		if !ok {
+			return fmt.Errorf("unexpected type %T", a.GetOldObject())
+		}
+		oldWT := &tenancyv1alpha1.WorkspaceType{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(oldU.Object, oldWT); err != nil {
+			return fmt.Errorf("failed to convert old unstructured to WorkspaceType: %w", err)
+		}
+		grandfathered = oldWT.Spec.Extend.With
+	}
+
+	for _, ref := range wt.Spec.Extend.With {
+		if slices.Contains(grandfathered, ref) {
+			continue
+		}
+		if err := o.checkExtendedType(ctx, a.GetUserInfo(), clusterName, wt, ref); err != nil {
+			name := logicalcluster.NewPath(ref.Path).Join(string(ref.Name))
+			klog.FromContext(ctx).V(4).Info("refusing extended workspace type", "type", name, "reason", err.Error())
+			return admission.NewForbidden(a, fmt.Errorf("unable to extend workspace type %s: it does not exist, or the verb='use' permission is missing on it", name))
+		}
+	}
+
+	return nil
+}
+
+// checkExtendedType returns an error if u may not use the type ref points to.
+func (o *workspacetype) checkExtendedType(ctx context.Context, u user.Info, clusterName logicalcluster.Name, wt *tenancyv1alpha1.WorkspaceType, ref tenancyv1alpha1.WorkspaceTypeReference) error {
+	var typeCluster logicalcluster.Name
+	switch ref.Path {
+	case "":
+		// Only an existing type tells which of the parent workspaces decides.
+		path := logicalcluster.NewPath(wt.Annotations[core.LogicalClusterPathAnnotationKey])
+		if path.Empty() {
+			path = clusterName.Path()
+		}
+		extended, err := workspacetypeexists.ResolveWorkspaceTypeReference(path, ref, o.getType)
+		if err != nil {
+			return err
+		}
+		typeCluster = logicalcluster.From(extended)
+	case core.RootCluster.String():
+		// special case to allow bootstrapping
+		typeCluster = core.RootCluster
+	default:
+		logicalCluster, err := o.getLogicalCluster(logicalcluster.NewPath(ref.Path))
+		if err != nil {
+			return err
+		}
+		typeCluster = logicalcluster.From(logicalCluster)
+	}
+
+	authz, err := o.createAuthorizer(typeCluster, o.deepSARClient, delegated.Options{})
+	if err != nil {
+		return err
+	}
+	return workspacetypeexists.CheckUse(ctx, u, tenancyv1alpha1.ObjectName(ref.Name), authz)
+}
+
 func (o *workspacetype) ValidateInitialization() error {
 	if o.deepSARClient == nil {
 		return fmt.Errorf(PluginName + " plugin needs a deepSARClient")
@@ -247,6 +336,12 @@ func (o *workspacetype) ValidateInitialization() error {
 	}
 	if o.cacheLogicalClusterIndexer == nil {
 		return fmt.Errorf(PluginName + " plugin needs a cache LogicalCluster indexer")
+	}
+	if o.typeIndexer == nil {
+		return fmt.Errorf(PluginName + " plugin needs a WorkspaceType indexer")
+	}
+	if o.cacheTypeIndexer == nil {
+		return fmt.Errorf(PluginName + " plugin needs a cache WorkspaceType indexer")
 	}
 	return nil
 }
@@ -258,8 +353,10 @@ func (o *workspacetype) SetDeepSARClient(client kcpkubernetesclientset.ClusterIn
 func (o *workspacetype) SetKcpInformers(local, global kcpinformers.SharedInformerFactory) {
 	logicalClustersReady := local.Core().V1alpha1().LogicalClusters().Informer().HasSynced
 	cacheLogicalClustersReady := global.Core().V1alpha1().LogicalClusters().Informer().HasSynced
+	typesReady := local.Tenancy().V1alpha1().WorkspaceTypes().Informer().HasSynced
+	cacheTypesReady := global.Tenancy().V1alpha1().WorkspaceTypes().Informer().HasSynced
 	o.SetReadyFunc(func() bool {
-		return logicalClustersReady() && cacheLogicalClustersReady()
+		return logicalClustersReady() && cacheLogicalClustersReady() && typesReady() && cacheTypesReady()
 	})
 	o.logicalClusterIndexer = local.Core().V1alpha1().LogicalClusters().Informer().GetIndexer()
 	o.cacheLogicalClusterIndexer = global.Core().V1alpha1().LogicalClusters().Informer().GetIndexer()
@@ -270,4 +367,12 @@ func (o *workspacetype) SetKcpInformers(local, global kcpinformers.SharedInforme
 	indexers.AddIfNotPresentOrDie(global.Core().V1alpha1().LogicalClusters().Informer().GetIndexer(), cache.Indexers{
 		indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
 	})
+
+	o.typeIndexer = local.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer()
+	o.cacheTypeIndexer = global.Tenancy().V1alpha1().WorkspaceTypes().Informer().GetIndexer()
+	for _, indexer := range []cache.Indexer{o.typeIndexer, o.cacheTypeIndexer} {
+		indexers.AddIfNotPresentOrDie(indexer, cache.Indexers{
+			indexers.ByLogicalClusterPathAndName: indexers.IndexByLogicalClusterPathAndName,
+		})
+	}
 }

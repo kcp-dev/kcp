@@ -38,6 +38,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apidefinition"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/indexers"
@@ -52,15 +53,6 @@ const (
 	// sliceNameWildcard is the ClusterCachedResourceEndpointSlice name.
 	sliceNameWildcard = "sliceName"
 )
-
-// pathPattern returns the mux pattern of the virtual workspace below rootPathPrefix.
-func pathPattern(rootPathPrefix string) string {
-	//	/services/replication/<slice cluster>/<slice name>/clusters/<cluster>/...
-	//	`slice cluster` is the provider cluster, containing the *EndpointSlice.
-	//	`slice name` is the name of the *EndpointSlice.
-	//	`cluster` is the consumer cluster.
-	return path.Join(rootPathPrefix, "{sliceCluster}/{sliceName}/clusters/{cluster}")
-}
 
 func BuildVirtualWorkspace(
 	cfg *rest.Config,
@@ -186,7 +178,25 @@ func BuildVirtualWorkspace(
 	}
 
 	return []rootapiserver.NamedVirtualWorkspace{
-		{Name: replication.VirtualWorkspaceName, Patterns: []string{pathPattern(rootPathPrefix)}, VirtualWorkspace: clusterCachedResourceContent},
+		{
+			Name:             replication.VirtualWorkspaceName,
+			VirtualWorkspace: clusterCachedResourceContent,
+			Routes: []routing.Route{
+				{
+					//	/services/replication/<slice cluster>/<slice name>/clusters/<cluster>/...
+					//
+					// `slice cluster` is the provider cluster, containing the *EndpointSlice.
+					// `slice name` is the name of the *EndpointSlice.
+					// `cluster` is the consumer cluster.
+					Pattern: path.Join(rootPathPrefix, "{sliceCluster}/{sliceName}/clusters/{cluster}"),
+					Segments: map[string]routing.Segment{
+						sliceClusterWildcard:      routing.ClusterNameSegment(nil),
+						sliceNameWildcard:         routing.KubernetesNameSegment(),
+						framework.ClusterWildcard: routing.ClusterSegment(routing.ClusterOptions{AllowWildcard: true}),
+					},
+				},
+			},
+		},
 	}, nil
 }
 

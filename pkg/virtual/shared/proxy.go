@@ -22,31 +22,48 @@ package shared
 
 import (
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/impersonation"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing/forward"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
 )
 
-// ServeProxy strips any client-supplied auth/impersonation headers from the
-// request and reverse-proxies it to forwardedHost using the supplied
-// (impersonating) transport. It is used by the workspace-content sub-workspace
-// handlers under both modes of operation (synthetic-group + caller identity,
-// or owner impersonation fallback).
-func ServeProxy(writer http.ResponseWriter, request *http.Request, forwardedHost *url.URL, rt http.RoundTripper) {
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.Header.Del("Authorization")
-			impersonation.ScrubHeaders(pr.Out.Header)
-			pr.Out.URL.Scheme = forwardedHost.Scheme
-			pr.Out.URL.Host = forwardedHost.Host
-		},
-		Transport: rt,
-		ErrorLog:  logging.NewReverseProxyErrorLog(klog.FromContext(request.Context())),
+// NewContentForwarder returns the handler that forwards the requests of a
+// lifecycle controller to the content of a workspace, on the shard of cfg.
+//
+// impersonated returns the user a request is forwarded as: the controller
+// with a synthetic group, or the owner of the workspace. A request it returns
+// an error or no user for is rejected with 403.
+// The credentials of the client and an impersonation it asks for are not forwarded.
+func NewContentForwarder(cfg *rest.Config, impersonated func(*http.Request) (*user.DefaultInfo, error)) (http.Handler, error) {
+	shard, err := url.Parse(cfg.Host)
+	if err != nil {
+		return nil, err
 	}
-	proxy.ServeHTTP(writer, request)
+	transport, err := rest.TransportFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return forward.NewImpersonating(forward.ImpersonatingOptions{
+		Options: forward.Options{
+			Target: func(req *http.Request) (*url.URL, error) {
+				return &url.URL{
+					Scheme:   shard.Scheme,
+					Host:     shard.Host,
+					Path:     req.URL.Path,
+					RawQuery: req.URL.RawQuery,
+				}, nil
+			},
+			Transport:      transport,
+			AllowedHeaders: forward.SafeAllowedHeaders(),
+			ErrorLog:       logging.NewReverseProxyErrorLog(klog.Background()),
+		},
+		User: impersonated,
+	})
 }

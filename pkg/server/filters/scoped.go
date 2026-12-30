@@ -21,6 +21,8 @@ import (
 	"net/http"
 
 	"k8s.io/apiserver/pkg/endpoints/request"
+
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 // WithScopedBypass sends requests for a logical cluster, the cluster wildcard
@@ -43,7 +45,7 @@ func WithScopedBypass(mux, chain http.Handler) http.Handler {
 // IsScoped reports whether the request of ctx is for a logical cluster,
 // the cluster wildcard or a mounted workspace.
 func IsScoped(ctx context.Context) bool {
-	if MountTargetFrom(ctx) != nil {
+	if routing.MountFrom(ctx) != nil {
 		return true
 	}
 	cluster := request.ClusterFrom(ctx)

@@ -23,14 +23,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kcp-dev/kcp/pkg/mounts"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
 )
 
-// TestWithRejectMountForwardedRequests makes sure the cache server cannot be used
+// TestWithRejectForwardedRequests makes sure the cache server cannot be used
 // as the target of a workspace mount. It serves kcp's replicated state to shards,
 // never workspace content to users, so a request that came through a mount proxy
 // is refused before anything inspects its identity headers.
-func TestWithRejectMountForwardedRequests(t *testing.T) {
+func TestWithRejectForwardedRequests(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -75,10 +75,10 @@ func TestWithRejectMountForwardedRequests(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/services/cache/shards/root/clusters/x/apis/apis.kcp.io/v1alpha1/apiexports", http.NoBody)
 			for _, v := range tc.hops {
-				req.Header.Add(mounts.HopsHeader, v)
+				req.Header.Add(hops.Header, v)
 			}
 			rr := httptest.NewRecorder()
-			WithRejectMountForwardedRequests(next).ServeHTTP(rr, req)
+			WithRejectForwardedRequests(next).ServeHTTP(rr, req)
 
 			require.Equal(t, tc.wantStatus, rr.Code, "body=%s", rr.Body.String())
 			require.Equal(t, tc.wantServed, served)

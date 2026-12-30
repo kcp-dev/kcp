@@ -25,14 +25,6 @@ import (
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 )
 
-func TestPathPattern(t *testing.T) {
-	t.Parallel()
-
-	require.Equal(t,
-		"/services/replication/{sliceCluster}/{sliceName}/clusters/{cluster}",
-		pathPattern("/services/replication/"))
-}
-
 func TestResolveRootPath(t *testing.T) {
 	t.Parallel()
 

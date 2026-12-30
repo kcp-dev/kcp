@@ -15,6 +15,7 @@ linters:
     - errcheck
     - errchkjson
     - fatcontext
+    - forbidigo
     - gocritic
     - godot
     - goprintffuncname
@@ -41,6 +42,15 @@ linters:
   # - predeclared
   # - goconst
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # requests must be proxied by vw-framework's forward package, which safely forwards requests.
+        - pattern: ^httputil\.(ReverseProxy|NewSingleHostReverseProxy)$
+          pkg: ^net/http/httputil$
+          msg: forward requests with github.com/kcp-dev/virtual-workspace-framework/pkg/routing/forward
+        - pattern: InsecureSkipVerify
+          msg: the certificate of a backend must be verified
     gocritic:
       disabled-checks:
         - appendAssign
@@ -130,6 +140,20 @@ linters:
       - linters:
           - gosec
         path: test/upgrade/*
+      - linters:
+          - forbidigo
+        path: pkg/routing/forward/
+      - linters:
+          - forbidigo
+        path: _test\.go$
+      # The mapping file forwarder of the shard, until --miniproxy-mapping-file is removed.
+      - linters:
+          - forbidigo
+        path: pkg/server/localproxy\.go$
+      # The scrape configuration written for a Prometheus of the test setup.
+      - linters:
+          - forbidigo
+        path: testing/server/prometheus/
       - linters:
           - staticcheck
         text: QF1008 # "could remove embedded field" often impedes readability and clarity

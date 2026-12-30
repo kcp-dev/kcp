@@ -26,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
+
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 type key int
@@ -50,7 +52,7 @@ func IdentityFromContext(ctx context.Context) string {
 func WithResourceIdentity(handler http.Handler, resolver request.RequestInfoResolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The path of a mounted workspace belongs to the mount target.
-		if MountTargetFrom(req.Context()) != nil {
+		if routing.MountFrom(req.Context()) != nil {
 			handler.ServeHTTP(w, req)
 			return
 		}

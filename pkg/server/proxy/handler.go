@@ -20,22 +20,20 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
+
 	"github.com/kcp-dev/kcp/pkg/server/proxy/types"
 )
 
 type HttpHandler struct {
+
+	// TODO(ntnn): This will shrink further when mappings are generalized into vw-framework.
+
 	Mappings       types.HttpHandlerMappings
 	DefaultHandler http.Handler
 }
 
 func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// we already parsed and looked up the cluster in the clusterresolver middleware,
-	// and potentially have stored the shard URL in the context already
-	shardURL := ShardURLFrom(r.Context())
-	if shardURL != nil {
-		r.URL = shardURL
-	}
-
 	mux := http.NewServeMux()
 
 	// fallback for all unrecognized URLs
@@ -44,7 +42,7 @@ func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// set the forbidden handler as the default to prevent an
 		// attacker enumerating the mounted services
 		// this results in an attacker getting 403 instead of 404
-		defaultHandler = ForbiddenHandler()
+		defaultHandler = routing.Forbidden()
 	}
 	mux.Handle("/", defaultHandler)
 

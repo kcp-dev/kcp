@@ -56,10 +56,13 @@ consult the [Kubernetes authorizer package documentation](https://pkg.go.dev/k8s
       Decisions and downstream access must be attributable to the requesting user; where the
       implementation acts on behalf of the user, use the requester's identity or properly
       scoped impersonation.
-- [ ] **Do not replay client-supplied impersonation.** If the implementation forwards
-      requests, scrub impersonation headers first, so a caller's impersonation request
-      is not re-evaluated against a more privileged forwarding identity.
-      `authentication.ScrubImpersonationHeaders` is provided in virtual-workspace-framework for this purpose.
+- [ ] **Forward with `virtual-workspace-framework/pkg/routing/forward`**, not with a reverse proxy
+      of your own. Its forwarders are build to allow proxying requests to other backend securely without
+      potentially escalating user authorization.
+- [ ] **Declare routes with a segment for every path wildcard** `rootapiserver.NamedVirtualWorkspace.Routes`,
+      so a handler only sees values that were validated.
+      e.g. `routing.ClusterSegment` or `routing.ClusterNameSegment` for cluster paths and names or
+      `routing.KubernetesNameSegment` for a kubernetes name.
 
 ### Deployment and Interaction with Built-In Components
 

@@ -66,7 +66,7 @@ func TestTerminatingWorkspacesVirtualWorkspaceDiscovery(t *testing.T) {
 	framework.Suite(t, framework.ParallelSuite)
 
 	source := kcptesting.SharedKcpServer(t)
-	rootShardCfg := source.RootShardSystemMasterBaseConfig(t)
+	rootShardCfg := framework.ShardVirtualWorkspaceConfig(t, source.RootShardSystemMasterBaseConfig(t))
 	rootShardCfg.Host += path.Join(options.DefaultRootPathPrefix, terminatingworkspaces.VirtualWorkspaceName, "something")
 
 	virtualWorkspaceDiscoveryClient, err := kcpdiscovery.NewForConfig(rootShardCfg)

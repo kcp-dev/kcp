@@ -142,28 +142,11 @@ func (o *apiBindingAdmission) Admit(ctx context.Context, a admission.Attributes,
 		a.GetOperation() == admission.Update && !ab.BindingReference().DeepEqual(oldAPIBinding.BindingReference()),
 		a.GetOperation() == admission.Update && ab.Labels()[apisv1alpha1.InternalAPIBindingExportLabelKey] != oldAPIBinding.Labels()[apisv1alpha1.InternalAPIBindingExportLabelKey]:
 
-		// unified forbidden error that does not leak workspace existence
-		action := "create"
-		if a.GetOperation() == admission.Update {
-			action = "update"
-		}
-		forbidden := admission.NewForbidden(a, fmt.Errorf("unable to %s APIBinding: no permission to bind to export %s", action,
-			logicalcluster.NewPath(exportPath).Join(exportName).String()))
-
-		// get cluster name of export
-		var exportClusterName logicalcluster.Name
-		if exportPath == "" {
-			exportClusterName = clusterName
-		} else if exportPath == core.RootCluster.String() {
-			// special case to allow bootstrapping
-			exportClusterName = core.RootCluster
-		} else {
-			path := logicalcluster.NewPath(exportPath)
-			export, err := o.getAPIExport(path, exportName)
-			if err != nil {
-				return forbidden
-			}
-			exportClusterName = logicalcluster.From(export)
+		// Must precede everything that sees the object, e.g. the schema validation and webhooks:
+		// a different answer for an existing export tells the user that it exists.
+		exportClusterName, err := o.authorizeAPIExport(ctx, a, clusterName, exportPath, exportName)
+		if err != nil {
+			return err
 		}
 
 		// set labels. Only the label is written back, see below at matchAllSubresourceClaims.
@@ -286,36 +269,10 @@ func (o *apiBindingAdmission) Validate(ctx context.Context, a admission.Attribut
 		a.GetOperation() == admission.Update && !ab.BindingReference().DeepEqual(oldAPIBinding.BindingReference()),
 		a.GetOperation() == admission.Update && ab.Labels()[apisv1alpha1.InternalAPIBindingExportLabelKey] != oldAPIBinding.Labels()[apisv1alpha1.InternalAPIBindingExportLabelKey]:
 
-		// unified forbidden error that does not leak workspace existence
-		action := "create"
-		if a.GetOperation() == admission.Update {
-			action = "update"
-		}
-		forbidden := admission.NewForbidden(a, fmt.Errorf("unable to %s APIBinding: no permission to bind to export %s", action,
-			logicalcluster.NewPath(exportPath).Join(exportName).String()))
-
-		// get cluster name of export
-		var exportClusterName logicalcluster.Name
-		if exportPath == "" {
-			exportClusterName = clusterName
-		} else if exportPath == core.RootCluster.String() {
-			// special case to allow bootstrapping
-			exportClusterName = core.RootCluster
-		} else {
-			path := logicalcluster.NewPath(exportPath)
-			export, err := o.getAPIExport(path, exportName)
-			if err != nil {
-				return forbidden
-			}
-			exportClusterName = logicalcluster.From(export)
-		}
-
-		// Access check: either the user may bind, or the workspace the
-		// APIBinding lives in may bind (system:kcp:apibinding:cluster:<name>).
-		if err := o.checkAPIExportAccess(ctx, a.GetUserInfo(), exportClusterName, exportName); err != nil {
-			if err := o.checkAPIExportAccess(ctx, BindingClusterUser(clusterName), exportClusterName, exportName); err != nil {
-				return forbidden
-			}
+		// The reference may have been changed after Admit, e.g. by a webhook.
+		exportClusterName, err := o.authorizeAPIExport(ctx, a, clusterName, exportPath, exportName)
+		if err != nil {
+			return err
 		}
 
 		// Verify the labels
@@ -329,6 +286,45 @@ func (o *apiBindingAdmission) Validate(ctx context.Context, a admission.Attribut
 	}
 
 	return nil
+}
+
+// authorizeAPIExport returns the logical cluster of the APIExport if the APIBinding may bind to it.
+// The error is the same for an APIExport that does not exist and one that may not be bound.
+//
+// clusterName is the logical cluster of the APIBinding.
+// exportPath is empty for an APIExport in the same logical cluster.
+func (o *apiBindingAdmission) authorizeAPIExport(ctx context.Context, a admission.Attributes, clusterName logicalcluster.Name, exportPath, exportName string) (logicalcluster.Name, error) {
+	action := "create"
+	if a.GetOperation() == admission.Update {
+		action = "update"
+	}
+	forbidden := admission.NewForbidden(a, fmt.Errorf("unable to %s APIBinding: no permission to bind to export %s", action,
+		logicalcluster.NewPath(exportPath).Join(exportName).String()))
+
+	var exportClusterName logicalcluster.Name
+	switch exportPath {
+	case "":
+		exportClusterName = clusterName
+	case core.RootCluster.String():
+		// special case to allow bootstrapping
+		exportClusterName = core.RootCluster
+	default:
+		export, err := o.getAPIExport(logicalcluster.NewPath(exportPath), exportName)
+		if err != nil {
+			return "", forbidden
+		}
+		exportClusterName = logicalcluster.From(export)
+	}
+
+	// Access check: either the user may bind, or the workspace the
+	// APIBinding lives in may bind (system:kcp:apibinding:cluster:<name>).
+	if err := o.checkAPIExportAccess(ctx, a.GetUserInfo(), exportClusterName, exportName); err != nil {
+		if err := o.checkAPIExportAccess(ctx, BindingClusterUser(clusterName), exportClusterName, exportName); err != nil {
+			return "", forbidden
+		}
+	}
+
+	return exportClusterName, nil
 }
 
 func (o *apiBindingAdmission) checkAPIExportAccess(ctx context.Context, user user.Info, apiExportClusterName logicalcluster.Name, apiExportName string) error {

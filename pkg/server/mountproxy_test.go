@@ -36,10 +36,10 @@ import (
 	"github.com/kcp-dev/logicalcluster/v3"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	tenancyv1alpha1 "github.com/kcp-dev/sdk/apis/tenancy/v1alpha1"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/index"
-	"github.com/kcp-dev/kcp/pkg/mounts"
-	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
 
 const (
@@ -68,6 +68,15 @@ func newMountIndex(mountURL string) *index.State {
 	return idx
 }
 
+// missingWorkspaceAnswer is the body of the answer for a workspace that does not exist.
+func missingWorkspaceAnswer(t *testing.T) string {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	routing.Forbidden().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:missing/api/v1/secrets", http.NoBody))
+	return rec.Body.String()
+}
+
 // withUser stands in for the authentication filter: it puts u (if non-nil)
 // into the request context and leaves the request untouched otherwise.
 func withUser(u userinfo.Info, next http.Handler) http.Handler {
@@ -90,20 +99,20 @@ func TestWithLocalProxy_MountIsResolvedNotForwarded(t *testing.T) {
 	t.Parallel()
 
 	var (
-		gotTarget  *filters.MountTarget
+		gotTarget  *routing.Mount
 		gotCluster *request.Cluster
 		gotPath    string
 		called     bool
 	)
 	downstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		gotTarget = filters.MountTargetFrom(r.Context())
+		gotTarget = routing.MountFrom(r.Context())
 		gotCluster = request.ClusterFrom(r.Context())
 		gotPath = r.URL.Path
 		w.WriteHeader(http.StatusOK)
 	})
 
-	h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com/base"))
+	h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com/base"), true)
 	require.NoError(t, err)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
@@ -135,7 +144,7 @@ func TestWithLocalProxy_MountRejectsImpersonation(t *testing.T) {
 			downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("an impersonating request for a mount must not continue into the handler chain")
 			})
-			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com"))
+			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex("https://mount.example.com"), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
@@ -160,13 +169,13 @@ func TestWithLocalProxy_MountWithInsecureURLIsNotRouted(t *testing.T) {
 			downstream := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("a request for a mount with an unacceptable target must not continue into the handler chain")
 			})
-			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex(mountURL))
+			h, err := WithLocalProxy(downstream, "test-shard", "", newMountIndex(mountURL), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
-			require.Equal(t, http.StatusNotFound, rr.Code, "body=%s", rr.Body.String())
+			require.Equal(t, http.StatusForbidden, rr.Code, "body=%s", rr.Body.String())
 		})
 	}
 }
@@ -209,8 +218,11 @@ func TestWithMountProxy_ForwardsAuthenticatedIdentityOnly(t *testing.T) {
 		wantScopes []string
 	}{
 		{
-			name: "anonymous user is forwarded without identity",
-			user: &userinfo.DefaultInfo{Name: userinfo.Anonymous, Groups: []string{userinfo.AllUnauthenticated}},
+			// Without it the target would take the certificate of the shard for the caller.
+			name:       "anonymous user is forwarded as anonymous",
+			user:       &userinfo.DefaultInfo{Name: userinfo.Anonymous, Groups: []string{userinfo.AllUnauthenticated}},
+			wantUser:   []string{userinfo.Anonymous},
+			wantGroups: []string{userinfo.AllUnauthenticated},
 		},
 		{
 			name: "authenticated user replaces forged identity",
@@ -261,7 +273,7 @@ func TestWithMountProxy_ForwardsAuthenticatedIdentityOnly(t *testing.T) {
 			}
 			h := WithMountProxy(downstream, backend.Client().Transport, authz)
 			h = injectForged(withUser(tc.user, h))
-			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL+"/base"))
+			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL+"/base"), true)
 			require.NoError(t, err)
 
 			ctx := audit.WithAuditContext(t.Context())
@@ -275,7 +287,7 @@ func TestWithMountProxy_ForwardsAuthenticatedIdentityOnly(t *testing.T) {
 			require.Equal(t, "/base/api/v1/secrets", got.path, "request path must be appended to the mount target path")
 			require.Equal(t, backend.Listener.Addr().String(), got.host, "Host must be rewritten to the mount target")
 			require.Empty(t, got.header.Values("Authorization"), "the caller's credentials must never reach the mount target")
-			require.Empty(t, got.header.Values("X-Forwarded-For"))
+			require.NotContains(t, got.header.Values("X-Forwarded-For"), "10.0.0.1", "a forged client address must not reach the mount target")
 			for k := range got.header {
 				require.NotContains(t, k, "Impersonate-", "impersonation headers must not reach the mount target")
 			}
@@ -375,13 +387,17 @@ func TestWithMountProxy_Errors(t *testing.T) {
 				t.Error("request for a mounted workspace must not reach the shard API handler")
 			})
 			h := withUser(tc.user, WithMountProxy(downstream, transport, tc.authz))
-			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL))
+			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
 			require.Equal(t, tc.wantStatus, rr.Code, "body=%s", rr.Body.String())
+			if tc.wantStatus == http.StatusForbidden {
+				// A mount the caller may not use answers like a workspace that does not exist.
+				require.Equal(t, missingWorkspaceAnswer(t), rr.Body.String())
+			}
 		})
 	}
 }
@@ -411,7 +427,7 @@ func TestWithMountProxy_ClientDisconnectIsNotAnError(t *testing.T) {
 		t.Error("request for a mounted workspace must not reach the shard API handler")
 	})
 	h := withUser(alice, WithMountProxy(downstream, backend.Client().Transport, allowAll))
-	h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL))
+	h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL), true)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -491,13 +507,13 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 		},
 		{
 			name:       "a request at the limit is refused as a loop",
-			inbound:    []string{strconv.Itoa(mounts.MaxHops)},
-			wantStatus: http.StatusLoopDetected,
+			inbound:    []string{strconv.Itoa(hops.Max)},
+			wantStatus: http.StatusForbidden,
 		},
 		{
 			name:       "a request past the limit is refused as a loop",
-			inbound:    []string{strconv.Itoa(mounts.MaxHops + 7)},
-			wantStatus: http.StatusLoopDetected,
+			inbound:    []string{strconv.Itoa(hops.Max + 7)},
+			wantStatus: http.StatusForbidden,
 		},
 		{
 			// A client cannot hide hops: the proxy replaces the header, so a
@@ -508,16 +524,15 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 			wantHops:   "1",
 		},
 		{
-			name:       "an unparsable value counts as no hops",
+			// A malformed value must not buy more hops than a well-formed one.
+			name:       "an unparsable value counts as the limit",
 			inbound:    []string{"not-a-number"},
-			wantStatus: http.StatusOK,
-			wantHops:   "1",
+			wantStatus: http.StatusForbidden,
 		},
 		{
-			name:       "a negative value counts as no hops",
+			name:       "a negative value counts as the limit",
 			inbound:    []string{"-5"},
-			wantStatus: http.StatusOK,
-			wantHops:   "1",
+			wantStatus: http.StatusForbidden,
 		},
 	}
 
@@ -536,12 +551,12 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 				t.Error("request for a mounted workspace must not reach the shard API handler")
 			})
 			h := withUser(alice, WithMountProxy(downstream, backend.Client().Transport, allowAll))
-			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL))
+			h, err := WithLocalProxy(h, "test-shard", "", newMountIndex(backend.URL), true)
 			require.NoError(t, err)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/clusters/root:mnt/api/v1/secrets", http.NoBody)
 			for _, v := range tc.inbound {
-				req.Header.Add(mounts.HopsHeader, v)
+				req.Header.Add(hops.Header, v)
 			}
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, req)
@@ -549,10 +564,13 @@ func TestWithMountProxy_CountsMountHops(t *testing.T) {
 
 			if tc.wantHops == "" {
 				require.Empty(t, forwarded, "a looping request must not be forwarded")
+				// The count is in the hands of the client, reaching it must not tell
+				// a mount that exists from a workspace that does not.
+				require.Equal(t, missingWorkspaceAnswer(t), rr.Body.String())
 				return
 			}
 			got := <-forwarded
-			require.Equal(t, []string{tc.wantHops}, got.Values(mounts.HopsHeader), "hop count forwarded to the mount target")
+			require.Equal(t, []string{tc.wantHops}, got.Values(hops.Header), "hop count forwarded to the mount target")
 		})
 	}
 }

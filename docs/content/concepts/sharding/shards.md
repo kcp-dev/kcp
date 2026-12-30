@@ -71,13 +71,15 @@ or multiple per region or cloud provider.
 
 ## The Admin Workspace (`:admin`)
 
-Every shard serves the *Admin workspace* at `/services/admin`: an
-installation-wide administrative view, reachable identically through any
-shard. Its first resource is an aggregated view of all `Shard` objects. The
-view is backed by the cache server, where every shard's `Shard` object is
-replicated, so all shards serve an identical view in a single
-`resourceVersion` space: consumers can fail over between shards and resume
-watches with the same resource version. Over time the Admin workspace is the
+The virtual workspace server of every shard serves the *Admin workspace* at
+`/services/admin`: an installation-wide administrative view, identical on
+every one of them. That server is the shard itself when it runs the virtual
+workspaces in-process, and the address in `spec.virtualWorkspaceURL` of its
+`Shard` object otherwise. Its first resource is an aggregated view of all
+`Shard` objects. The view is backed by the cache server, where every shard's
+`Shard` object is replicated, so all of them serve an identical view in a
+single `resourceVersion` space: consumers can fail over between them and
+resume watches with the same resource version. Over time the Admin workspace is the
 home for further installation-wide admin surfaces.
 
 The view is writable for exactly one purpose: the allow-listed operational
@@ -126,15 +128,23 @@ $ kubectl get apiidentities -l apiidentities.admin.kcp.io/owner=widgets       # 
 ```
 
 Access requires membership in the `system:kcp:admin` group; the serving
-path does not depend on the root shard. To reach the view through a
-front-proxy, add a `/services/` path mapping; any shard can be the backend.
+path does not depend on the root shard. The front-proxy serves
+`/services/admin` itself and forwards it to the virtual workspace server of a
+discovered shard; a path mapping for it is refused.
+
+!!! warning
+    A shard does not proxy to a virtual workspace server, and the front-proxy
+    must not be given a `/services/` path mapping with a shard as the backend.
+    A virtual workspace is mapped by its own path, to the server that serves it.
 
 The front-proxy itself discovers shards through the Admin workspace, and
 reads the identities of the core APIs from the `apiidentities` registry
 there, so it starts and runs without the root shard: the kubeconfigs given
 via `--shard-peer-kubeconfig`, which is required, are seeds, used to
 bootstrap discovery and as a last-resort fallback only; `--root-kubeconfig`
-is ignored. Every shard observed through the view joins the
+is ignored. A seed is a shard: the front-proxy asks it for its own `Shard`
+object and reads the Admin workspace from the `spec.virtualWorkspaceURL` in
+it, with the credentials of the kubeconfig, which that server has to accept. Every shard observed through the view joins the
 failover peer set at runtime and decommissioned shards leave it; requests are
 distributed across the discovered shards, not the seeds. With short-lived
 shards the discovery channel therefore keeps working as long as any currently

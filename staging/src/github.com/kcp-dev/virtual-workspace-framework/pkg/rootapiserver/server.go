@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path"
+	"regexp"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,12 +36,12 @@ import (
 	"k8s.io/apiserver/pkg/warning"
 	componentbaseversion "k8s.io/component-base/version"
 
-	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/core"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	virtualcontext "github.com/kcp-dev/virtual-workspace-framework/pkg/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/hops"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 type auditClusterKeyType int
@@ -67,7 +67,7 @@ type Server struct {
 }
 
 func NewServer(c CompletedConfig, delegationTarget genericapiserver.DelegationTarget) (*Server, error) {
-	if err := validatePatterns(c.Extra.VirtualWorkspaces); err != nil {
+	if err := validateRoutes(c.Extra.VirtualWorkspaces); err != nil {
 		return nil, err
 	}
 
@@ -144,51 +144,68 @@ func getRootHandlerChain(c CompletedConfig, delegateAPIServer genericapiserver.D
 	}
 }
 
-// newPatternRouter routes requests by the virtual workspaces' path patterns.
-// Requests matching no pattern go to delegate unclaimed.
-// Requests with a non-canonical path bypass the mux, which would redirect
-// them, and go to delegate untouched.
+// newPatternRouter routes requests by the virtual workspaces' path patterns
+// and to some endpoints of the root server itself.
+// Every other request is rejected with 403.
 // Panics on malformed or conflicting patterns.
 func newPatternRouter(vws []NamedVirtualWorkspace, delegate http.Handler) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("/", delegate)
-	for pattern, vws := range byPattern(vws) {
-		handler := newResolveHandler(vws, delegate)
-		mux.Handle(pattern, handler)
-		mux.Handle(pattern+"/{"+framework.TrailWildcard+"...}", handler)
-	}
+	forbidden := routing.Forbidden()
+	mux := routing.NewMux(routing.MuxOptions{})
 
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if escaped := req.URL.EscapedPath(); cleanPath(escaped) != escaped {
-			delegate.ServeHTTP(w, req)
-			return
-		}
-		mux.ServeHTTP(w, req)
-	})
-}
-
-// cleanPath is http.ServeMux's path canonicalization: path.Clean keeping a
-// trailing slash.
-func cleanPath(p string) string {
-	if p == "" {
-		return "/"
+	// The root server serves more than this, e.g. an index of its paths
+	// and discovery but these should not be necessary for a virtual
+	// workspace.
+	for _, pattern := range []string{"/healthz", "/livez", "/readyz", "/metrics", "/version"} {
+		mux.Handle(pattern, nil, delegate)
 	}
-	if p[0] != '/' {
-		p = "/" + p
-	}
-	np := path.Clean(p)
-	if p[len(p)-1] == '/' && np != "/" {
-		np += "/"
-	}
-	return np
-}
-
-// validatePatterns rejects virtual workspaces without a path pattern,
-// which would never be routed to.
-func validatePatterns(vws []NamedVirtualWorkspace) error {
 	for _, vw := range vws {
-		if len(vw.Patterns) == 0 {
-			return fmt.Errorf("virtual workspace %q has no path patterns", vw.Name)
+		mux.HandleRoutes(vw.Routes, newResolveHandler([]NamedVirtualWorkspace{vw}, delegate, forbidden))
+	}
+	for pattern, vws := range byPattern(vws) {
+		mux.Handle(pattern, patternSegments(pattern), newResolveHandler(vws, delegate, forbidden))
+	}
+
+	return mux
+}
+
+// pathWildcard is a copy of routing.pathWildcard - this is only
+// required for a deprecated function.
+// Instead of adding to the exported api surface ist just copied over.
+//
+// Deprecated: goes with NamedVirtualWorkspace.Patterns.
+var pathWildcard = regexp.MustCompile(`\{([^{}]*)\}`)
+
+// patternSegments returns the segments of a pattern declared without them.
+//
+// Deprecated: goes with NamedVirtualWorkspace.Patterns.
+func patternSegments(pattern string) map[string]routing.Segment {
+	segments := map[string]routing.Segment{}
+	matches := pathWildcard.FindAllStringSubmatch(pattern, -1)
+	for _, match := range matches {
+		segments[match[1]] = unvalidated
+	}
+	if _, ok := segments[framework.ClusterWildcard]; ok {
+		segments[framework.ClusterWildcard] = routing.ClusterSegment(routing.ClusterOptions{AllowWildcard: true})
+	}
+	return segments
+}
+
+// unvalidated is the segment of a path wildcard of a pattern declared without segments.
+//
+// Deprecated: goes with NamedVirtualWorkspace.Patterns.
+func unvalidated(ctx context.Context, _ string) (context.Context, error) {
+	return ctx, nil
+}
+
+// validateRoutes rejects virtual workspaces without a path,
+// which would never be routed to, and with paths declared in both ways.
+func validateRoutes(vws []NamedVirtualWorkspace) error {
+	for _, vw := range vws {
+		if len(vw.Routes) == 0 && len(vw.Patterns) == 0 {
+			return fmt.Errorf("virtual workspace %q has no routes", vw.Name)
+		}
+		if len(vw.Routes) > 0 && len(vw.Patterns) > 0 {
+			return fmt.Errorf("virtual workspace %q has routes and path patterns, which exclude each other", vw.Name)
 		}
 	}
 	return nil
@@ -196,6 +213,8 @@ func validatePatterns(vws []NamedVirtualWorkspace) error {
 
 // byPattern groups virtual workspaces by path pattern,
 // preserving registration order within a pattern.
+//
+// Deprecated: goes with NamedVirtualWorkspace.Patterns.
 func byPattern(vws []NamedVirtualWorkspace) map[string][]NamedVirtualWorkspace {
 	grouped := make(map[string][]NamedVirtualWorkspace, len(vws))
 	for _, vw := range vws {
@@ -206,22 +225,11 @@ func byPattern(vws []NamedVirtualWorkspace) map[string][]NamedVirtualWorkspace {
 	return grouped
 }
 
-// newResolveHandler resolves the cluster wildcard, if the pattern has one,
-// and lets the first accepting virtual workspace claim the request before delegating.
-// Requests no virtual workspace accepts are delegated unclaimed.
-func newResolveHandler(vws []NamedVirtualWorkspace, delegate http.Handler) http.Handler {
+// newResolveHandler lets the first accepting virtual workspace claim the request before delegating.
+// Requests no virtual workspace accepts are rejected with 403.
+func newResolveHandler(vws []NamedVirtualWorkspace, delegate, forbidden http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		ctx := req.Context()
-		if segment := req.PathValue(framework.ClusterWildcard); segment != "" {
-			cluster, ok := clusterFromSegment(segment)
-			if !ok {
-				delegate.ServeHTTP(w, req)
-				return
-			}
-			ctx = request.WithCluster(ctx, cluster)
-			req = req.WithContext(ctx)
-		}
-
 		match := framework.PathMatchFromRequest(req)
 
 		for _, vw := range vws {
@@ -246,26 +254,10 @@ func newResolveHandler(vws []NamedVirtualWorkspace, delegate http.Handler) http.
 			}
 
 			req = req.WithContext(virtualcontext.WithVirtualWorkspaceName(completedContext, vw.Name))
-			break
+			delegate.ServeHTTP(w, req)
+			return
 		}
 
-		delegate.ServeHTTP(w, req)
+		forbidden.ServeHTTP(w, req)
 	})
-}
-
-// clusterFromSegment parses a cluster path segment,
-// either the wildcard or a logical cluster name.
-func clusterFromSegment(segment string) (request.Cluster, bool) {
-	path := logicalcluster.NewPath(segment)
-	if path == logicalcluster.Wildcard {
-		return request.Cluster{Wildcard: true}, true
-	}
-	if !path.IsValid() {
-		return request.Cluster{}, false
-	}
-	name, ok := path.Name()
-	if !ok {
-		return request.Cluster{}, false
-	}
-	return request.Cluster{Name: name}, true
 }

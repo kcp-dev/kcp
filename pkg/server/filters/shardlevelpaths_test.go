@@ -17,9 +17,9 @@ limitations under the License.
 package filters
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,6 +28,10 @@ import (
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/sdk/apis/core"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
+
+	"github.com/kcp-dev/kcp/pkg/index"
+	"github.com/kcp-dev/kcp/pkg/index/indextest"
 )
 
 func TestWithShardLevelPaths(t *testing.T) {
@@ -126,6 +130,42 @@ func TestWithShardLevelPaths(t *testing.T) {
 	}
 }
 
+// newTestIndex knows the logical cluster abc on the shard test-shard,
+// and the mounted workspace root:mnt.
+func newTestIndex() routing.Index {
+	return index.NewRoutingIndex(&indextest.Index{
+		Clusters: map[logicalcluster.Name]string{
+			"abc":            "test-shard",
+			core.RootCluster: "test-shard",
+		},
+		Shards: map[string]string{
+			"test-shard": "https://shard.example.com",
+		},
+		Results: map[string]index.Result{
+			"root:mnt": {Shard: "test-shard", URL: "https://mount.example.com"},
+		},
+	})
+}
+
+// withResolved returns the context of a request whose cluster segment the routing resolved.
+func withResolved(t *testing.T, segment string) context.Context {
+	t.Helper()
+
+	resolve := routing.ClusterSegment(routing.ClusterOptions{
+		Index:       newTestIndex(),
+		AllowMounts: true,
+	})
+	ctx, err := resolve(t.Context(), segment)
+	require.NoError(t, err)
+	return ctx
+}
+
+// withMount returns the context of a request for a mounted workspace.
+func withMount(t *testing.T) context.Context {
+	t.Helper()
+	return withResolved(t, "root:mnt")
+}
+
 func TestWithShardLevelPaths_MountPassesThrough(t *testing.T) {
 	t.Parallel()
 
@@ -138,10 +178,7 @@ func TestWithShardLevelPaths_MountPassesThrough(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	target, err := url.Parse("https://mount.example.com")
-	require.NoError(t, err)
-	ctx := WithMountTarget(t.Context(), &MountTarget{URL: target, Workspace: logicalcluster.NewPath("root:mnt"), ParentCluster: core.RootCluster})
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/metrics", http.NoBody)
+	req := httptest.NewRequestWithContext(withMount(t), http.MethodGet, "/metrics", http.NoBody)
 	rr := httptest.NewRecorder()
 	WithShardLevelPaths(next).ServeHTTP(rr, req)
 

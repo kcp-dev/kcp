@@ -105,20 +105,21 @@ func testHealthEndpointsWithoutAuth(t *testing.T, adminCfg *rest.Config) {
 // testMetricsAtShardOrWorkspaceScopeRejected verifies that the cache server's
 // shard-level /metrics endpoint is not reachable via a shard- or workspace-
 // scoped URL (kcp#4062). The bare /metrics is still served by the apiserver,
-// but anything that pretends /metrics has per-shard or per-workspace meaning
-// must come back with 501 Not Implemented.
+// but anything that pretends /metrics has per-workspace meaning must come
+// back with 501 Not Implemented. A shard without a cluster is no route of the
+// cache server at all and comes back with 403 like every other unknown path.
 func testMetricsAtShardOrWorkspaceScopeRejected(t *testing.T, adminCfg *rest.Config) {
 	t.Helper()
 
 	httpClient, err := rest.HTTPClientFor(adminCfg)
 	require.NoError(t, err)
 
-	scoped := []string{
-		"/services/cache/shards/amber/metrics",
-		"/services/cache/shards/amber/clusters/root/metrics",
-		"/services/cache/shards/amber/clusters/some-ws/metrics",
+	scoped := map[string]int{
+		"/services/cache/shards/amber/metrics":                  http.StatusForbidden,
+		"/services/cache/shards/amber/clusters/root/metrics":    http.StatusNotImplemented,
+		"/services/cache/shards/amber/clusters/some-ws/metrics": http.StatusNotImplemented,
 	}
-	for _, endpoint := range scoped {
+	for endpoint, want := range scoped {
 		t.Run(endpoint, func(t *testing.T) {
 			t.Parallel()
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, adminCfg.Host+endpoint, http.NoBody)
@@ -126,8 +127,8 @@ func testMetricsAtShardOrWorkspaceScopeRejected(t *testing.T, adminCfg *rest.Con
 			resp, err := httpClient.Do(req)
 			require.NoError(t, err)
 			defer resp.Body.Close()
-			require.Equalf(t, http.StatusNotImplemented, resp.StatusCode,
-				"expected 501 for shard/workspace-scoped %s on cache server", endpoint)
+			require.Equalf(t, want, resp.StatusCode,
+				"unexpected status for shard/workspace-scoped %s on cache server", endpoint)
 		})
 	}
 }

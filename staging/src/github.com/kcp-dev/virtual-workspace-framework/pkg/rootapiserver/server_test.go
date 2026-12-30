@@ -18,6 +18,7 @@ package rootapiserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,9 +28,9 @@ import (
 
 	"k8s.io/apiserver/pkg/endpoints/request"
 
-	"github.com/kcp-dev/logicalcluster/v3"
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	virtualcontext "github.com/kcp-dev/virtual-workspace-framework/pkg/context"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 )
 
 // resolverVW is a VirtualWorkspace with only a RootPathResolver.
@@ -42,10 +43,20 @@ func (v resolverVW) ResolveRootPath(ctx context.Context, match framework.PathMat
 	return v.resolve(ctx, match)
 }
 
+// named returns a virtual workspace that declares its paths as patterns, the deprecated way.
 func named(name string, resolve framework.RootPathResolverFunc, patterns ...string) NamedVirtualWorkspace {
 	return NamedVirtualWorkspace{
 		Name:             name,
 		Patterns:         patterns,
+		VirtualWorkspace: resolverVW{resolve: resolve},
+	}
+}
+
+// routed returns a virtual workspace that declares its paths as routes.
+func routed(name string, resolve framework.RootPathResolverFunc, routes ...routing.Route) NamedVirtualWorkspace {
+	return NamedVirtualWorkspace{
+		Name:             name,
+		Routes:           routes,
 		VirtualWorkspace: resolverVW{resolve: resolve},
 	}
 }
@@ -160,25 +171,13 @@ func TestPatternRouter(t *testing.T) {
 			wantPath:    "/apis/v1",
 			wantCluster: &request.Cluster{Name: "abc"},
 		},
-		"non-canonical path passes unclaimed and unchanged": {
-			url:      "/apis//foo/./bar",
-			wantPath: "/apis//foo/./bar",
+		"endpoint of the root server passes unclaimed": {
+			url:      "/healthz",
+			wantPath: "/healthz",
 		},
-		"non-canonical VW path passes unclaimed and unchanged": {
-			url:      "/services/admin//apis",
-			wantPath: "/services/admin//apis",
-		},
-		"unmatched passes unclaimed": {
-			url:      "/services/other/clusters/abc/apis/v1",
-			wantPath: "/services/other/clusters/abc/apis/v1",
-		},
-		"workspace path is not a cluster": {
-			url:      "/services/apiexport/root:org/export/clusters/root:org/apis/v1",
-			wantPath: "/services/apiexport/root:org/export/clusters/root:org/apis/v1",
-		},
-		"invalid cluster segment": {
-			url:      "/services/apiexport/root:org/export/clusters/Bad!/apis/v1",
-			wantPath: "/services/apiexport/root:org/export/clusters/Bad!/apis/v1",
+		"path below an endpoint of the root server passes unclaimed": {
+			url:      "/readyz/ping",
+			wantPath: "/readyz/ping",
 		},
 	}
 
@@ -234,36 +233,161 @@ func TestPatternRouterPanicsOnInvalidPattern(t *testing.T) {
 	require.Panics(t, func() { newPatternRouter(vws, http.NotFoundHandler()) })
 }
 
-func TestValidatePatterns(t *testing.T) {
+func TestValidateRoutes(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, validatePatterns([]NamedVirtualWorkspace{named("a", acceptAll, "/services/a")}))
-	require.ErrorContains(t, validatePatterns([]NamedVirtualWorkspace{named("a", acceptAll)}), `virtual workspace "a" has no path patterns`)
-}
-
-func TestClusterFromSegment(t *testing.T) {
-	t.Parallel()
+	both := routed("both", acceptAll, routing.Route{Pattern: "/services/a"})
+	both.Patterns = []string{"/services/b"}
 
 	tests := map[string]struct {
-		segment string
-		want    request.Cluster
-		ok      bool
+		vw      NamedVirtualWorkspace
+		wantErr bool
 	}{
-		"wildcard": {segment: "*", want: request.Cluster{Wildcard: true}, ok: true},
-		"name":     {segment: "abc", want: request.Cluster{Name: logicalcluster.Name("abc")}, ok: true},
-		"system":   {segment: "system:admin", want: request.Cluster{Name: logicalcluster.Name("system:admin")}, ok: true},
-		"path":     {segment: "root:org"},
-		"invalid":  {segment: "Bad!"},
-		"empty":    {segment: ""},
+		"routes": {
+			vw: routed("a", acceptAll, routing.Route{Pattern: "/services/a"}),
+		},
+		"path patterns": {
+			vw: named("a", acceptAll, "/services/a"),
+		},
+		"neither routes nor path patterns": {
+			vw:      named("a", acceptAll),
+			wantErr: true,
+		},
+		"routes and path patterns": {
+			vw:      both,
+			wantErr: true,
+		},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, ok := clusterFromSegment(tc.segment)
-			require.Equal(t, tc.ok, ok)
-			require.Equal(t, tc.want, got)
+			err := validateRoutes([]NamedVirtualWorkspace{tc.vw})
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// upperCase is the segment of a path wildcard that holds an upper-case value.
+func upperCase(ctx context.Context, value string) (context.Context, error) {
+	if value != strings.ToUpper(value) {
+		return nil, errors.New("not upper case")
+	}
+	return ctx, nil
+}
+
+// A request for a route must pass the segments the virtual workspace declares,
+// and the virtual workspace gets it only then.
+func TestPatternRouterRoutes(t *testing.T) {
+	t.Parallel()
+
+	strict := routed("strict", acceptAll, routing.Route{
+		Pattern: "/services/strict/{name}/clusters/{cluster}",
+		Segments: map[string]routing.Segment{
+			"name":                    upperCase,
+			framework.ClusterWildcard: routing.ClusterSegment(routing.ClusterOptions{}),
+		},
+	})
+
+	refusing := routed("refusing", func(ctx context.Context, _ framework.PathMatch) (bool, string, context.Context) {
+		return false, "", ctx
+	}, routing.Route{Pattern: "/services/refusing"})
+
+	vws := []NamedVirtualWorkspace{strict, refusing}
+
+	tests := []struct {
+		name        string
+		url         string
+		wantStatus  int
+		wantVW      string
+		wantPath    string
+		wantCluster *request.Cluster
+	}{
+		{
+			name:        "values the segments accept",
+			url:         "/services/strict/A/clusters/abc/apis/v1",
+			wantStatus:  http.StatusOK,
+			wantVW:      "strict",
+			wantPath:    "/apis/v1",
+			wantCluster: &request.Cluster{Name: "abc"},
+		},
+		{
+			name:       "value its segment rejects",
+			url:        "/services/strict/a/clusters/abc/apis/v1",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "virtual workspace that does not accept the request",
+			url:        "/services/refusing/apis/v1",
+			wantStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got claimed
+			router := newPatternRouter(vws, capture(&got))
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, http.NoBody))
+
+			require.Equal(t, tc.wantStatus, rec.Code)
+			require.Equal(t, tc.wantStatus == http.StatusOK, got.called)
+			require.Equal(t, tc.wantVW, got.vw)
+			require.Equal(t, tc.wantPath, got.path)
+			require.Equal(t, tc.wantCluster, got.cluster)
+		})
+	}
+}
+
+func TestPatternRouterRejects(t *testing.T) {
+	t.Parallel()
+
+	vws := []NamedVirtualWorkspace{
+		named("apiexport", acceptAll, "/services/apiexport/{exportCluster}/{exportName}/clusters/{cluster}"),
+		named("wildcardOnly", func(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
+			if !request.ClusterFrom(ctx).Wildcard {
+				return false, "", ctx
+			}
+			return true, match.PrefixToStrip(), ctx
+		}, "/services/init/{initializer}/clusters/{cluster}"),
+	}
+
+	tests := map[string]string{
+		"no pattern matches":                           "/services/other/clusters/abc/apis/v1",
+		"no virtual workspace accepts":                 "/services/init/foo/clusters/abc/apis/v1",
+		"endpoint of the root server that is not open": "/apis",
+	}
+
+	serve := func(t *testing.T, url string) *httptest.ResponseRecorder {
+		t.Helper()
+
+		var got claimed
+		router := newPatternRouter(vws, capture(&got))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, url, http.NoBody))
+		require.False(t, got.called, "a rejected request must not reach the delegate")
+		return rec
+	}
+
+	reference := serve(t, "/services/apiexport/root:org/export/clusters/Other!/apis/v1")
+	require.Equal(t, http.StatusForbidden, reference.Code)
+
+	for name, url := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := serve(t, url)
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			require.Equal(t, reference.Body.String(), rec.Body.String(), "every rejection must give the same answer")
+			require.Equal(t, reference.Header(), rec.Header(), "every rejection must give the same answer")
 		})
 	}
 }

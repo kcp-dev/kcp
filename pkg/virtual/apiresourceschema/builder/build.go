@@ -42,6 +42,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/apiserver"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/routing"
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas"
@@ -55,16 +56,6 @@ const (
 )
 
 const consumerClusterWildcard = "consumerCluster"
-
-// pathPatterns returns the mux patterns of the virtual workspace below rootPathPrefix.
-// The consumer cluster determines which APIBindings to look up.
-// The clusters/<cluster> segment is for compatibility with cluster-aware clients.
-func pathPatterns(rootPathPrefix string) []string {
-	return []string{
-		path.Join(rootPathPrefix, "{consumerCluster}"),
-		path.Join(rootPathPrefix, "{consumerCluster}/clusters/{cluster}"),
-	}
-}
 
 // BuildVirtualWorkspace builds the apiresourceschema virtual workspace.
 // URL pattern: /services/apiresourceschema/<consumer-cluster>/clusters/*/apis/apis.kcp.io/v1alpha1/apiresourceschemas.
@@ -122,7 +113,25 @@ func BuildVirtualWorkspace(
 	}
 
 	return []rootapiserver.NamedVirtualWorkspace{
-		{Name: apiresourceschema.VirtualWorkspaceName, Patterns: pathPatterns(rootPathPrefix), VirtualWorkspace: vw},
+		{
+			Name:             apiresourceschema.VirtualWorkspaceName,
+			VirtualWorkspace: vw,
+			Routes: []routing.Route{
+				{
+					Pattern: path.Join(rootPathPrefix, "{consumerCluster}"),
+					Segments: map[string]routing.Segment{
+						consumerClusterWildcard: routing.ClusterNameSegment(nil),
+					},
+				},
+				{
+					Pattern: path.Join(rootPathPrefix, "{consumerCluster}/clusters/{cluster}"),
+					Segments: map[string]routing.Segment{
+						consumerClusterWildcard:   routing.ClusterNameSegment(nil),
+						framework.ClusterWildcard: routing.ClusterSegment(routing.ClusterOptions{AllowWildcard: true}),
+					},
+				},
+			},
+		},
 	}, nil
 }
 
