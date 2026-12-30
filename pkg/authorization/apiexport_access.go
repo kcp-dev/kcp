@@ -17,6 +17,9 @@ limitations under the License.
 package authorization
 
 import (
+	"slices"
+	"strings"
+
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -55,16 +58,66 @@ func APIBindingForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, exp
 	return nil
 }
 
-// APIExportProvides reports whether binding provides the resource of attr to
-// the owner of export: as a resource bound from the export, or through a
-// permission claim of the export that the binding accepted.
+// APIBindingsForExport returns the APIBindings among bindings that bind the
+// APIExport exportName of the logical cluster exportCluster, sorted by name.
+// A logical cluster can bind the same APIExport more than once.
+func APIBindingsForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, exportName string) []*apisv1alpha2.APIBinding {
+	var found []*apisv1alpha2.APIBinding
+	for _, binding := range bindings {
+		if binding == nil {
+			continue
+		}
+
+		if binding.Spec.Reference.Export == nil || binding.Spec.Reference.Export.Name != exportName {
+			continue
+		}
+
+		// During binding initialization, Status.APIExportClusterName may not be set yet.
+		// Fall back to matching via the spec path.
+		if binding.Status.APIExportClusterName == exportCluster ||
+			binding.Status.APIExportClusterName == "" && binding.Spec.Reference.Export.Path == exportCluster {
+			found = append(found, binding)
+		}
+	}
+
+	slices.SortFunc(found, func(a, b *apisv1alpha2.APIBinding) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return found
+}
+
+// APIExportSelectors returns the selectors of the objects bindings provide to
+// the owner of export for the verb of attr.
+// Every selector comes from a single permission claim that also grants the verb,
+// so an object is provided if any of them selects it.
+// The request is not provided at all if there is none.
+func APIExportSelectors(export *apisv1alpha2.APIExport, bindings []*apisv1alpha2.APIBinding, attr authorizer.Attributes) []apisv1alpha2.PermissionClaimSelector {
+	verbClaimed := func(claimed sets.Set[string]) bool {
+		return claimed.HasAny(attr.GetVerb(), WildcardVerb)
+	}
+
+	selectors := make([]apisv1alpha2.PermissionClaimSelector, 0, len(bindings))
+	for _, binding := range bindings {
+		selectors = append(selectors, providedSelectors(export, binding, attr, verbClaimed)...)
+	}
+	return selectors
+}
+
+// APIExportProvides reports whether binding provides any object of the resource
+// of attr to the owner of export: as a resource bound from the export, or through
+// a permission claim of the export that the binding accepted.
 // Every verb is provided on a bound resource.
 // verbClaimed decides whether the verbs a permission claim allows cover the request.
 func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, verbClaimed func(claimed sets.Set[string]) bool) bool {
+	return len(providedSelectors(export, binding, attr, verbClaimed)) > 0
+}
+
+// providedSelectors returns the selectors of the objects APIExportProvides reports on.
+func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, verbClaimed func(claimed sets.Set[string]) bool) []apisv1alpha2.PermissionClaimSelector {
 	// check if request is for a bound resource.
 	for _, resource := range binding.Status.BoundResources {
 		if resource.Group == attr.GetAPIGroup() && resource.Resource == attr.GetResource() {
-			return true
+			return []apisv1alpha2.PermissionClaimSelector{{MatchAll: true}}
 		}
 	}
 
@@ -78,6 +131,7 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 		// may inherit the parent resource claim
 		claimedResource = normalizedGR.Resource + "/" + sub
 	}
+	var selectors []apisv1alpha2.PermissionClaimSelector
 	for _, permissionClaim := range binding.Spec.PermissionClaims {
 		if permissionClaim.State != apisv1alpha2.ClaimAccepted {
 			// if the claim is not accepted it cannot be used.
@@ -103,11 +157,11 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 
 		allowedVerbs := permissionclaim.AllowedVerbs(permissionClaim.Verbs, permissionclaim.ExportedVerbs(export, permissionClaim.PermissionClaim))
 		if verbClaimed(allowedVerbs) {
-			return true
+			selectors = append(selectors, permissionClaim.Selector)
 		}
 	}
 
-	return false
+	return selectors
 }
 
 // exportClaimsResource reports whether the APIExport claims group/resource for identityHash.
