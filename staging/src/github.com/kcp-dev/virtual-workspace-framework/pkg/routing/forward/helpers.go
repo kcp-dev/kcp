@@ -17,6 +17,7 @@ limitations under the License.
 package forward
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httputil"
 
@@ -113,5 +114,18 @@ func send(w http.ResponseWriter, req *http.Request, opts Options, identity http.
 		},
 	}
 
+	if !opts.AllowRedirects {
+		proxy.ModifyResponse = rejectRedirects
+	}
+
 	proxy.ServeHTTP(w, req)
+}
+
+// rejectRedirects refuses redirects of a backend.
+// A client following one would present its own credentials wherever the backend points it.
+func rejectRedirects(resp *http.Response) error {
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
+		return fmt.Errorf("the backend answered with a redirect (status %d)", resp.StatusCode)
+	}
+	return nil
 }

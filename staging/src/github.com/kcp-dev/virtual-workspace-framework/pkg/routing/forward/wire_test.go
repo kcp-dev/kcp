@@ -140,3 +140,81 @@ func TestProtocolUpgradeIsForwarded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "echo ping\n", line, "client and backend must be connected both ways")
 }
+
+// A client may present its credentials wherever it is redirected to,
+// so where that is must not be up to the backend.
+func TestRedirectOfBackend(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		code           int
+		allowRedirects bool
+		expected       int
+	}{
+		"moved permanently": {
+			code:     http.StatusMovedPermanently,
+			expected: http.StatusBadGateway,
+		},
+		"found": {
+			code:     http.StatusFound,
+			expected: http.StatusBadGateway,
+		},
+		"see other": {
+			code:     http.StatusSeeOther,
+			expected: http.StatusBadGateway,
+		},
+		"temporary redirect": {
+			code:     http.StatusTemporaryRedirect,
+			expected: http.StatusBadGateway,
+		},
+		"permanent redirect": {
+			code:     http.StatusPermanentRedirect,
+			expected: http.StatusBadGateway,
+		},
+		"not modified": {
+			code:     http.StatusNotModified,
+			expected: http.StatusNotModified,
+		},
+		"redirect of a trusted one": {
+			code:           http.StatusFound,
+			allowRedirects: true,
+			expected:       http.StatusFound,
+		},
+	}
+
+	for title, cas := range cases {
+		for kind, location := range map[string]string{
+			"absolute":        "https://elsewhere.example.io/collect",
+			"scheme-relative": "//elsewhere.example.io/collect",
+			"relative":        "/collect",
+		} {
+			t.Run(title+" "+kind, func(t *testing.T) {
+				t.Parallel()
+
+				opts := options(&backend{})
+				opts.AllowRedirects = cas.allowRedirects
+				opts.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: cas.code,
+						Header:     http.Header{"Location": {location}},
+						Body:       http.NoBody,
+						Request:    req,
+					}, nil
+				})
+
+				rec := httptest.NewRecorder()
+				send(rec, inbound(t, alice(), nil), opts, nil, nil)
+
+				assert.Equal(t, cas.expected, rec.Code)
+				if cas.expected == http.StatusBadGateway {
+					assert.Empty(t, rec.Header().Values("Location"))
+					assert.NotContains(t, rec.Body.String(), "collect")
+				}
+			})
+		}
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (fn roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }

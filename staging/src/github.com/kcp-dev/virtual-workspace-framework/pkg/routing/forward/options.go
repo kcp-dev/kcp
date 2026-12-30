@@ -39,6 +39,11 @@ type Options struct {
 	// A header a backend could take an identity from cannot be allowed.
 	AllowedHeaders []string
 
+	// AllowRedirects relays redirects of the backend to the client, which may present its own credentials at their destination.
+	// Set it only for a backend that is trusted with them.
+	// Redirects are answered with an error otherwise.
+	AllowRedirects bool
+
 	// ErrorHandler and ErrorLog are those of httputil.ReverseProxy.
 	ErrorHandler func(http.ResponseWriter, *http.Request, error)
 	ErrorLog     *log.Logger
