@@ -391,6 +391,134 @@ func TestLabeler_LabelsFor_readVerbs(t *testing.T) {
 	}
 }
 
+// TestLabeler_LabelsFor_identity validates that a claim for an identity only labels objects of a resource the cluster binds with that identity.
+func TestLabeler_LabelsFor_identity(t *testing.T) {
+	t.Parallel()
+
+	cowboys := schema.GroupResource{Group: "wildwest.dev", Resource: "cowboys"}
+	claimFor := func(identity string) apisv1alpha2.PermissionClaim {
+		return apisv1alpha2.PermissionClaim{
+			GroupResource: apisv1alpha2.GroupResource{Group: cowboys.Group, Resource: cowboys.Resource},
+			IdentityHash:  identity,
+			Verbs:         []string{"*"},
+		}
+	}
+	valueFor := func(identity string) string {
+		_, value, err := permissionclaims.ToLabelKeyAndValue("provider", "claimer", claimFor(identity))
+		require.NoError(t, err)
+		return value
+	}
+	key, _, err := permissionclaims.ToLabelKeyAndValue("provider", "claimer", claimFor("a"))
+	require.NoError(t, err)
+
+	cases := map[string]struct {
+		bound    string
+		reserved bool
+		exported string
+		accepted []string
+		expected map[string]string
+	}{
+		"claim for the identity the resource is bound with": {
+			bound:    "a",
+			exported: "a",
+			accepted: []string{"a"},
+			expected: map[string]string{key: valueFor("a")},
+		},
+		// Locks in that an object stored with one identity is not labeled for the claim of another the APIExport changed to.
+		"claim for another identity than the resource is bound with": {
+			bound:    "a",
+			exported: "b",
+			accepted: []string{"a", "b"},
+			expected: map[string]string{},
+		},
+		"claim for an identity and a resource that is not bound": {
+			exported: "a",
+			accepted: []string{"a"},
+			expected: map[string]string{},
+		},
+		"claim for an identity and a reserved API that is not bound": {
+			reserved: true,
+			exported: "a",
+			accepted: []string{"a"},
+			expected: map[string]string{key: valueFor("a")},
+		},
+		"claim for another identity than a reserved API is bound with": {
+			bound:    "a",
+			reserved: true,
+			exported: "b",
+			accepted: []string{"b"},
+			expected: map[string]string{},
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			claimer := &apisv1alpha2.APIBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "claimer",
+					Annotations: map[string]string{
+						logicalcluster.AnnotationKey: "consumer",
+					},
+				},
+				Spec: apisv1alpha2.APIBindingSpec{
+					Reference: apisv1alpha2.BindingReference{
+						Export: &apisv1alpha2.ExportBindingReference{
+							Path: "root:provider",
+							Name: "claimer",
+						},
+					},
+				},
+			}
+			for _, identity := range cas.accepted {
+				claimer.Spec.PermissionClaims = append(claimer.Spec.PermissionClaims, apisv1alpha2.AcceptablePermissionClaim{
+					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+						PermissionClaim: claimFor(identity),
+						Selector:        apisv1alpha2.PermissionClaimSelector{MatchAll: true},
+					},
+					State: apisv1alpha2.ClaimAccepted,
+				})
+			}
+			bindings := []*apisv1alpha2.APIBinding{claimer}
+			if cas.bound != "" {
+				bindings = append(bindings, &apisv1alpha2.APIBinding{
+					ObjectMeta: metav1.ObjectMeta{Name: "cowboys"},
+					Status: apisv1alpha2.APIBindingStatus{BoundResources: []apisv1alpha2.BoundAPIResource{{
+						Group:    cowboys.Group,
+						Resource: cowboys.Resource,
+						Schema:   apisv1alpha2.BoundAPIResourceSchema{IdentityHash: cas.bound},
+					}}},
+				})
+			}
+			labeler := &Labeler{
+				listAPIBindingsAcceptingClaimedGroupResource: func(logicalcluster.Name, schema.GroupResource) ([]*apisv1alpha2.APIBinding, error) {
+					return []*apisv1alpha2.APIBinding{claimer}, nil
+				},
+				listAPIBindings: func(logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) { return bindings, nil },
+				reserved:        func(schema.GroupResource) bool { return cas.reserved },
+				getAPIExport: func(logicalcluster.Path, string) (*apisv1alpha2.APIExport, error) {
+					return &apisv1alpha2.APIExport{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "claimer",
+							Annotations: map[string]string{
+								logicalcluster.AnnotationKey: "provider",
+							},
+						},
+						Spec: apisv1alpha2.APIExportSpec{
+							PermissionClaims: []apisv1alpha2.PermissionClaim{claimFor(cas.exported)},
+						},
+					}, nil
+				},
+			}
+
+			labels, err := labeler.LabelsFor(t.Context(), "consumer", cowboys, "woody", nil)
+			require.NoError(t, err)
+			require.Equal(t, cas.expected, labels)
+		})
+	}
+}
+
 func TestAllowedVerbs(t *testing.T) {
 	t.Parallel()
 

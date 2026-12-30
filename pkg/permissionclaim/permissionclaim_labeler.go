@@ -19,6 +19,7 @@ package permissionclaim
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -54,21 +55,29 @@ var NonPersistedResourcesClaimable = map[schema.GroupResource]bool{
 // Labeler calculates labels to apply to all instances of a cluster-group-resource based on permission claims.
 type Labeler struct {
 	listAPIBindingsAcceptingClaimedGroupResource func(clusterName logicalcluster.Name, groupResource schema.GroupResource) ([]*apisv1alpha2.APIBinding, error)
+	listAPIBindings                              func(clusterName logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error)
 	getAPIBinding                                func(clusterName logicalcluster.Name, name string) (*apisv1alpha2.APIBinding, error)
 	getAPIExport                                 func(path logicalcluster.Path, name string) (*apisv1alpha2.APIExport, error)
+	reserved                                     func(groupResource schema.GroupResource) bool
 }
 
 // NewLabeler returns a new Labeler.
+// reserved reports whether a resource is a reserved API, only these are stored without an identity.
 func NewLabeler(
 	apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer,
 	apiExportInformer, globalAPIExportInformer apisv1alpha2informers.APIExportClusterInformer,
+	reserved func(groupResource schema.GroupResource) bool,
 ) *Labeler {
 	return &Labeler{
+		reserved: reserved,
 		listAPIBindingsAcceptingClaimedGroupResource: func(clusterName logicalcluster.Name, groupResource schema.GroupResource) ([]*apisv1alpha2.APIBinding, error) {
 			indexKey := indexers.ClusterAndGroupResourceValue(clusterName, groupResource)
 			return indexers.ByIndex[*apisv1alpha2.APIBinding](apiBindingInformer.Informer().GetIndexer(), indexers.APIBindingByClusterAndAcceptedClaimedGroupResources, indexKey)
 		},
 
+		listAPIBindings: func(clusterName logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+			return apiBindingInformer.Lister().Cluster(clusterName).List(klabels.Everything())
+		},
 		getAPIBinding: func(clusterName logicalcluster.Name, name string) (*apisv1alpha2.APIBinding, error) {
 			return apiBindingInformer.Lister().Cluster(clusterName).Get(name)
 		},
@@ -92,6 +101,8 @@ func NormalizeEventGroupResource(gr schema.GroupResource) schema.GroupResource {
 // the intersection of (1) all APIBindings in the cluster that have accepted claims for the group-resource with (2)
 // associated APIExports that are claiming group-resource.
 // Objects no claim allows to list or watch are also labeled to be left out of the respective wildcard requests.
+// A claim for an identity only applies if the cluster binds the resource with that identity,
+// or to a reserved API the cluster does not bind.
 func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, groupResource schema.GroupResource, resourceName string, resourceLabels map[string]string) (map[string]string, error) {
 	labels := map[string]string{}
 	if _, nonPersisted := NonPersistedResourcesClaimable[groupResource]; nonPersisted {
@@ -110,6 +121,10 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 
 	// several bindings to the same export share a label key, an object is readable if any of them allows it
 	allowedVerbs := map[string]sets.Set[string]{}
+
+	boundIdentity := sync.OnceValues(func() (string, error) {
+		return l.boundIdentity(cluster, normalizedGR)
+	})
 
 	for _, binding := range bindings {
 		if Withdrawn(binding) {
@@ -137,6 +152,21 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 
 			if !binding.DeletionTimestamp.IsZero() && !grantedDuringDeletion(binding, claim.PermissionClaim) {
 				continue
+			}
+
+			if claim.IdentityHash != "" {
+				identity, err := boundIdentity()
+				if err != nil {
+					return nil, err
+				}
+				if identity == "" && !l.reserved(normalizedGR) {
+					// only reserved APIs are stored without an identity
+					continue
+				}
+				if identity != "" && claim.IdentityHash != identity {
+					// the objects in this cluster are stored with another identity
+					continue
+				}
 			}
 
 			if !claim.Selector.MatchAll {
@@ -204,6 +234,23 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 	}
 
 	return labels, nil
+}
+
+// boundIdentity returns the identity cluster binds groupResource with.
+// It is empty if no APIBinding of the cluster binds it.
+func (l *Labeler) boundIdentity(cluster logicalcluster.Name, groupResource schema.GroupResource) (string, error) {
+	bindings, err := l.listAPIBindings(cluster)
+	if err != nil {
+		return "", fmt.Errorf("error listing APIBindings in %q: %w", cluster, err)
+	}
+	for _, binding := range bindings {
+		for _, bound := range binding.Status.BoundResources {
+			if bound.Group == groupResource.Group && bound.Resource == groupResource.Resource {
+				return bound.Schema.IdentityHash, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // InstallIndexers adds the additional indexers that this controller requires to the informers.

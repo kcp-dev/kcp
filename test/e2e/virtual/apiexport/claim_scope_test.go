@@ -54,6 +54,7 @@ import (
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
+	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	"github.com/kcp-dev/sdk/apis/core"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
@@ -318,7 +319,7 @@ func TestMaximalPermissionPolicyClaimChangedIdentity(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		providerPaths[name], _ = kcptesting.NewWorkspaceFixture(t, server, orgPath)
 	}
-	claimerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	claimerPath, claimerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
 	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
 	otherConsumerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
 
@@ -439,6 +440,16 @@ func TestMaximalPermissionPolicyClaimChangedIdentity(t *testing.T) {
 		}
 		require.True(t, time.Now().Before(deadline), "the virtual workspace did not serve the claim for identity b: %v", err)
 	}
+
+	t.Logf("The object of identity a loses the label of the claim, and is not labeled for the claim of identity b")
+	claimKey, _, err := permissionclaims.ToLabelKeyAndValue(logicalcluster.Name(claimerWorkspace.Spec.Cluster), "claimer", claims["b"])
+	require.NoError(t, err)
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		woody, err := dynamicClusterClient.Cluster(consumerPath).Resource(cowboys).Namespace("default").Get(t.Context(), "woody", metav1.GetOptions{})
+		require.NoError(t, err)
+		_, labeled := woody.GetLabels()[claimKey]
+		return !labeled, fmt.Sprintf("labels: %v", woody.GetLabels())
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
 }
 
 // TestPermissionClaimIdentities validates that a permission claim only grants access to the identity it names.

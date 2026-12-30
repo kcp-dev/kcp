@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/admission"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -33,6 +34,7 @@ import (
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
 
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
 )
 
 const (
@@ -41,7 +43,11 @@ const (
 
 func Register(plugins *admission.Plugins) {
 	plugins.Register(PluginName, func(configFile io.Reader) (admission.Interface, error) {
-		return NewMutatingPermissionClaims(), nil
+		reservedAPIs, err := reservedapis.New()
+		if err != nil {
+			return nil, err
+		}
+		return NewMutatingPermissionClaims(reservedAPIs.Reserved), nil
 	})
 }
 
@@ -51,6 +57,8 @@ type mutatingPermissionClaims struct {
 	apiBindingsHasSynced cache.InformerSynced
 
 	permissionClaimLabeler *permissionclaim.Labeler
+
+	reserved func(groupResource schema.GroupResource) bool
 }
 
 var _ admission.MutationInterface = &mutatingPermissionClaims{}
@@ -61,9 +69,11 @@ var _ admission.InitializationValidator = &mutatingPermissionClaims{}
 // according to permission claims. or every creation and update request, we will determine the bindings
 // in the workspace and if the object is claimed by an accepted permission claim we will add the label,
 // and remove those that are not backed by a permission claim anymore.
-func NewMutatingPermissionClaims() admission.MutationInterface {
+// reserved reports whether a resource is a reserved API.
+func NewMutatingPermissionClaims(reserved func(groupResource schema.GroupResource) bool) admission.MutationInterface {
 	p := &mutatingPermissionClaims{
-		Handler: admission.NewHandler(admission.Create, admission.Update),
+		Handler:  admission.NewHandler(admission.Create, admission.Update),
+		reserved: reserved,
 	}
 
 	p.SetReadyFunc(
@@ -170,6 +180,7 @@ func (m *mutatingPermissionClaims) SetKcpInformers(local, global kcpinformers.Sh
 		local.Apis().V1alpha2().APIBindings(),
 		local.Apis().V1alpha2().APIExports(),
 		global.Apis().V1alpha2().APIExports(),
+		m.reserved,
 	)
 }
 
