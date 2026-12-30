@@ -126,6 +126,9 @@ func newForwarder(
 		Transport: transport,
 		// The shards and the mounts behind them serve exec, attach and port-forward.
 		AllowedHeaders: slices.Concat(forward.SafeAllowedHeaders(), forward.UpgradeAllowedHeaders()),
+		// Only the backends of the other mappings are chosen by the operator alone.
+		// TODO(ntnn): This is temporary to allow redirects for endpoints in the mappings file.
+		AllowRedirects: !isShardMapping(m),
 		ErrorHandler:   metrics.NewProxyErrorHandler(),
 		ErrorLog:       logging.NewReverseProxyErrorLog(logger),
 	}
