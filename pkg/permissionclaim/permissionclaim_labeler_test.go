@@ -162,20 +162,164 @@ func TestLabeler_LabelsFor_readVerbs(t *testing.T) {
 		labels   map[string]string
 		expected []string
 	}{
-		"list and watch allowed":              {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"get", "list", "watch"}}}, expected: []string{claimed}},
-		"wildcard on both sides":              {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"*"}}}, expected: []string{claimed}},
-		"only create accepted":                {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}}, expected: []string{claimed, noList, noWatch}},
-		"only create exported":                {resource: secrets, exported: []string{"create"}, accepted: []accepted{{verbs: []string{"*"}}}, expected: []string{claimed, noList, noWatch}},
-		"only list accepted":                  {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"list"}}}, expected: []string{claimed, noWatch}},
-		"only watch accepted":                 {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"watch"}}}, expected: []string{claimed, noList}},
-		"no verb in common":                   {resource: secrets, exported: []string{"create"}, accepted: []accepted{{verbs: []string{"list"}}}},
-		"not exported":                        {resource: secrets, accepted: []accepted{{verbs: []string{"*"}}}},
-		"create all, read selected, match":    {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}, {verbs: []string{"list", "watch"}, selector: readable}}, labels: readable, expected: []string{claimed}},
-		"read selected, create all, match":    {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"list", "watch"}, selector: readable}, {verbs: []string{"create"}}}, labels: readable, expected: []string{claimed}},
-		"create all, read selected, no match": {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}, {verbs: []string{"list", "watch"}, selector: readable}}, expected: []string{claimed, noList, noWatch}},
+		"list and watch allowed": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"get", "list", "watch"},
+				},
+			},
+			expected: []string{claimed},
+		},
+		"wildcard on both sides": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"*"},
+				},
+			},
+			expected: []string{claimed},
+		},
+		"only create accepted": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
+		"only create exported": {
+			resource: secrets,
+			exported: []string{"create"},
+			accepted: []accepted{
+				{
+					verbs: []string{"*"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
+		"only list accepted": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"list"},
+				},
+			},
+			expected: []string{claimed, noWatch},
+		},
+		"only watch accepted": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"watch"},
+				},
+			},
+			expected: []string{claimed, noList},
+		},
+		"no verb in common": {
+			resource: secrets,
+			exported: []string{"create"},
+			accepted: []accepted{
+				{
+					verbs: []string{"list"},
+				},
+			},
+		},
+		"not exported": {
+			resource: secrets,
+			accepted: []accepted{
+				{
+					verbs: []string{"*"},
+				},
+			},
+		},
+		"create all, read selected, match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+			},
+			labels:   readable,
+			expected: []string{claimed},
+		},
+		"read selected, create all, match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+				{
+					verbs: []string{"create"},
+				},
+			},
+			labels:   readable,
+			expected: []string{claimed},
+		},
+		"create all, read selected, no match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
+		"read selected, create all, no match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
 		// Lock in that the APIBinding to the APIExport stays readable whatever the claims allow.
-		"own binding":       {resource: apiBindings, name: "own", exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}}, expected: []string{claimed}},
-		"unrelated binding": {resource: apiBindings, name: "unrelated", exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}}, expected: []string{claimed, noList, noWatch}},
+		"own binding": {
+			resource: apiBindings,
+			name:     "own",
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed},
+		},
+		"unrelated binding": {
+			resource: apiBindings,
+			name:     "unrelated",
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
 	}
 
 	for title, cas := range cases {
