@@ -33,6 +33,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
+
+	"github.com/kcp-dev/kcp/pkg/network"
 )
 
 // adminWorkspacePath is the path of the Admin workspace virtual workspace,
@@ -264,6 +266,8 @@ func NewPeersConfig(kubeconfigPaths []string) (*rest.Config, *Peers, error) {
 	config.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 		return &peerFailoverRoundTripper{delegate: rt, peers: peers}
 	})
+	// Outside of the failover, which would take the error for a failed peer.
+	config.Wrap(network.RejectRedirects)
 	return config, peers, nil
 }
 
