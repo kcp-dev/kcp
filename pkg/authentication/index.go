@@ -22,10 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/klog/v2"
 	kubeauthenticator "k8s.io/kubernetes/pkg/kubeapiserver/authenticator"
@@ -90,13 +92,25 @@ func getAuthConfigKey(authConfig *tenancyv1alpha1.WorkspaceAuthenticationConfigu
 // requests. Callers driven by informer events (eager index) intentionally do
 // not wait, so that a slow discovery does not block the informer event handler
 // or silently drop the authenticator on timeout.
+//
+// baseAudiences are the audiences reported for an authenticated token.
+// requiredAudiences are the audiences of which a token must contain at least
+// one, in addition to an audience of the WAC. Empty requires none.
 func buildAuthenticator(
 	lifecycleCtx context.Context,
-	baseAudiences authenticator.Audiences,
+	baseAudiences, requiredAudiences authenticator.Audiences,
 	wac *tenancyv1alpha1.WorkspaceAuthenticationConfiguration,
 ) (authenticatorState, error) {
+	authConfig := convertAuthenticationConfiguration(wac)
+	if len(requiredAudiences) > 0 {
+		rule := requireAnyAudience(requiredAudiences)
+		for i := range authConfig.JWT {
+			authConfig.JWT[i].ClaimValidationRules = append(authConfig.JWT[i].ClaimValidationRules, rule)
+		}
+	}
+
 	kubeAuthConfig := kubeauthenticator.Config{
-		AuthenticationConfig: convertAuthenticationConfiguration(wac),
+		AuthenticationConfig: authConfig,
 		APIAudiences:         baseAudiences,
 	}
 
@@ -117,6 +131,22 @@ func buildAuthenticator(
 	}
 
 	return authenticatorState{cancel: cancel, authenticator: authn}, nil
+}
+
+// requireAnyAudience returns a rule admitting only tokens that contain at least
+// one of the audiences.
+func requireAnyAudience(audiences authenticator.Audiences) apiserver.ClaimValidationRule {
+	quoted := make([]string, 0, len(audiences))
+	for _, audience := range audiences {
+		quoted = append(quoted, strconv.Quote(audience))
+	}
+	list := "[" + strings.Join(quoted, ", ") + "]"
+
+	return apiserver.ClaimValidationRule{
+		// The aud claim is either a single string or a list of strings.
+		Expression: fmt.Sprintf("type(claims.aud) == string ? dyn(claims.aud) in %[1]s : dyn(claims.aud).exists(a, a in %[1]s)", list),
+		Message:    "token does not contain a required API audience",
+	}
 }
 
 // waitForAuthenticatorInit blocks until the authenticator's underlying JWT

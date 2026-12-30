@@ -36,17 +36,21 @@ type eagerIndex struct {
 	// for authenticators.
 	//nolint:containedctx
 	lifecycleCtx                context.Context
-	baseAudiences               authenticator.Audiences
+	requiredAudiences           authenticator.Audiences
 	workspaceTypeAuthenticators map[string]map[logicalcluster.Path][]authenticatorKey
 	authConfigAuthenticators    map[string]map[authenticatorKey]authenticatorState
 }
 
-func NewIndex(lifecycleCtx context.Context, baseAudiences authenticator.Audiences) *eagerIndex {
+// NewIndex creates an index that builds authenticators as configurations are added.
+//
+// requiredAudiences are the audiences of which a token must contain at least
+// one, in addition to an audience of its WorkspaceAuthenticationConfiguration.
+func NewIndex(lifecycleCtx context.Context, requiredAudiences authenticator.Audiences) *eagerIndex {
 	return &eagerIndex{
 		lifecycleCtx:                lifecycleCtx,
 		workspaceTypeAuthenticators: map[string]map[logicalcluster.Path][]authenticatorKey{},
 		authConfigAuthenticators:    map[string]map[authenticatorKey]authenticatorState{},
-		baseAudiences:               baseAudiences,
+		requiredAudiences:           requiredAudiences,
 	}
 }
 
@@ -93,7 +97,7 @@ func (i *eagerIndex) UpsertWorkspaceAuthenticationConfiguration(shard string, au
 	i.stopAuthenticator(shard, mapKey, errCauseUpsert)
 	i.lock.Unlock()
 
-	state, err := buildAuthenticator(i.lifecycleCtx, i.baseAudiences, authConfig)
+	state, err := buildAuthenticator(i.lifecycleCtx, i.requiredAudiences, i.requiredAudiences, authConfig)
 	if err != nil {
 		// TODO(ntnn): If an authenticator fails to build this will just
 		// quietly go stale with no reattempts. Arguably - if an

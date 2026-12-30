@@ -65,8 +65,8 @@ jwt:
       certificateAuthority: <PEM encoded CA certificates>
       # audiences is the set of acceptable audiences the JWT must be issued to.
       # At least one of the entries must match the "aud" claim in presented JWTs.
-      # Note that when per-workspace authentication is used, every token admitted into a workspace
-      # must also match these audiences, regardless of the workspace's configuration.
+      # Note that these audiences do not apply to tokens admitted by per-workspace authentication.
+      # Use --api-audiences to require an audience for those.
       audiences:
         - my-app # Same as --oidc-client-id.
         - my-other-app

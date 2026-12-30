@@ -32,9 +32,11 @@ shard and requires that all of `Workspace`, `WorkspaceType`, auth configs and `L
 
 It is important to understand how the per-workspace authenticators interact with the global ones. Most importantly, how audiences are handled.
 
-kcp has a `--api-audiences` flag that configures the global JWT audience claim that every single JWT needs to contain in order for it to be admitted. These global audiences are also required when using per-workspace authentication.
+kcp has a `--api-audiences` flag that configures its global audiences. When the flag is set, a token is only admitted by per-workspace authentication if it contains at least one of these global audiences, in addition to at least one audience from the auth config. When the flag is not set, only the audiences from the auth config are checked.
 
-For example, suppose kcp is started with `--api-audiences=https://kcp.example.com` and there is a `WorkspaceAuthenticationConfiguration` that defines a JWT validator using the audience `https://corp.initech.com`. For a token to be admitted into a workspace that uses this auth config, the token will have to contain *both* audiences. This is to ensure the token is actually meant to be used in kcp, regardless of which audiences are then configured per workspace.
+The flag has to be set on every component that performs per-workspace authentication, i.e. on the front-proxy and, if the feature is enabled there, on all shards.
+
+For example, suppose kcp is started with `--api-audiences=https://kcp.example.com` and there is a `WorkspaceAuthenticationConfiguration` that defines a JWT validator using the audience `https://corp.initech.com`. For a token to be admitted into a workspace that uses this auth config, the token will have to contain *both* audiences. This is to ensure the token is actually meant to be used in kcp, regardless of which audiences are then configured per workspace. Setting the flag is recommended when the configured issuers also issue tokens for other applications.
 
 ## Virtual Workspaces
 
@@ -79,7 +81,7 @@ You can make use of placeholders other than `{cluster}`, but their values will n
 
 This feature has some small limitations that users should keep in mind:
 
-* As mentioned above, the JWT validation for a workspace is not 100% independent from the global kcp authentication: tokens will need to contain kcp's global API audience (configured with `--api-audiences`) and any audience configured in the auth configs. You cannot have a token not contain kcp's global audience.
+* As mentioned above, the JWT validation for a workspace is not 100% independent from the global kcp authentication: if `--api-audiences` is set, tokens need to contain one of these global audiences as well as one of the audiences configured in the auth config. A workspace cannot opt out of this.
 * `WorkspaceAuthenticationConfiguration` objects must reside in the same logicalcluster as the `WorkspaceType`.
 * Workspace authenticators are started asynchronously and it will take a couple of seconds for them to be ready.
 * The workspace authentication in the localproxy, as part of a single shard server, only knows about the data on the local shard and cannot handle cross-shard authentication. Users are advised to use the front-proxy instead.
@@ -182,4 +184,4 @@ kubectl apply --filename clusterrolebinding.yaml
 
 ### Step 5: Testing
 
-Your setup is now complete. You can take a token produced by your OIDC provider (remember that it needs to include both kcp's global audience and your own audience settings) and authenticate to your workspace.
+Your setup is now complete. You can take a token produced by your OIDC provider (remember that it needs to include your own audience and, if `--api-audiences` is set, also one of kcp's global audiences) and authenticate to your workspace.
