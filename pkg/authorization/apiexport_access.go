@@ -32,32 +32,6 @@ import (
 // WildcardVerb in a permission claim stands for every verb.
 const WildcardVerb = "*"
 
-// APIBindingForExport returns the APIBinding among bindings that binds the
-// APIExport exportName of the logical cluster exportCluster, nil if there is none.
-func APIBindingForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, exportName string) *apisv1alpha2.APIBinding {
-	for _, binding := range bindings {
-		if binding == nil {
-			continue
-		}
-
-		if binding.Spec.Reference.Export == nil || binding.Spec.Reference.Export.Name != exportName {
-			continue
-		}
-
-		if binding.Status.APIExportClusterName == exportCluster {
-			return binding
-		}
-
-		// During binding initialization, Status.APIExportClusterName may not be set yet.
-		// Fall back to matching via the spec path.
-		if binding.Status.APIExportClusterName == "" && binding.Spec.Reference.Export.Path == exportCluster {
-			return binding
-		}
-	}
-
-	return nil
-}
-
 // APIBindingsForExport returns the APIBindings among bindings that bind the
 // APIExport exportName of the logical cluster exportCluster, sorted by name.
 // A logical cluster can bind the same APIExport more than once.

@@ -1234,8 +1234,11 @@ func TestBoundAPIAuthorizer(t *testing.T) {
 			ctx := request.WithCluster(context.Background(), request.Cluster{Name: lc})
 			ctx = dynamiccontext.WithAPIDomainKey(ctx, dynamiccontext.APIDomainKey(tc.apidomainKey))
 			auth := &boundAPIAuthorizer{
-				getAPIExport:          tc.getAPIExport,
-				getAPIBindingByExport: tc.getAPIBindingByExport,
+				getAPIExport: tc.getAPIExport,
+				getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
+					binding, err := tc.getAPIBindingByExport(clusterName, apiExportName, apiExportCluster)
+					return []*apisv1alpha2.APIBinding{binding}, err
+				},
 				delegate: authorizer.AuthorizerFunc(func(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
 					return tc.expectedDecision, "", nil
 				}),
@@ -1249,5 +1252,63 @@ func TestBoundAPIAuthorizer(t *testing.T) {
 			require.Equal(t, tc.expectedDecision, dec)
 			require.Equal(t, tc.expectedReason, reason)
 		})
+	}
+}
+
+// TestBoundAPIAuthorizer_severalBindings validates that all APIBindings are considered when authorizing a request of an APIExport.
+func TestBoundAPIAuthorizer_severalBindings(t *testing.T) {
+	t.Parallel()
+
+	secrets := apisv1alpha2.GroupResource{Resource: "secrets"}
+	binding := func(name string, selector apisv1alpha2.PermissionClaimSelector, verbs ...string) *apisv1alpha2.APIBinding {
+		return &apisv1alpha2.APIBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: apisv1alpha2.APIBindingSpec{PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{{
+				ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+					PermissionClaim: apisv1alpha2.PermissionClaim{GroupResource: secrets, Verbs: verbs},
+					Selector:        selector,
+				},
+				State: apisv1alpha2.ClaimAccepted,
+			}}},
+		}
+	}
+	createAll := binding("create-all", apisv1alpha2.PermissionClaimSelector{MatchAll: true}, "create")
+	readSelected := binding("read-selected", apisv1alpha2.PermissionClaimSelector{
+		LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"readable": "yes"}},
+	}, "get", "list", "watch")
+	export := &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{
+		PermissionClaims: []apisv1alpha2.PermissionClaim{{GroupResource: secrets, Verbs: []string{"*"}}},
+	}}
+
+	for order, bindings := range map[string][]*apisv1alpha2.APIBinding{
+		"create first": {createAll, readSelected},
+		"read first":   {readSelected, createAll},
+		"no binding":   nil,
+	} {
+		for verb, provided := range map[string]bool{"create": true, "get": true, "list": true, "watch": true, "update": false, "delete": false} {
+			t.Run(order+" "+verb, func(t *testing.T) {
+				t.Parallel()
+
+				auth := &boundAPIAuthorizer{
+					getAPIExport: func(string, string) (*apisv1alpha2.APIExport, error) { return export, nil },
+					getAPIBindingsByExport: func(string, string, string) ([]*apisv1alpha2.APIBinding, error) {
+						return bindings, nil
+					},
+					delegate: authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+						return authorizer.DecisionAllow, "", nil
+					}),
+				}
+				ctx := request.WithCluster(t.Context(), request.Cluster{Name: "consumer"})
+				ctx = dynamiccontext.WithAPIDomainKey(ctx, apidomainKey)
+
+				decision, _, err := auth.Authorize(ctx, authorizer.AttributesRecord{Verb: verb, Resource: "secrets", ResourceRequest: true})
+				require.NoError(t, err)
+				expected := authorizer.DecisionDeny
+				if provided && len(bindings) > 0 {
+					expected = authorizer.DecisionAllow
+				}
+				require.Equal(t, expected, decision)
+			})
+		}
 	}
 }

@@ -24,7 +24,6 @@ import (
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
@@ -38,8 +37,8 @@ import (
 )
 
 type boundAPIAuthorizer struct {
-	getAPIExport          func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error)
-	getAPIBindingByExport func(clusterName, apiExportName, apiExportCluster string) (*apisv1alpha2.APIBinding, error)
+	getAPIExport           func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error)
+	getAPIBindingsByExport func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error)
 
 	delegate authorizer.Authorizer
 }
@@ -55,17 +54,13 @@ func NewBoundAPIAuthorizer(delegate authorizer.Authorizer, apiBindingInformer ap
 		getAPIExport: func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error) {
 			return apiExportLister.Cluster(logicalcluster.Name(clusterName)).Get(apiExportName)
 		},
-		getAPIBindingByExport: func(clusterName, apiExportName, apiExportCluster string) (*apisv1alpha2.APIBinding, error) {
+		getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
 			bindings, err := apiBindingLister.Cluster(logicalcluster.Name(clusterName)).List(labels.Everything())
 			if err != nil {
 				return nil, err
 			}
 
-			if binding := authorization.APIBindingForExport(bindings, apiExportCluster, apiExportName); binding != nil {
-				return binding, nil
-			}
-
-			return nil, fmt.Errorf("no suitable binding found")
+			return authorization.APIBindingsForExport(bindings, apiExportCluster, apiExportName), nil
 		},
 	}
 }
@@ -97,16 +92,14 @@ func (a *boundAPIAuthorizer) Authorize(ctx context.Context, attr authorizer.Attr
 		return authorizer.DecisionNoOpinion, "", err
 	}
 
-	apiBinding, err := a.getAPIBindingByExport(targetCluster.Name.String(), apiExportName, apiExportCluster)
-	if err != nil {
+	apiBindings, err := a.getAPIBindingsByExport(targetCluster.Name.String(), apiExportName, apiExportCluster)
+	if err != nil || len(apiBindings) == 0 {
 		return authorizer.DecisionDeny, "could not find suitable APIBinding in target logical cluster", nil //nolint:nilerr // this is on purpose, we want to deny, not return a server error
 	}
 
 	// check if the request is for a bound resource or an accepted permission claim with correct verbs.
-	verbClaimed := func(claimed sets.Set[string]) bool {
-		return claimed.HasAny(attr.GetVerb(), authorization.WildcardVerb)
-	}
-	if authorization.APIExportProvides(apiExport, apiBinding, attr, verbClaimed) {
+	// The storage and the admission restrict the request to the objects the claims select.
+	if len(authorization.APIExportSelectors(apiExport, apiBindings, attr)) > 0 {
 		return a.delegate.Authorize(ctx, attr)
 	}
 
