@@ -317,7 +317,7 @@ func (s *Server) handleResource(w http.ResponseWriter, r *http.Request) {
 	if apiExportShard.Empty() {
 		apiExportShard = shard.New(s.Extra.ShardName)
 	}
-	vrEndpointURL, err := s.getVirtualResourceURL(ctx, logicalcluster.From(apiExport), apiExport.Name, apiExportShard, virtualStorage)
+	vrEndpointURL, err := s.getVirtualResourceURL(ctx, apiExport, apiExportShard, virtualStorage)
 	if err != nil {
 		utilruntime.HandleError(err)
 		if deserializeErr, ok := err.(*endpointslice.DeserializeError); ok {
@@ -349,8 +349,10 @@ func (s *Server) handleResource(w http.ResponseWriter, r *http.Request) {
 	vrHandler.ServeHTTP(w, r)
 }
 
-func (s *Server) getVirtualResourceURL(ctx context.Context, apiExportCluster logicalcluster.Name, apiExportName string, apiExportShard shard.Name, virtual *apisv1alpha2.ResourceSchemaStorageVirtual) (string, error) {
-	gvr, err := s.resolveReferenceGVR(apiExportCluster, apiExportName, virtual.Reference)
+func (s *Server) getVirtualResourceURL(ctx context.Context, apiExport *apisv1alpha2.APIExport, apiExportShard shard.Name, virtual *apisv1alpha2.ResourceSchemaStorageVirtual) (string, error) {
+	apiExportCluster := logicalcluster.From(apiExport)
+
+	gvr, err := s.resolveReferenceGVR(apiExport, virtual.Reference)
 	if err != nil {
 		return "", err
 	}
@@ -381,9 +383,9 @@ func (s *Server) getVirtualResourceURL(ctx context.Context, apiExportCluster log
 // is on the shard serving the request: the referenced type is typically a plain
 // CustomResourceDefinition in the provider's own workspace, and CRDs are not
 // replicated, so a shard has no mappings for a logical cluster it does not
-// serve. Every custom subresource of an APIExport bound across a shard boundary
-// therefore failed with "no matches for kind", before any endpoint was looked
-// up.
+// serve. A virtual resource bound across a shard boundary whose reference names
+// such a type therefore failed with "no matches for kind", before any endpoint
+// was looked up.
 //
 // The resolution has already been done, though, on the shard that does hold the
 // APIExport: the apiexportreference controller resolves each reference there and
@@ -392,7 +394,17 @@ func (s *Server) getVirtualResourceURL(ctx context.Context, apiExportCluster log
 // resolved to, for the cache server's own CRD lister. So the mapping a foreign
 // shard needs is already published; read it from there, and keep the RESTMapper
 // as a fallback for the window before that object exists.
-func (s *Server) resolveReferenceGVR(apiExportCluster logicalcluster.Name, apiExportName string, ref corev1.TypedLocalObjectReference) (schema.GroupVersionResource, error) {
+//
+// Only a ClusterCachedResource the APIExport owns is read. The annotations and
+// the spec are writable by anyone who may write ClusterCachedResources in the
+// provider's workspace, which is less than being allowed to change the APIExport
+// or the object it references; without the owner check such a writer could add
+// a look-alike and have requests resolved against a resource of their choosing.
+// The owner reference is not unforgeable either, but an object that claims the
+// APIExport as its owner and is not wanted by it is deleted by the
+// apiexportreference controller.
+func (s *Server) resolveReferenceGVR(apiExport *apisv1alpha2.APIExport, ref corev1.TypedLocalObjectReference) (schema.GroupVersionResource, error) {
+	apiExportCluster := logicalcluster.From(apiExport)
 	group := ptr.Deref(ref.APIGroup, "")
 
 	cachedResources, err := s.listClusterCachedResources(apiExportCluster)
@@ -400,7 +412,10 @@ func (s *Server) resolveReferenceGVR(apiExportCluster logicalcluster.Name, apiEx
 		return schema.GroupVersionResource{}, err
 	}
 	for _, cachedResource := range cachedResources {
-		if cachedResource.Annotations[apiexportreference.AnnotationReferencedBy] != apiExportName ||
+		if !apiexportreference.OwnedBy(cachedResource, apiExport) {
+			continue
+		}
+		if cachedResource.Annotations[apiexportreference.AnnotationReferencedBy] != apiExport.Name ||
 			cachedResource.Annotations[clustercachedresources.AnnotationResourceKind] != ref.Kind ||
 			cachedResource.Spec.Group != group {
 			continue
