@@ -26,6 +26,7 @@ import (
 
 	cacheclient "github.com/kcp-dev/kcp/pkg/cache/client"
 	"github.com/kcp-dev/kcp/pkg/cache/client/shard"
+	"github.com/kcp-dev/kcp/pkg/network"
 )
 
 type Cache struct {
@@ -58,6 +59,7 @@ func (o *Cache) RestConfig(fallback *rest.Config) (*rest.Config, error) {
 		}
 	}
 
+	cacheClientConfig.Wrap(network.RejectRedirects)
 	rt := cacheclient.WithCacheServiceRoundTripper(cacheClientConfig)
 	rt = cacheclient.WithShardNameFromContextRoundTripper(rt)
 	rt = cacheclient.WithDefaultShardRoundTripper(rt, shard.Wildcard)
