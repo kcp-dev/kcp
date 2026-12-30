@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v260814-239feb181.clustercachedresources.cache.kcp.io
+  name: v261230-53dd5609b.clustercachedresources.cache.kcp.io
 spec:
   group: cache.kcp.io
   names:
@@ -154,6 +154,15 @@ spec:
           required:
           - resource
           type: object
+          x-kubernetes-validations:
+          - message: group is immutable
+            rule: has(self.group) == has(oldSelf.group) && (!has(self.group) || self.group
+              == oldSelf.group)
+          - message: version is immutable
+            rule: has(self.version) == has(oldSelf.version) && (!has(self.version)
+              || self.version == oldSelf.version)
+          - message: resource is immutable
+            rule: self.resource == oldSelf.resource
         status:
           description: ClusterCachedResourceStatus defines the observed state of ClusterCachedResource.
           properties:

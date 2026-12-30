@@ -42,6 +42,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -61,6 +62,7 @@ import (
 	cachev1alpha1informers "github.com/kcp-dev/sdk/client/informers/externalversions/cache/v1alpha1"
 
 	"github.com/kcp-dev/kcp/pkg/logging"
+	"github.com/kcp-dev/kcp/pkg/reconciler/cache/replication"
 )
 
 const (
@@ -147,6 +149,13 @@ type controller struct {
 	deleteResource     func(ctx context.Context, cluster logicalcluster.Name, name string) error
 }
 
+// AnnotationReferencedBy names the APIExport whose virtual-storage reference a
+// ClusterCachedResource stands for. Together with cache.kcp.io/resource-kind,
+// which the clustercachedresources controller already sets, it is enough to
+// match a reference to the object that resolved it -- from any shard, because
+// ClusterCachedResources are replicated.
+const AnnotationReferencedBy = "cache.kcp.io/referenced-by"
+
 // reference is one object an APIExport points at. It names a kind, because
 // that is what the APIExport carries; resolving it to a resource needs a
 // RESTMapper.
@@ -200,6 +209,37 @@ func referencesFrom(export *apisv1alpha2.APIExport) []reference {
 	return refs
 }
 
+// OwnedBy reports whether ccr carries the owner reference this controller sets
+// on the ClusterCachedResources it creates for export, UID included.
+//
+// The annotations on such an object are ordinary metadata that anyone who can
+// write ClusterCachedResources can set, so they do not say who the object
+// stands for. The owner reference is what this controller goes by: an object
+// that names the APIExport as its owner and is not wanted by it is deleted on
+// the next reconcile. Readers that act on what a ClusterCachedResource records
+// for an APIExport must therefore ask this, and not trust the annotations alone.
+//
+// A replicated APIExport has a UID of its own in the cache and carries the one
+// its owner references name in an annotation, so both copies are accepted.
+func OwnedBy(ccr *cachev1alpha1.ClusterCachedResource, export *apisv1alpha2.APIExport) bool {
+	uid := export.UID
+	if original, replicated := export.Annotations[replication.AnnotationKeyOriginalResourceUID]; replicated {
+		uid = types.UID(original)
+	}
+	if uid == "" {
+		return false
+	}
+	for _, ref := range ccr.OwnerReferences {
+		if ref.Kind == "APIExport" && ref.Name == export.Name && ref.UID == uid &&
+			ref.APIVersion == apisv1alpha2.SchemeGroupVersion.String() {
+			return true
+		}
+	}
+	return false
+}
+
+// ownedBy is OwnedBy without the UID: what the controller prunes by, so that an
+// object left behind by an earlier APIExport of the same name goes too.
 func ownedBy(ccr *cachev1alpha1.ClusterCachedResource, export string) bool {
 	for _, ref := range ccr.OwnerReferences {
 		if ref.Kind == "APIExport" && ref.Name == export &&
@@ -240,7 +280,7 @@ func desired(export *apisv1alpha2.APIExport, ref resolved) *cachev1alpha1apply.C
 			WithName(export.Name).
 			WithUID(export.UID)).
 		WithAnnotations(map[string]string{
-			"cache.kcp.io/referenced-by": export.Name,
+			AnnotationReferencedBy: export.Name,
 		}).
 		WithSpec(cachev1alpha1apply.ClusterCachedResourceSpec().
 			WithGroup(ref.gvr.Group).
