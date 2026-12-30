@@ -118,9 +118,11 @@ func (r *versionDiscoveryHandler) ServeHTTP(w http.ResponseWriter, req *http.Req
 		// custom sub-resources come from the APIExport and reach us only as entries in
 		// the storage map, so the map is the authoritative list.
 		//
-		// The kind is taken from the storage's own object when it has one, because a
-		// sub-resource may produce a different kind from its parent (scale produces
-		// autoscaling/v1 Scale, and a custom sub-resource may produce anything).
+		// The kind is the one the sub-resource's request scope was built with,
+		// because a sub-resource may produce a different kind from its parent (scale
+		// produces autoscaling/v1 Scale, and a custom sub-resource may produce
+		// anything). Reading it from the scope keeps discovery and request handling
+		// on one answer.
 		for _, subresource := range apiDef.GetSubResourceNames() {
 			storage := apiDef.GetSubResourceStorage(subresource)
 			if storage == nil {
@@ -131,11 +133,11 @@ func (r *versionDiscoveryHandler) ServeHTTP(w http.ResponseWriter, req *http.Req
 				Name:       apiResourceSchema.Spec.Names.Plural + "/" + subresource,
 				Namespaced: apiResourceSchema.Spec.Scope == apiextensionsv1.NamespaceScoped,
 				Kind:       apiResourceSchema.Spec.Names.Kind,
-				Verbs:      supportedVerbs(storage),
+				Verbs:      supportedSubResourceVerbs(storage),
 			}
 
-			if obj := storage.New(); obj != nil {
-				if gvk := obj.GetObjectKind().GroupVersionKind(); !gvk.Empty() && gvk.Kind != apiResourceSchema.Spec.Names.Kind {
+			if scope := apiDef.GetSubResourceRequestScope(subresource); scope != nil {
+				if gvk := scope.Kind; !gvk.Empty() && gvk.Kind != apiResourceSchema.Spec.Names.Kind {
 					apiResource.Group = gvk.Group
 					apiResource.Version = gvk.Version
 					apiResource.Kind = gvk.Kind
@@ -182,13 +184,33 @@ func connectVerbs(connecter rest.Connecter) metav1.Verbs {
 	return metav1.Verbs(sets.List(seen)) // sets.List sorts, keeping discovery stable
 }
 
-func supportedVerbs(storage rest.Storage) metav1.Verbs {
-	// A Connecter is not a Getter or a Creater, so the type assertions below would
-	// report no verbs at all for it. Its methods are the authoritative answer.
+// supportedSubResourceVerbs reports the verbs serveSubResource dispatches for the
+// storage of a sub-resource, so that discovery lists what a request can reach and
+// nothing else. A sub-resource is created against a named parent, hence
+// rest.NamedCreater and not rest.Creater (serviceaccounts/token is one).
+func supportedSubResourceVerbs(storage rest.Storage) metav1.Verbs {
 	if connecter, isAble := storage.(rest.Connecter); isAble {
 		return connectVerbs(connecter)
 	}
 
+	var verbs metav1.Verbs // given the below order, these will always be in lexicographical order
+	if _, canCreate := storage.(rest.NamedCreater); canCreate {
+		verbs = append(verbs, "create")
+	}
+	if _, canGet := storage.(rest.Getter); canGet {
+		verbs = append(verbs, "get")
+	}
+	if _, canPatch := storage.(rest.Patcher); canPatch {
+		verbs = append(verbs, "patch")
+	}
+	if _, canUpdate := storage.(rest.Updater); canUpdate {
+		verbs = append(verbs, "update")
+	}
+
+	return verbs
+}
+
+func supportedVerbs(storage rest.Storage) metav1.Verbs {
 	var verbs metav1.Verbs // given the below order, these will always be in lexicographical order
 	if _, canCreate := storage.(rest.Creater); canCreate {
 		verbs = append(verbs, "create")

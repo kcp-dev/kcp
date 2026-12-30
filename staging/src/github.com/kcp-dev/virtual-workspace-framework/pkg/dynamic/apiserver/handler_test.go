@@ -59,6 +59,7 @@ type mockedAPIDefinition struct {
 	apiResourceSchema  *apisv1alpha1.APIResourceSchema
 	store              rest.Storage
 	subresourcesStores map[string]rest.Storage
+	subresourceScopes  map[string]*handlers.RequestScope
 }
 
 var _ apidefinition.APIDefinition = (*mockedAPIDefinition)(nil)
@@ -87,7 +88,7 @@ func (apiDef *mockedAPIDefinition) GetRequestScope() *handlers.RequestScope {
 	return nil
 }
 func (apiDef *mockedAPIDefinition) GetSubResourceRequestScope(subresource string) *handlers.RequestScope {
-	return nil
+	return apiDef.subresourceScopes[subresource]
 }
 func (apiDef *mockedAPIDefinition) TearDown() {
 }
@@ -190,7 +191,7 @@ func TestRouting(t *testing.T) {
 			subresourcesStores: map[string]rest.Storage{
 				"status": &struct {
 					*base
-					*lister
+					*getter
 				}{},
 			},
 		},
@@ -566,7 +567,7 @@ func TestRouting(t *testing.T) {
 							Name:       "services/status",
 							Namespaced: true,
 							Kind:       "Service",
-							Verbs:      []string{"list"},
+							Verbs:      []string{"get"},
 						},
 					},
 				}))
@@ -609,7 +610,7 @@ func TestRouting(t *testing.T) {
 							Name:       "services/status",
 							Namespaced: true,
 							Kind:       "Service",
-							Verbs:      []string{"list"},
+							Verbs:      []string{"get"},
 						},
 					},
 				}))

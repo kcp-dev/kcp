@@ -289,14 +289,16 @@ func (r *resourceHandler) serveSubResource(w http.ResponseWriter, req *http.Requ
 	requestScope := apiDef.GetSubResourceRequestScope(requestInfo.Subresource)
 	storage := apiDef.GetSubResourceStorage(requestInfo.Subresource)
 
-	// A Connecter declares the HTTP methods it accepts through ConnectMethods and
-	// validates them itself, so it is dispatched on the storage type rather than on
-	// the verb derived from the method. Dispatching it through the switch below would
-	// mean deciding here which methods a streaming subresource may use, which is the
-	// storage's decision to make (pods/exec accepts GET and POST; pods/portforward
-	// only POST).
+	// A Connecter is dispatched on the storage type and the HTTP method instead of
+	// the verb, because the methods it accepts are its own to declare (pods/exec
+	// accepts GET and POST; pods/portforward only POST). handlers.ConnectResource
+	// does not look at ConnectMethods, so the method is checked here; anything else
+	// falls through to the method-not-supported answer below.
 	if connecter, isAble := storage.(rest.Connecter); isAble {
-		return handlers.ConnectResource(connecter, requestScope, r.admission, requestInfo.Subresource, true)
+		if acceptsMethod(connecter, req.Method) {
+			return handlers.ConnectResource(connecter, requestScope, r.admission, requestInfo.Subresource, true)
+		}
+		storage = nil
 	}
 
 	switch requestInfo.Verb {
@@ -323,4 +325,14 @@ func (r *resourceHandler) serveSubResource(w http.ResponseWriter, req *http.Requ
 		codecs, schema.GroupVersion{Group: requestInfo.APIGroup, Version: requestInfo.APIVersion}, w, req,
 	)
 	return nil
+}
+
+// acceptsMethod reports whether the Connecter declares the HTTP method.
+func acceptsMethod(connecter rest.Connecter, method string) bool {
+	for _, accepted := range connecter.ConnectMethods() {
+		if strings.EqualFold(accepted, method) {
+			return true
+		}
+	}
+	return false
 }
