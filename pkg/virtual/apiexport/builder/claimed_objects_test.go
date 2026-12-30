@@ -41,20 +41,13 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
 
 	"github.com/kcp-dev/kcp/pkg/reservedapis"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 var (
 	matchAll      = apisv1alpha2.PermissionClaimSelector{MatchAll: true}
 	matchReadable = apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"readable": "yes"}}}
 )
-
-// reservedAPIs returns the classification of the APIs kcp reserves.
-func reservedAPIs(t *testing.T) func(schema.GroupResource) bool {
-	t.Helper()
-	classifier, err := reservedapis.New()
-	require.NoError(t, err)
-	return classifier.Reserved
-}
 
 func testClaim(resource schema.GroupResource, verbs ...string) apisv1alpha2.PermissionClaim {
 	return apisv1alpha2.PermissionClaim{
@@ -127,23 +120,26 @@ func testStorage(t *testing.T, resource schema.GroupResource, bindings []*apisv1
 	readable, err := readableRequirements(claimed)
 	require.NoError(t, err)
 
+	reservedAPIs, err := reservedapis.New()
+	require.NoError(t, err)
+	lookup := apiexport.Lookup{
+		GetAPIExport: func(logicalcluster.Name, string) (*apisv1alpha2.APIExport, error) {
+			return &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{
+				testClaim(resource, "*"),
+				testClaim(schema.GroupResource{Group: resource.Group, Resource: resource.Resource + "/token"}, "*"),
+			}}}, nil
+		},
+		GetAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+			if cluster != "consumer" {
+				return nil, nil
+			}
+			return bindings, nil
+		},
+	}
+
 	wrappers := &forwardingregistry.StorageWrappers{
 		forwardingregistry.WithLabelSelector(readable.forRequest),
-		&claimedObjects{
-			reserved: reservedAPIs(t),
-			getAPIExport: func(logicalcluster.Name, string) (*apisv1alpha2.APIExport, error) {
-				return &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{
-					testClaim(resource, "*"),
-					testClaim(schema.GroupResource{Group: resource.Group, Resource: resource.Resource + "/token"}, "*"),
-				}}}, nil
-			},
-			getAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
-				if cluster != "consumer" {
-					return nil, nil
-				}
-				return bindings, nil
-			},
-		},
+		&claimedObjects{claimSelectors: lookup.ClaimSelectors(reservedAPIs.Reserved)},
 	}
 	wrappers.Decorate(resource, storage)
 	return storage

@@ -20,54 +20,28 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubeadmission "k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
-	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
-	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
-	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/admission"
-	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
-	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
-	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 type selectorAdmission struct {
-	getAPIExport           func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error)
-	getAPIBindingsByExport func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error)
-	reserved               func(resource schema.GroupResource) bool
+	claimSelectors apiexport.ClaimSelectors
 }
 
 // NewSelectorAdmission builds admission functions that can mutate and validate incoming requests to
 // add labels from the label selector on objects claimed via permission claims.
-// reserved reports whether a resource is a reserved API, only these are served without an identity.
-func NewSelectorAdmission(apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer, apiExportInformer apisv1alpha2informers.APIExportClusterInformer, kubeClusterClient kcpkubernetesclientset.ClusterInterface, reserved func(resource schema.GroupResource) bool) admission.MutatorValidator {
-	apiBindingLister := apiBindingInformer.Lister()
-	apiExportLister := apiExportInformer.Lister()
-
-	return &selectorAdmission{
-		reserved: reserved,
-		getAPIExport: func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error) {
-			return apiExportLister.Cluster(logicalcluster.Name(clusterName)).Get(apiExportName)
-		},
-		getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
-			bindings, err := apiBindingLister.Cluster(logicalcluster.Name(clusterName)).List(labels.Everything())
-			if err != nil {
-				return nil, err
-			}
-
-			return authorization.APIBindingsForExport(bindings, apiExportCluster, apiExportName), nil
-		},
-	}
+func NewSelectorAdmission(claimSelectors apiexport.ClaimSelectors) admission.MutatorValidator {
+	return &selectorAdmission{claimSelectors: claimSelectors}
 }
 
 // selectors returns the selectors of the permission claims granting the request.
@@ -84,12 +58,6 @@ func (s *selectorAdmission) selectors(ctx context.Context, a kubeadmission.Attri
 		return nil, false, nil
 	}
 
-	identityHash := apireconciler.IdentityHashFrom(ctx)
-	if identityHash == "" && !s.reserved(a.GetResource().GroupResource()) {
-		// without an identity the claims of every identity would grant the request
-		return nil, false, fmt.Errorf("%s is served without an identity but is not a reserved API", a.GetResource().GroupResource())
-	}
-
 	if sub := a.GetSubresource(); sub != "" && sub != "status" {
 		// TODO(ntnn): drop the sub!=status check once status is a required explicitly
 		// The object is not the claimed one, e.g. a Scale or TokenRequest.
@@ -97,30 +65,17 @@ func (s *selectorAdmission) selectors(ctx context.Context, a kubeadmission.Attri
 		return nil, false, nil
 	}
 
-	apiDomainKey := dynamiccontext.APIDomainKeyFrom(ctx)
-	parts := strings.Split(string(apiDomainKey), "/")
-	if len(parts) < 2 {
-		return nil, false, fmt.Errorf("invalid API domain key")
-	}
-	apiExportCluster, apiExportName := parts[0], parts[1]
-
-	apiExport, err := s.getAPIExport(apiExportCluster, apiExportName)
-	if err != nil {
-		return nil, false, fmt.Errorf("could not get APIExport: %w", err)
-	}
-
-	apiBindings, err := s.getAPIBindingsByExport(targetCluster.Name.String(), apiExportName, apiExportCluster)
-	if err != nil {
-		return nil, false, fmt.Errorf("could not find suitable apibinding in target logical cluster: %w", err)
-	}
-
-	return authorization.APIExportSelectors(apiExport, apiBindings, authorizer.AttributesRecord{
+	selectors, err := s.claimSelectors(ctx, authorizer.AttributesRecord{
 		Verb:            requestVerb(ctx, a),
 		APIGroup:        a.GetResource().Group,
 		Resource:        a.GetResource().Resource,
 		Subresource:     a.GetSubresource(),
 		ResourceRequest: true,
-	}, identityHash), true, nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return selectors, true, nil
 }
 
 // requestVerb returns the verb a permission claim must grant for the request.

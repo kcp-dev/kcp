@@ -32,7 +32,7 @@ import (
 	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
-	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 // TestMaximalPermissionPolicyAuthorizer_dispatched validates that the maximal permission policy
@@ -50,8 +50,8 @@ func TestMaximalPermissionPolicyAuthorizer_dispatched(t *testing.T) {
 		}
 		return export
 	}
-	claimOf := func(identity string) *apireconciler.Dispatch {
-		return &apireconciler.Dispatch{
+	claimOf := func(identity string) *apiexport.Dispatch {
+		return &apiexport.Dispatch{
 			IdentityHash:        identity,
 			Claimed:             true,
 			ClaimedIdentityHash: identity,
@@ -60,7 +60,7 @@ func TestMaximalPermissionPolicyAuthorizer_dispatched(t *testing.T) {
 
 	cases := map[string]struct {
 		export   *apisv1alpha2.APIExport
-		dispatch *apireconciler.Dispatch
+		dispatch *apiexport.Dispatch
 		expected authorizer.Decision
 	}{
 		"not dispatched, claimed identity allows":  {export: claiming("allowing"), expected: authorizer.DecisionAllow},
@@ -69,7 +69,7 @@ func TestMaximalPermissionPolicyAuthorizer_dispatched(t *testing.T) {
 		// Locks in that changing the claim to an identity that allows the caller does not open the API still served with the former identity.
 		"dispatched to a denying identity, claim changed to an allowing one": {export: claiming("allowing"), dispatch: claimOf("denying"), expected: authorizer.DecisionNoOpinion},
 		"dispatched to a denying identity, claim removed":                    {export: claiming(), dispatch: claimOf("denying"), expected: authorizer.DecisionNoOpinion},
-		"dispatched to an API the export did not claim":                      {export: claiming("denying"), dispatch: &apireconciler.Dispatch{IdentityHash: "own"}, expected: authorizer.DecisionAllow},
+		"dispatched to an API the export did not claim":                      {export: claiming("denying"), dispatch: &apiexport.Dispatch{IdentityHash: "own"}, expected: authorizer.DecisionAllow},
 	}
 
 	for title, cas := range cases {
@@ -103,7 +103,7 @@ func TestMaximalPermissionPolicyAuthorizer_dispatched(t *testing.T) {
 			}
 			ctx := dynamiccontext.WithAPIDomainKey(t.Context(), "provider/claimer")
 			if cas.dispatch != nil {
-				ctx = apireconciler.WithDispatch(ctx, *cas.dispatch)
+				ctx = apiexport.WithDispatch(ctx, *cas.dispatch)
 			}
 
 			decision, _, err := auth.Authorize(ctx, &authorizer.AttributesRecord{

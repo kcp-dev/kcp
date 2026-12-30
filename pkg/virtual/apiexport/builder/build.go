@@ -55,6 +55,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/reservedapis"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 	aeadmission "github.com/kcp-dev/kcp/pkg/virtual/apiexport/admission"
 	virtualapiexportauth "github.com/kcp-dev/kcp/pkg/virtual/apiexport/authorizer"
 	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
@@ -91,7 +92,20 @@ func BuildVirtualWorkspace(
 		return nil, err
 	}
 
-	apiExportAdmission := aeadmission.NewSelectorAdmission(kcpInformers.Apis().V1alpha2().APIBindings(), cachedKcpInformers.Apis().V1alpha2().APIExports(), kubeClusterClient, reservedAPIs.Reserved)
+	apiExportLister := cachedKcpInformers.Apis().V1alpha2().APIExports().Lister()
+	apiBindingLister := kcpInformers.Apis().V1alpha2().APIBindings().Lister()
+	lookup := apiexport.Lookup{
+		GetAPIExport: func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error) {
+			return apiExportLister.Cluster(cluster).Get(name)
+		},
+		GetAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+			return apiBindingLister.Cluster(cluster).List(labels.Everything())
+		},
+	}
+	// admission and storage have to agree on the claims granting a request
+	claimSelectors := lookup.ClaimSelectors(reservedAPIs.Reserved)
+
+	apiExportAdmission := aeadmission.NewSelectorAdmission(claimSelectors)
 
 	boundOrClaimedWorkspaceContent := &virtualdynamic.DynamicVirtualWorkspace{
 		RootPathResolver: framework.RootPathResolverFunc(resolveRootPath),
@@ -133,14 +147,14 @@ func BuildVirtualWorkspace(
 					return dynamicClient, nil
 				}
 
-				exportCluster, exportName, found := strings.Cut(string(dynamiccontext.APIDomainKeyFrom(ctx)), "/")
-				if !found {
-					return nil, errors.New("invalid API domain key")
+				request, err := apiexport.RequestFrom(ctx)
+				if err != nil {
+					return nil, err
 				}
 
 				// Impersonate the request user, marked as forwarded for the owner of the APIExport.
 				impersonationConfig := rest.CopyConfig(cfg)
-				impersonationConfig.Impersonate = newImpersonationConfig(user, authorization.APIExportGroup(logicalcluster.Name(exportCluster), exportName))
+				impersonationConfig.Impersonate = newImpersonationConfig(user, authorization.APIExportGroup(request.ExportCluster, request.ExportName))
 				impersonatedClient, err := kcpdynamic.NewForConfig(impersonationConfig)
 				if err != nil {
 					return nil, fmt.Errorf("error generating dynamic client: %w", err)
@@ -148,17 +162,7 @@ func BuildVirtualWorkspace(
 				return impersonatedClient, nil
 			}
 
-			apiExportLister := cachedKcpInformers.Apis().V1alpha2().APIExports().Lister()
-			apiBindingLister := kcpInformers.Apis().V1alpha2().APIBindings().Lister()
-			claimed := &claimedObjects{
-				getAPIExport: func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error) {
-					return apiExportLister.Cluster(cluster).Get(name)
-				},
-				getAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
-					return apiBindingLister.Cluster(cluster).List(labels.Everything())
-				},
-				reserved: reservedAPIs.Reserved,
-			}
+			claimed := &claimedObjects{claimSelectors: claimSelectors}
 
 			apiReconciler, err := apireconciler.NewAPIReconciler(
 				kcpClusterClient,
@@ -240,7 +244,7 @@ func BuildVirtualWorkspace(
 
 			return apiReconciler, nil
 		},
-		Authorizer: newAuthorizer(kubeClusterClient, deepSARClient, cachedKcpInformers, kcpInformers),
+		Authorizer: newAuthorizer(kubeClusterClient, deepSARClient, cachedKcpInformers, lookup),
 		Mutator:    apiExportAdmission,
 		Validator:  apiExportAdmission,
 	}
@@ -309,11 +313,11 @@ func resolveRootPath(ctx context.Context, match framework.PathMatch) (accepted b
 	return true, match.PrefixToStrip(), dynamiccontext.WithAPIDomainKey(ctx, key)
 }
 
-func newAuthorizer(kubeClusterClient, deepSARClient kcpkubernetesclientset.ClusterInterface, cachedKcpInformers, kcpInformers kcpinformers.SharedInformerFactory) authorizer.Authorizer {
+func newAuthorizer(kubeClusterClient, deepSARClient kcpkubernetesclientset.ClusterInterface, cachedKcpInformers kcpinformers.SharedInformerFactory, lookup apiexport.Lookup) authorizer.Authorizer {
 	maximalPermissionAuth := virtualapiexportauth.NewMaximalPermissionAuthorizer(deepSARClient, cachedKcpInformers.Apis().V1alpha2().APIExports())
 	maximalPermissionAuth = authorization.NewDecorator("virtual.apiexport.maxpermissionpolicy.authorization.kcp.io", maximalPermissionAuth).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
-	boundApiAuth := virtualapiexportauth.NewBoundAPIAuthorizer(maximalPermissionAuth, kcpInformers.Apis().V1alpha2().APIBindings(), cachedKcpInformers.Apis().V1alpha2().APIExports(), kubeClusterClient)
+	boundApiAuth := virtualapiexportauth.NewBoundAPIAuthorizer(maximalPermissionAuth, lookup)
 	boundApiAuth = authorization.NewDecorator("virtual.apiexport.boundapi.authorization.kcp.io", boundApiAuth).AddAuditLogging().AddAnonymization()
 
 	// The content authorizer must be first to check if the user has

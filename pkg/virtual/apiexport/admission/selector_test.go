@@ -41,7 +41,7 @@ import (
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
 	"github.com/kcp-dev/kcp/pkg/reservedapis"
-	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 const (
@@ -58,6 +58,7 @@ func apiBindingMatchAll(state apisv1alpha2.AcceptablePermissionClaimState) *apis
 			Name: "cool-something",
 		},
 		Spec: apisv1alpha2.APIBindingSpec{
+			Reference: apisv1alpha2.BindingReference{Export: &apisv1alpha2.ExportBindingReference{Path: "foo", Name: "bar"}},
 			PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{
 				{
 					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
@@ -85,6 +86,7 @@ func apiBindingMatchLabels(state apisv1alpha2.AcceptablePermissionClaimState) *a
 			Name: "cool-something",
 		},
 		Spec: apisv1alpha2.APIBindingSpec{
+			Reference: apisv1alpha2.BindingReference{Export: &apisv1alpha2.ExportBindingReference{Path: "foo", Name: "bar"}},
 			PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{
 				{
 					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
@@ -116,6 +118,7 @@ func apiBindingMatchExpressions(state apisv1alpha2.AcceptablePermissionClaimStat
 			Name: "cool-something",
 		},
 		Spec: apisv1alpha2.APIBindingSpec{
+			Reference: apisv1alpha2.BindingReference{Export: &apisv1alpha2.ExportBindingReference{Path: "foo", Name: "bar"}},
 			PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{
 				{
 					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
@@ -145,7 +148,7 @@ func apiBindingMatchExpressions(state apisv1alpha2.AcceptablePermissionClaimStat
 	}
 }
 
-func getAPIExport(_, _ string) (*apisv1alpha2.APIExport, error) {
+func getAPIExport(_ logicalcluster.Name, _ string) (*apisv1alpha2.APIExport, error) {
 	return &apisv1alpha2.APIExport{
 		Spec: apisv1alpha2.APIExportSpec{
 			PermissionClaims: []apisv1alpha2.PermissionClaim{{
@@ -156,12 +159,20 @@ func getAPIExport(_, _ string) (*apisv1alpha2.APIExport, error) {
 	}, nil
 }
 
-// reservedAPIs returns the classification of the APIs kcp reserves.
-func reservedAPIs(t *testing.T) func(schema.GroupResource) bool {
+// claimSelectors returns the claim selection the virtual workspace uses, on top of the given APIExport and APIBindings.
+func claimSelectors(
+	t *testing.T,
+	getAPIExport func(logicalcluster.Name, string) (*apisv1alpha2.APIExport, error),
+	getAPIBindings func(logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error),
+) apiexport.ClaimSelectors {
 	t.Helper()
-	classifier, err := reservedapis.New()
+	reservedAPIs, err := reservedapis.New()
 	require.NoError(t, err)
-	return classifier.Reserved
+	lookup := apiexport.Lookup{
+		GetAPIExport:   getAPIExport,
+		GetAPIBindings: getAPIBindings,
+	}
+	return lookup.ClaimSelectors(reservedAPIs.Reserved)
 }
 
 func init() {
@@ -465,14 +476,10 @@ func TestAdmit(t *testing.T) {
 				attr = createAttr(tc.obj, tc.resource)
 			}
 
-			sa := &selectorAdmission{
-				reserved:     reservedAPIs(t),
-				getAPIExport: getAPIExport,
-				getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
-					binding, err := tc.getAPIBindingByExport(clusterName, apiExportName, apiExportCluster)
-					return []*apisv1alpha2.APIBinding{binding}, err
-				},
-			}
+			sa := &selectorAdmission{claimSelectors: claimSelectors(t, getAPIExport, func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+				binding, err := tc.getAPIBindingByExport(cluster.String(), "bar", "foo")
+				return []*apisv1alpha2.APIBinding{binding}, err
+			})}
 			if err := sa.Admit(ctx, attr, nil); err != nil {
 				require.Contains(t, err.Error(), tc.wantError)
 				return
@@ -757,14 +764,10 @@ func TestValidate(t *testing.T) {
 				attr = createAttr(tc.obj, tc.resource)
 			}
 
-			sa := &selectorAdmission{
-				reserved:     reservedAPIs(t),
-				getAPIExport: getAPIExport,
-				getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
-					binding, err := tc.getAPIBindingByExport(clusterName, apiExportName, apiExportCluster)
-					return []*apisv1alpha2.APIBinding{binding}, err
-				},
-			}
+			sa := &selectorAdmission{claimSelectors: claimSelectors(t, getAPIExport, func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+				binding, err := tc.getAPIBindingByExport(cluster.String(), "bar", "foo")
+				return []*apisv1alpha2.APIBinding{binding}, err
+			})}
 			if err := sa.Validate(ctx, attr, nil); err != nil {
 				require.Contains(t, err.Error(), tc.wantError)
 				return
@@ -872,11 +875,9 @@ func TestSelectorAdmission_severalBindings(t *testing.T) {
 				if reverse {
 					slices.Reverse(bindings)
 				}
-				sa := &selectorAdmission{
-					reserved:               reservedAPIs(t),
-					getAPIExport:           getAPIExport,
-					getAPIBindingsByExport: func(string, string, string) ([]*apisv1alpha2.APIBinding, error) { return bindings, nil },
-				}
+				sa := &selectorAdmission{claimSelectors: claimSelectors(t, getAPIExport, func(logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+					return bindings, nil
+				})}
 				attr := cas.attr(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "object", Namespace: "default", Labels: maps.Clone(cas.labels)}}, corev1.SchemeGroupVersion.WithResource("configmaps"))
 				ctx := request.WithCluster(t.Context(), request.Cluster{Name: "consumer"})
 				ctx = dynamiccontext.WithAPIDomainKey(ctx, apiDomainKey)
@@ -911,10 +912,13 @@ func TestSelectorAdmission_identity(t *testing.T) {
 		IdentityHash:  "a",
 		Verbs:         []string{"create"},
 	}
-	binding := &apisv1alpha2.APIBinding{Spec: apisv1alpha2.APIBindingSpec{PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{{
-		ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{PermissionClaim: claim, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}},
-		State:                 apisv1alpha2.ClaimAccepted,
-	}}}}
+	binding := &apisv1alpha2.APIBinding{Spec: apisv1alpha2.APIBindingSpec{
+		Reference: apisv1alpha2.BindingReference{Export: &apisv1alpha2.ExportBindingReference{Path: "foo", Name: "bar"}},
+		PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{{
+			ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{PermissionClaim: claim, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}},
+			State:                 apisv1alpha2.ClaimAccepted,
+		}},
+	}}
 
 	cases := map[string]struct {
 		identity  string
@@ -930,21 +934,20 @@ func TestSelectorAdmission_identity(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
 
-			sa := &selectorAdmission{
-				reserved: reservedAPIs(t),
-				getAPIExport: func(string, string) (*apisv1alpha2.APIExport, error) {
+			sa := &selectorAdmission{claimSelectors: claimSelectors(t,
+				func(logicalcluster.Name, string) (*apisv1alpha2.APIExport, error) {
 					return &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claim}}}, nil
 				},
-				getAPIBindingsByExport: func(string, string, string) ([]*apisv1alpha2.APIBinding, error) {
+				func(logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
 					return []*apisv1alpha2.APIBinding{binding}, nil
 				},
-			}
+			)}
 			attr := createAttr(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "object", Namespace: "default"}}, cowboys)
 			ctx := request.WithCluster(t.Context(), request.Cluster{Name: "consumer"})
 			ctx = dynamiccontext.WithAPIDomainKey(ctx, apiDomainKey)
 			ctx = request.WithRequestInfo(ctx, &request.RequestInfo{Verb: "create"})
 			if cas.identity != "" {
-				ctx = apireconciler.WithIdentityHash(ctx, cas.identity)
+				ctx = apiexport.WithDispatch(ctx, apiexport.Dispatch{IdentityHash: cas.identity})
 			}
 
 			err := sa.Admit(ctx, attr, nil)

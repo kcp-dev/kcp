@@ -19,7 +19,6 @@ package authorizer
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -33,12 +32,11 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
-	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
-	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 type maximalPermissionAuthorizer struct {
@@ -71,14 +69,11 @@ func NewMaximalPermissionAuthorizer(deepSARClient kcpkubernetesclientset.Cluster
 }
 
 func (a *maximalPermissionAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
-	apiDomainKey := dynamiccontext.APIDomainKeyFrom(ctx)
-	parts := strings.Split(string(apiDomainKey), "/")
-	if len(parts) < 2 {
-		return authorizer.DecisionNoOpinion, "", fmt.Errorf("invalid API domain key")
+	request, err := apiexport.RequestFrom(ctx)
+	if err != nil {
+		return authorizer.DecisionNoOpinion, "", err
 	}
-
-	claimingAPIExportCluster := parts[0]
-	claimingAPIExportName := parts[1]
+	claimingAPIExportCluster, claimingAPIExportName := request.ExportCluster.String(), request.ExportName
 
 	claimingAPIExport, err := a.getAPIExport(claimingAPIExportCluster, claimingAPIExportName)
 	if kerrors.IsNotFound(err) {
@@ -89,9 +84,9 @@ func (a *maximalPermissionAuthorizer) Authorize(ctx context.Context, attr author
 	}
 
 	claimedIdentityHash, found := getClaimedIdentity(claimingAPIExport, attr)
-	if dispatch, dispatched := apireconciler.DispatchFrom(ctx); dispatched {
+	if request.Dispatched {
 		// the APIExport may claim another identity by now than the one the request is served with
-		claimedIdentityHash, found = dispatch.ClaimedIdentityHash, dispatch.Claimed
+		claimedIdentityHash, found = request.DispatchedTo.ClaimedIdentityHash, request.DispatchedTo.Claimed
 	}
 	if !found {
 		// it's a resource in the claiming API export, hence unclaimed

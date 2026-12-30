@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
@@ -36,20 +35,17 @@ import (
 
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
-	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
-	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 // claimedObjects is a storage wrapper restricting requests to a logical cluster to the objects selected by a permission claim that also grants the verb.
 // LIST and WATCH requests are not restricted, these are filtered by their labels (at the time of writing - if that ever changes this needs to be reconsidered).
 type claimedObjects struct {
-	getAPIExport   func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error)
-	getAPIBindings func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error)
-	reserved       func(resource schema.GroupResource) bool
+	claimSelectors apiexport.ClaimSelectors
 }
 
 var _ forwardingregistry.StorageWrapper = &claimedObjects{}
@@ -127,11 +123,11 @@ func (c *claimedObjects) provided(ctx context.Context, resource schema.GroupReso
 
 	// APIBindings to the APIExport are readable without a claim
 	if verb == "get" && resource == apisv1alpha2.Resource("apibindings") {
-		exportCluster, exportName, err := apiExportFrom(ctx)
+		request, err := apiexport.RequestFrom(ctx)
 		if err != nil {
 			return false, err
 		}
-		if bindsAPIExport(u, exportCluster, exportName) {
+		if bindsAPIExport(u, request.ExportCluster, request.ExportName) {
 			return true, nil
 		}
 	}
@@ -147,28 +143,6 @@ func (c *claimedObjects) provided(ctx context.Context, resource schema.GroupReso
 
 // selectors returns the selectors of the permission claims granting verb on resource, or its subresource in the request.
 func (c *claimedObjects) selectors(ctx context.Context, resource schema.GroupResource, verb string) ([]labels.Selector, error) {
-	cluster, err := genericapirequest.ValidClusterFrom(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("error getting valid cluster from context: %w", err)
-	}
-	identityHash := apireconciler.IdentityHashFrom(ctx)
-	if identityHash == "" && !c.reserved(resource) {
-		// without an identity the claims of every identity would grant the request
-		return nil, fmt.Errorf("%s is served without an identity but is not a reserved API", resource)
-	}
-	exportCluster, exportName, err := apiExportFrom(ctx)
-	if err != nil {
-		return nil, err
-	}
-	export, err := c.getAPIExport(exportCluster, exportName)
-	if err != nil {
-		return nil, fmt.Errorf("error getting APIExport: %w", err)
-	}
-	bindings, err := c.getAPIBindings(cluster.Name)
-	if err != nil {
-		return nil, fmt.Errorf("error getting APIBindings: %w", err)
-	}
-
 	attr := authorizer.AttributesRecord{
 		Verb:            verb,
 		APIGroup:        resource.Group,
@@ -179,7 +153,10 @@ func (c *claimedObjects) selectors(ctx context.Context, resource schema.GroupRes
 		attr.Subresource = info.Subresource
 	}
 
-	claimed := authorization.APIExportSelectors(export, authorization.APIBindingsForExport(bindings, exportCluster.String(), exportName), attr, identityHash)
+	claimed, err := c.claimSelectors(ctx, attr)
+	if err != nil {
+		return nil, err
+	}
 	selectors := make([]labels.Selector, 0, len(claimed))
 	for _, selector := range claimed {
 		selectors = append(selectors, permissionclaim.AsSelector(selector))
@@ -205,15 +182,6 @@ func bindsAPIExport(u *unstructured.Unstructured, exportCluster logicalcluster.N
 		Status: apisv1alpha2.APIBindingStatus{APIExportClusterName: cluster},
 	}
 	return len(authorization.APIBindingsForExport([]*apisv1alpha2.APIBinding{binding}, exportCluster.String(), exportName)) > 0
-}
-
-// apiExportFrom returns the APIExport of the API domain in ctx.
-func apiExportFrom(ctx context.Context) (logicalcluster.Name, string, error) {
-	cluster, name, found := strings.Cut(string(dynamiccontext.APIDomainKeyFrom(ctx)), "/")
-	if !found {
-		return "", "", errors.New("invalid API domain key")
-	}
-	return logicalcluster.Name(cluster), name, nil
 }
 
 func isWildcard(ctx context.Context) bool {
