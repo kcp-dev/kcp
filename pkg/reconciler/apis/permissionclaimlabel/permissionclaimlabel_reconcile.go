@@ -133,7 +133,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 	}
 
 	needToApply := allowedClaims.Difference(appliedClaims)
-	needToRemove := appliedClaims.Difference(acceptedClaims).Union(appliedClaims.Intersection(expectedClaims.Difference(allowedClaims)))
+	needToRemove := appliedClaims.Difference(allowedClaims)
 	allChanges := needToApply.Union(needToRemove)
 
 	selectorChanges := detectSelectorChanges(expectedClaims, acceptedClaims, appliedClaims, acceptedClaimsMap, appliedClaimsMap, logger)
@@ -150,16 +150,14 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 
 	var allErrs []error
 	applyErrors := sets.New[string]()
-	// removeErrors tracks applied claims whose labels could not be withdrawn.
-	// They stay in status.appliedPermissionClaims so that the removal is
-	// retried on the next reconcile instead of being forgotten.
-	removeErrors := sets.New[string]()
+	// Keep the previous claim until relabeling succeeds, including selector and verb changes.
+	retainedClaims := sets.New[string]()
 	recordClaimError := func(s string) {
 		if acceptedClaims.Has(s) {
 			applyErrors.Insert(s)
 		}
-		if needToRemove.Has(s) {
-			removeErrors.Insert(s)
+		if appliedClaims.Has(s) {
+			retainedClaims.Insert(s)
 		}
 	}
 
@@ -318,7 +316,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 		// fullyApplied = allowedClaims ⊖ applyErrors, hence s must be in allowedClaims.
 		apiBinding.Status.AppliedPermissionClaims = append(apiBinding.Status.AppliedPermissionClaims, allowedClaimsMap[s])
 	}
-	for _, s := range sets.List[string](removeErrors) {
+	for _, s := range sets.List[string](retainedClaims) {
 		// the labels of these claims are still (partially) in place: keep
 		// reporting them as applied so the withdrawal is retried.
 		apiBinding.Status.AppliedPermissionClaims = append(apiBinding.Status.AppliedPermissionClaims, appliedClaimsMap[s])

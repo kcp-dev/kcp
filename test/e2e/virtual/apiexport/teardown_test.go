@@ -182,6 +182,31 @@ func TestAPIBindingPermissionClaimsTeardown(t *testing.T) {
 
 	t.Logf("The provider cleans up and finalizes the cowboy")
 	require.NoError(t, providerSecrets.Delete(t.Context(), "cleaned-up", metav1.DeleteOptions{}))
+
+	t.Logf("The provider removes its Secret claim while the cowboy still holds deletion open")
+	exports := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports()
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		export, err := exports.Get(t.Context(), "today-cowboys", metav1.GetOptions{})
+		require.NoError(t, err)
+		export.Spec.PermissionClaims = slices.DeleteFunc(export.Spec.PermissionClaims, func(claim apisv1alpha2.PermissionClaim) bool {
+			return claim.Resource == "secrets"
+		})
+		_, err = exports.Update(t.Context(), export, metav1.UpdateOptions{})
+		return err == nil, fmt.Sprintf("error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		binding, err := bindings.Get(t.Context(), "cowboys", metav1.GetOptions{})
+		require.NoError(t, err)
+		return len(binding.Status.AppliedPermissionClaims) == 0, fmt.Sprintf("applied claims: %v", binding.Status.AppliedPermissionClaims)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "removed claims must be withdrawn before finalizing the cowboy")
+
+	for _, name := range []string{"left-behind", "created-during-teardown"} {
+		secret, err := consumerSecrets.Get(t.Context(), name, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.False(t, hasPermissionClaimLabel(secret.Labels), "clearing applied claims must imply label removal: %v", secret.Labels)
+	}
+
 	_, err = providerCowboys.Patch(t.Context(), "torn-down", types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`), metav1.PatchOptions{})
 	require.NoError(t, err)
 
@@ -202,4 +227,24 @@ func TestAPIBindingPermissionClaimsTeardown(t *testing.T) {
 		_, err := providerSecrets.Get(t.Context(), "left-behind", metav1.GetOptions{})
 		return apierrors.IsForbidden(err), fmt.Sprintf("error: %v", err)
 	}, wait.ForeverTestTimeout, 100*time.Millisecond, "provider must lose its access")
+
+	t.Logf("Restoring the Secret claim must not expose Secrets from the deleted APIBinding")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		export, err := exports.Get(t.Context(), "today-cowboys", metav1.GetOptions{})
+		require.NoError(t, err)
+		export.Spec.PermissionClaims = claims
+		_, err = exports.Update(t.Context(), export, metav1.UpdateOptions{})
+		return err == nil, fmt.Sprintf("error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		list, err := vwKubeClient.CoreV1().Secrets().List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			return false, err.Error()
+		}
+		for _, secret := range list.Items {
+			require.NotEqual(t, consumer, logicalcluster.From(&secret), "restored claim exposed Secret %s through the wildcard endpoint", secret.Name)
+		}
+		return true, ""
+	}, wait.ForeverTestTimeout, 100*time.Millisecond, "the restored Secret API must serve an empty wildcard list")
 }
