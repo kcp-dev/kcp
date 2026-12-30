@@ -41,6 +41,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/logging"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas"
 	apiexportbuiltin "github.com/kcp-dev/kcp/pkg/virtual/apiexport/schemas/builtin"
 )
@@ -216,17 +217,6 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 				Resource: apiResourceSchema.Spec.Names.Plural,
 			}
 
-			oldDef, found := oldSet[gvr]
-			if found {
-				oldDef := oldDef.(apiResourceSchemaApiDefinition)
-				if oldDef.UID == apiResourceSchema.UID && oldDef.IdentityHash == apiExport.Status.IdentityHash {
-					// this is the same schema and identity as before. no need to update.
-					newSet[gvr] = oldDef
-					preservedGVR = append(preservedGVR, gvrString(gvr))
-					continue
-				}
-			}
-
 			var labelReqs labels.Requirements
 			if c, ok := claims[gvr.GroupResource()]; ok {
 				key, label, err := permissionclaims.ToLabelKeyAndValue(clusterName, apiExport.Name, c)
@@ -245,18 +235,39 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 				labelReqs = labels.Requirements{*req}
 			}
 
+			// exports with different identities can share a schema, so the schema alone does not tell whether the storage is still the right one
+			identity, selector := identities[gvr.GroupResource()], labels.NewSelector().Add(labelReqs...).String()
+			if identity == "" && !c.reservedAPIs.Reserved(gvr.GroupResource()) {
+				// To validate claims an identity must be present with the exception of reserved APIs.
+				logger.Error(nil, "not serving an API without identity that is not reserved", "gvr", gvr)
+				continue
+			}
+			if oldDef, ok := oldSet[gvr].(apiResourceSchemaApiDefinition); ok &&
+				oldDef.UID == apiResourceSchema.UID && oldDef.IdentityHash == identity && oldDef.labelSelector == selector {
+				newSet[gvr] = oldDef
+				preservedGVR = append(preservedGVR, gvrString(gvr))
+				continue
+			}
+
 			logger.Info("creating API definition", "gvr", gvr, "labels", labelReqs)
-			apiDefinition, err := c.createAPIDefinition(apiResourceSchema, version.Name, identities[gvr.GroupResource()], labelReqs)
+			apiDefinition, err := c.createAPIDefinition(apiResourceSchema, version.Name, identity, labelReqs)
 			if err != nil {
 				// TODO(ncdc): would be nice to expose some sort of user-visible error
 				logger.Error(err, "error creating api definition", "gvr", gvr)
 				continue
 			}
 
+			claim, claimed := claims[gvr.GroupResource()]
 			newSet[gvr] = apiResourceSchemaApiDefinition{
 				APIDefinition: apiDefinition,
 				UID:           apiResourceSchema.UID,
-				IdentityHash:  apiExport.Status.IdentityHash,
+				IdentityHash:  identity,
+				labelSelector: selector,
+				dispatch: apiexport.Dispatch{
+					IdentityHash:        identity,
+					Claimed:             claimed,
+					ClaimedIdentityHash: claim.IdentityHash,
+				},
 			}
 			newGVRs = append(newGVRs, gvrString(gvr))
 		}
@@ -308,11 +319,22 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 type apiResourceSchemaApiDefinition struct {
 	apidefinition.APIDefinition
 
-	UID          types.UID
+	UID types.UID
+	// IdentityHash is the identity requests are forwarded with.
 	IdentityHash string
+	// labelSelector selects the claimed objects, empty if the resource is not claimed.
+	labelSelector string
 
 	// fallbackAPIBinding marks the read-only apibindings definition served without a claim.
 	fallbackAPIBinding bool
+
+	// dispatch is what requests served by the definition carry in their context.
+	dispatch apiexport.Dispatch
+}
+
+// WithRequestContext implements apidefinition.RequestContexter.
+func (d apiResourceSchemaApiDefinition) WithRequestContext(ctx context.Context) context.Context {
+	return apiexport.WithDispatch(ctx, d.dispatch)
 }
 
 func gvrString(gvr schema.GroupVersionResource) string {

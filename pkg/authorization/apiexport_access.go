@@ -17,6 +17,9 @@ limitations under the License.
 package authorization
 
 import (
+	"slices"
+	"strings"
+
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -29,9 +32,11 @@ import (
 // WildcardVerb in a permission claim stands for every verb.
 const WildcardVerb = "*"
 
-// APIBindingForExport returns the APIBinding among bindings that binds the
-// APIExport exportName of the logical cluster exportCluster, nil if there is none.
-func APIBindingForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, exportName string) *apisv1alpha2.APIBinding {
+// APIBindingsForExport returns the APIBindings among bindings that bind the
+// APIExport exportName of the logical cluster exportCluster, sorted by name.
+// A logical cluster can bind the same APIExport more than once.
+func APIBindingsForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, exportName string) []*apisv1alpha2.APIBinding {
+	var found []*apisv1alpha2.APIBinding
 	for _, binding := range bindings {
 		if binding == nil {
 			continue
@@ -41,31 +46,61 @@ func APIBindingForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, exp
 			continue
 		}
 
-		if binding.Status.APIExportClusterName == exportCluster {
-			return binding
-		}
-
 		// During binding initialization, Status.APIExportClusterName may not be set yet.
 		// Fall back to matching via the spec path.
-		if binding.Status.APIExportClusterName == "" && binding.Spec.Reference.Export.Path == exportCluster {
-			return binding
+		if binding.Status.APIExportClusterName == exportCluster ||
+			binding.Status.APIExportClusterName == "" && binding.Spec.Reference.Export.Path == exportCluster {
+			found = append(found, binding)
 		}
 	}
 
-	return nil
+	slices.SortFunc(found, func(a, b *apisv1alpha2.APIBinding) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return found
 }
 
-// APIExportProvides reports whether binding provides the resource of attr to
-// the owner of export: as a resource bound from the export, or through a
-// permission claim of the export that the binding accepted.
+// APIExportSelectors returns the selectors of the objects bindings provide to
+// the owner of export for the verb of attr.
+// Every selector comes from a single permission claim that also grants the verb,
+// so an object is provided if any of them selects it.
+// The request is not provided at all if there is none.
+func APIExportSelectors(export *apisv1alpha2.APIExport, bindings []*apisv1alpha2.APIBinding, attr authorizer.Attributes, identityHash string) []apisv1alpha2.PermissionClaimSelector {
+	verbClaimed := func(claimed sets.Set[string]) bool {
+		return claimed.HasAny(attr.GetVerb(), WildcardVerb)
+	}
+
+	selectors := make([]apisv1alpha2.PermissionClaimSelector, 0, len(bindings))
+	for _, binding := range bindings {
+		selectors = append(selectors, providedSelectors(export, binding, attr, identityHash, verbClaimed)...)
+	}
+	return selectors
+}
+
+// APIExportProvides reports whether binding provides any object of the resource
+// of attr to the owner of export: as a resource bound from the export, or through
+// a permission claim of the export that the binding accepted.
 // Every verb is provided on a bound resource.
 // verbClaimed decides whether the verbs a permission claim allows cover the request.
 func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, verbClaimed func(claimed sets.Set[string]) bool) bool {
+	return len(providedSelectors(export, binding, attr, "", verbClaimed)) > 0
+}
+
+// providedSelectors returns the selectors of the objects APIExportProvides reports on.
+// A claim for a subresource only applies to the objects that the claim for its
+// parent resource selects, in the same APIBinding and for the same identity.
+func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, identityHash string, verbClaimed func(claimed sets.Set[string]) bool) []apisv1alpha2.PermissionClaimSelector {
 	// check if request is for a bound resource.
 	for _, resource := range binding.Status.BoundResources {
-		if resource.Group == attr.GetAPIGroup() && resource.Resource == attr.GetResource() {
-			return true
+		if resource.Group == attr.GetAPIGroup() && resource.Resource == attr.GetResource() &&
+			(identityHash == "" || resource.Schema.IdentityHash == identityHash) {
+			return []apisv1alpha2.PermissionClaimSelector{{MatchAll: true}}
 		}
+	}
+
+	// Another finalizer can retain the binding after its claims have been withdrawn.
+	if permissionclaim.Withdrawn(binding) {
+		return nil
 	}
 
 	// check if a resource claim for this resource has been accepted and has correct verbs.
@@ -78,9 +113,14 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 		// may inherit the parent resource claim
 		claimedResource = normalizedGR.Resource + "/" + sub
 	}
+	var selectors []apisv1alpha2.PermissionClaimSelector
 	for _, permissionClaim := range binding.Spec.PermissionClaims {
 		if permissionClaim.State != apisv1alpha2.ClaimAccepted {
 			// if the claim is not accepted it cannot be used.
+			continue
+		}
+
+		if !binding.DeletionTimestamp.IsZero() && !permissionclaim.GrantedDuringDeletion(binding, permissionClaim.PermissionClaim) {
 			continue
 		}
 
@@ -88,9 +128,22 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 			continue
 		}
 
+		if identityHash != "" && permissionClaim.IdentityHash != identityHash {
+			// the claim grants objects stored with another identity
+			continue
+		}
+
+		selector := permissionClaim.Selector
 		switch {
 		case permissionClaim.Resource == claimedResource:
 			// claim for the requested resource/subresource
+			if sub != "" {
+				parent, found := parentClaim(export, binding, permissionClaim.PermissionClaim, normalizedGR.Resource)
+				if !found {
+					continue
+				}
+				selector = permissionclaim.Intersect(selector, parent.Selector)
+			}
 		case sub == "status" && permissionClaim.Resource == normalizedGR.Resource:
 			// status inherits the parent claim unless the export
 			// claims status for the same identity
@@ -103,11 +156,27 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 
 		allowedVerbs := permissionclaim.AllowedVerbs(permissionClaim.Verbs, permissionclaim.ExportedVerbs(export, permissionClaim.PermissionClaim))
 		if verbClaimed(allowedVerbs) {
-			return true
+			selectors = append(selectors, selector)
 		}
 	}
 
-	return false
+	return selectors
+}
+
+// parentClaim returns the claim binding accepted for the parent resource of the subresource claim.
+// The export claims a resource only once, so its identity is the one the resource is served with.
+func parentClaim(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, claim apisv1alpha2.PermissionClaim, resource string) (apisv1alpha2.ScopedPermissionClaim, bool) {
+	claim.Resource = resource
+	for _, accepted := range binding.Spec.PermissionClaims {
+		if !binding.DeletionTimestamp.IsZero() && !permissionclaim.GrantedDuringDeletion(binding, accepted.PermissionClaim) {
+			continue
+		}
+		if accepted.State == apisv1alpha2.ClaimAccepted && accepted.EqualGRI(claim) &&
+			permissionclaim.AllowedVerbs(accepted.Verbs, permissionclaim.ExportedVerbs(export, claim)).Len() > 0 {
+			return accepted.ScopedPermissionClaim, true
+		}
+	}
+	return apisv1alpha2.ScopedPermissionClaim{}, false
 }
 
 // exportClaimsResource reports whether the APIExport claims group/resource for identityHash.

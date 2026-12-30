@@ -22,7 +22,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 )
 
 func TestUpdateToCreateOptions(t *testing.T) {
@@ -67,4 +72,78 @@ func TestUpdateToCreateOptions(t *testing.T) {
 		FieldValidation: "Strict",
 	}
 	require.Equalf(t, expectedCreateOptions, co, "CreateOptions should have the same fields as the UpdateOptions")
+}
+
+func Test_deleteOptionsFor(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		precondition *types.UID
+		wantConflict bool
+	}{
+		"no precondition is bound to the object": {},
+		"precondition for the object": {
+			precondition: ptr.To[types.UID]("existing"),
+		},
+		"precondition for another object": {
+			precondition: ptr.To[types.UID]("other"),
+			wantConflict: true,
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			options := &metav1.DeleteOptions{}
+			if cas.precondition != nil {
+				options.Preconditions = &metav1.Preconditions{UID: cas.precondition}
+			}
+
+			bound, err := deleteOptionsFor(schema.GroupResource{Resource: "configmaps"}, "name", options, "existing")
+			if cas.wantConflict {
+				require.True(t, apierrors.IsConflict(err), "expected a conflict, got: %v", err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, ptr.To[types.UID]("existing"), bound.Preconditions.UID)
+		})
+	}
+}
+
+func Test_withUIDOf(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		uid          types.UID
+		wantConflict bool
+	}{
+		"object without UID is bound to the existing object": {},
+		"object with the UID of the existing object": {
+			uid: "existing",
+		},
+		"object with another UID": {
+			uid:          "other",
+			wantConflict: true,
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			existing, obj := &unstructured.Unstructured{}, &unstructured.Unstructured{}
+			existing.SetUID("existing")
+			obj.SetUID(cas.uid)
+
+			bound, err := withUIDOf(schema.GroupResource{Resource: "configmaps"}, "name", obj, existing)
+			if cas.wantConflict {
+				require.True(t, apierrors.IsConflict(err), "expected a conflict, got: %v", err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, types.UID("existing"), bound.GetUID())
+			require.Equal(t, cas.uid, obj.GetUID(), "the object of the caller must not be mutated")
+		})
+	}
 }

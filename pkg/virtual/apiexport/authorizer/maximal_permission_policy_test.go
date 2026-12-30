@@ -31,7 +31,92 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
+
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
+
+// TestMaximalPermissionPolicyAuthorizer_dispatched validates that the maximal permission policy
+// of the identity a request is served with decides, not the one the APIExport claims by now.
+func TestMaximalPermissionPolicyAuthorizer_dispatched(t *testing.T) {
+	t.Parallel()
+
+	claiming := func(identities ...string) *apisv1alpha2.APIExport {
+		export := &apisv1alpha2.APIExport{ObjectMeta: metav1.ObjectMeta{Name: "claimer"}}
+		for _, identity := range identities {
+			export.Spec.PermissionClaims = append(export.Spec.PermissionClaims, apisv1alpha2.PermissionClaim{
+				GroupResource: apisv1alpha2.GroupResource{Group: "wildwest.dev", Resource: "cowboys"},
+				IdentityHash:  identity,
+			})
+		}
+		return export
+	}
+	claimOf := func(identity string) *apiexport.Dispatch {
+		return &apiexport.Dispatch{
+			IdentityHash:        identity,
+			Claimed:             true,
+			ClaimedIdentityHash: identity,
+		}
+	}
+
+	cases := map[string]struct {
+		export   *apisv1alpha2.APIExport
+		dispatch *apiexport.Dispatch
+		expected authorizer.Decision
+	}{
+		"not dispatched, claimed identity allows":  {export: claiming("allowing"), expected: authorizer.DecisionAllow},
+		"not dispatched, claimed identity denies":  {export: claiming("denying"), expected: authorizer.DecisionNoOpinion},
+		"dispatched to the identity still claimed": {export: claiming("allowing"), dispatch: claimOf("allowing"), expected: authorizer.DecisionAllow},
+		// Locks in that changing the claim to an identity that allows the caller does not open the API still served with the former identity.
+		"dispatched to a denying identity, claim changed to an allowing one": {export: claiming("allowing"), dispatch: claimOf("denying"), expected: authorizer.DecisionNoOpinion},
+		"dispatched to a denying identity, claim removed":                    {export: claiming(), dispatch: claimOf("denying"), expected: authorizer.DecisionNoOpinion},
+		"dispatched to an API the export did not claim":                      {export: claiming("denying"), dispatch: &apiexport.Dispatch{IdentityHash: "own"}, expected: authorizer.DecisionAllow},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			auth := &maximalPermissionAuthorizer{
+				getAPIExport: func(string, string) (*apisv1alpha2.APIExport, error) { return cas.export, nil },
+				getAPIExportsByIdentity: func(identityHash string) ([]*apisv1alpha2.APIExport, error) {
+					return []*apisv1alpha2.APIExport{{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:        identityHash,
+							Annotations: map[string]string{logicalcluster.AnnotationKey: identityHash},
+						},
+						Spec: apisv1alpha2.APIExportSpec{
+							MaximalPermissionPolicy: &apisv1alpha2.MaximalPermissionPolicy{Local: &apisv1alpha2.LocalAPIExportPolicy{}},
+						},
+						Status: apisv1alpha2.APIExportStatus{
+							Conditions: conditionsv1alpha1.Conditions{{Type: apisv1alpha2.APIExportIdentityValid, Status: corev1.ConditionTrue}},
+						},
+					}}, nil
+				},
+				newDeepSARAuthorizer: func(clusterName logicalcluster.Name) (authorizer.Authorizer, error) {
+					return authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+						if clusterName == "allowing" {
+							return authorizer.DecisionAllow, "", nil
+						}
+						return authorizer.DecisionDeny, "", nil
+					}), nil
+				},
+			}
+			ctx := dynamiccontext.WithAPIDomainKey(t.Context(), "provider/claimer")
+			if cas.dispatch != nil {
+				ctx = apiexport.WithDispatch(ctx, *cas.dispatch)
+			}
+
+			decision, _, err := auth.Authorize(ctx, &authorizer.AttributesRecord{
+				User:     &user.DefaultInfo{},
+				Verb:     "list",
+				APIGroup: "wildwest.dev",
+				Resource: "cowboys",
+			})
+			require.NoError(t, err)
+			require.Equal(t, cas.expected, decision)
+		})
+	}
+}
 
 func TestMaximalPermissionPolicyAuthorizer(t *testing.T) {
 	t.Parallel()

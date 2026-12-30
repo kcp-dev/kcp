@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -30,9 +31,10 @@ import (
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
+	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 )
 
-func TestLabelsForIgnoresDeletingAPIBinding(t *testing.T) {
+func TestLabeler_LabelsFor_deletingAPIBinding(t *testing.T) {
 	t.Parallel()
 
 	secrets := schema.GroupResource{Group: "", Resource: "secrets"}
@@ -47,7 +49,7 @@ func TestLabelsForIgnoresDeletingAPIBinding(t *testing.T) {
 		},
 		Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claim}},
 	}
-	newBinding := func(deleting bool) *apisv1alpha2.APIBinding {
+	newBinding := func(deleting, applied bool, condition *conditionsv1alpha1.Condition) *apisv1alpha2.APIBinding {
 		b := &apisv1alpha2.APIBinding{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        "stealer",
@@ -69,22 +71,62 @@ func TestLabelsForIgnoresDeletingAPIBinding(t *testing.T) {
 			b.DeletionTimestamp = &now
 			b.Finalizers = []string{"apis.kcp.io/apibinding-finalizer"}
 		}
+		if applied {
+			b.Status.AppliedPermissionClaims = []apisv1alpha2.ScopedPermissionClaim{b.Spec.PermissionClaims[0].ScopedPermissionClaim}
+		}
+		if condition != nil {
+			b.Status.Conditions = conditionsv1alpha1.Conditions{*condition}
+		}
 		return b
 	}
 
 	expectedKey, expectedValue, err := permissionclaims.ToLabelKeyAndValue(logicalcluster.From(export), export.Name, claim)
 	require.NoError(t, err)
 
+	resourcesDeleted := func(status corev1.ConditionStatus, reason string) *conditionsv1alpha1.Condition {
+		return &conditionsv1alpha1.Condition{Type: apisv1alpha2.BindingResourceDeleteSuccess, Status: status, Reason: reason}
+	}
+	labeled := map[string]string{expectedKey: expectedValue}
+
 	for name, tc := range map[string]struct {
-		deleting bool
-		want     map[string]string
+		deleting, applied bool
+		condition         *conditionsv1alpha1.Condition
+		want              map[string]string
 	}{
-		"live binding labels the claimed resource": {deleting: false, want: map[string]string{expectedKey: expectedValue}},
-		"deleting binding grants nothing anymore":  {deleting: true, want: map[string]string{}},
+		"live binding labels the claimed resource": {
+			want: labeled,
+		},
+		"deleting binding keeps its applied claims at first": {
+			deleting: true,
+			applied:  true,
+			want:     labeled,
+		},
+		"deleting binding keeps its applied claims for the finalizers": {
+			deleting:  true,
+			applied:   true,
+			condition: resourcesDeleted(corev1.ConditionFalse, "SomeFinalizersRemain"),
+			want:      labeled,
+		},
+		"deleting binding gets no new claims": {
+			deleting: true,
+			want:     map[string]string{},
+		},
+		"claims are withdrawn once the bound resources are gone": {
+			deleting:  true,
+			applied:   true,
+			condition: resourcesDeleted(corev1.ConditionFalse, LabelsRemainReason),
+			want:      map[string]string{},
+		},
+		"claims stay withdrawn when the deletion is done": {
+			deleting:  true,
+			applied:   true,
+			condition: resourcesDeleted(corev1.ConditionTrue, ""),
+			want:      map[string]string{},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			binding := newBinding(tc.deleting)
+			binding := newBinding(tc.deleting, tc.applied, tc.condition)
 			l := &Labeler{
 				listAPIBindingsAcceptingClaimedGroupResource: func(logicalcluster.Name, schema.GroupResource) ([]*apisv1alpha2.APIBinding, error) {
 					return []*apisv1alpha2.APIBinding{binding}, nil
@@ -120,20 +162,164 @@ func TestLabeler_LabelsFor_readVerbs(t *testing.T) {
 		labels   map[string]string
 		expected []string
 	}{
-		"list and watch allowed":              {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"get", "list", "watch"}}}, expected: []string{claimed}},
-		"wildcard on both sides":              {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"*"}}}, expected: []string{claimed}},
-		"only create accepted":                {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}}, expected: []string{claimed, noList, noWatch}},
-		"only create exported":                {resource: secrets, exported: []string{"create"}, accepted: []accepted{{verbs: []string{"*"}}}, expected: []string{claimed, noList, noWatch}},
-		"only list accepted":                  {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"list"}}}, expected: []string{claimed, noWatch}},
-		"only watch accepted":                 {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"watch"}}}, expected: []string{claimed, noList}},
-		"no verb in common":                   {resource: secrets, exported: []string{"create"}, accepted: []accepted{{verbs: []string{"list"}}}},
-		"not exported":                        {resource: secrets, accepted: []accepted{{verbs: []string{"*"}}}},
-		"create all, read selected, match":    {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}, {verbs: []string{"list", "watch"}, selector: readable}}, labels: readable, expected: []string{claimed}},
-		"read selected, create all, match":    {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"list", "watch"}, selector: readable}, {verbs: []string{"create"}}}, labels: readable, expected: []string{claimed}},
-		"create all, read selected, no match": {resource: secrets, exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}, {verbs: []string{"list", "watch"}, selector: readable}}, expected: []string{claimed, noList, noWatch}},
+		"list and watch allowed": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"get", "list", "watch"},
+				},
+			},
+			expected: []string{claimed},
+		},
+		"wildcard on both sides": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"*"},
+				},
+			},
+			expected: []string{claimed},
+		},
+		"only create accepted": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
+		"only create exported": {
+			resource: secrets,
+			exported: []string{"create"},
+			accepted: []accepted{
+				{
+					verbs: []string{"*"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
+		"only list accepted": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"list"},
+				},
+			},
+			expected: []string{claimed, noWatch},
+		},
+		"only watch accepted": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"watch"},
+				},
+			},
+			expected: []string{claimed, noList},
+		},
+		"no verb in common": {
+			resource: secrets,
+			exported: []string{"create"},
+			accepted: []accepted{
+				{
+					verbs: []string{"list"},
+				},
+			},
+		},
+		"not exported": {
+			resource: secrets,
+			accepted: []accepted{
+				{
+					verbs: []string{"*"},
+				},
+			},
+		},
+		"create all, read selected, match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+			},
+			labels:   readable,
+			expected: []string{claimed},
+		},
+		"read selected, create all, match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+				{
+					verbs: []string{"create"},
+				},
+			},
+			labels:   readable,
+			expected: []string{claimed},
+		},
+		"create all, read selected, no match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
+		"read selected, create all, no match": {
+			resource: secrets,
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs:    []string{"list", "watch"},
+					selector: readable,
+				},
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
 		// Lock in that the APIBinding to the APIExport stays readable whatever the claims allow.
-		"own binding":       {resource: apiBindings, name: "own", exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}}, expected: []string{claimed}},
-		"unrelated binding": {resource: apiBindings, name: "unrelated", exported: []string{"*"}, accepted: []accepted{{verbs: []string{"create"}}}, expected: []string{claimed, noList, noWatch}},
+		"own binding": {
+			resource: apiBindings,
+			name:     "own",
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed},
+		},
+		"unrelated binding": {
+			resource: apiBindings,
+			name:     "unrelated",
+			exported: []string{"*"},
+			accepted: []accepted{
+				{
+					verbs: []string{"create"},
+				},
+			},
+			expected: []string{claimed, noList, noWatch},
+		},
 	}
 
 	for title, cas := range cases {
@@ -201,6 +387,134 @@ func TestLabeler_LabelsFor_readVerbs(t *testing.T) {
 			}
 			require.ElementsMatch(t, cas.expected, got)
 			require.Empty(t, validation.ValidateLabels(labels, field.NewPath("labels")))
+		})
+	}
+}
+
+// TestLabeler_LabelsFor_identity validates that a claim for an identity only labels objects of a resource the cluster binds with that identity.
+func TestLabeler_LabelsFor_identity(t *testing.T) {
+	t.Parallel()
+
+	cowboys := schema.GroupResource{Group: "wildwest.dev", Resource: "cowboys"}
+	claimFor := func(identity string) apisv1alpha2.PermissionClaim {
+		return apisv1alpha2.PermissionClaim{
+			GroupResource: apisv1alpha2.GroupResource{Group: cowboys.Group, Resource: cowboys.Resource},
+			IdentityHash:  identity,
+			Verbs:         []string{"*"},
+		}
+	}
+	valueFor := func(identity string) string {
+		_, value, err := permissionclaims.ToLabelKeyAndValue("provider", "claimer", claimFor(identity))
+		require.NoError(t, err)
+		return value
+	}
+	key, _, err := permissionclaims.ToLabelKeyAndValue("provider", "claimer", claimFor("a"))
+	require.NoError(t, err)
+
+	cases := map[string]struct {
+		bound    string
+		reserved bool
+		exported string
+		accepted []string
+		expected map[string]string
+	}{
+		"claim for the identity the resource is bound with": {
+			bound:    "a",
+			exported: "a",
+			accepted: []string{"a"},
+			expected: map[string]string{key: valueFor("a")},
+		},
+		// Locks in that an object stored with one identity is not labeled for the claim of another the APIExport changed to.
+		"claim for another identity than the resource is bound with": {
+			bound:    "a",
+			exported: "b",
+			accepted: []string{"a", "b"},
+			expected: map[string]string{},
+		},
+		"claim for an identity and a resource that is not bound": {
+			exported: "a",
+			accepted: []string{"a"},
+			expected: map[string]string{},
+		},
+		"claim for an identity and a reserved API that is not bound": {
+			reserved: true,
+			exported: "a",
+			accepted: []string{"a"},
+			expected: map[string]string{key: valueFor("a")},
+		},
+		"claim for another identity than a reserved API is bound with": {
+			bound:    "a",
+			reserved: true,
+			exported: "b",
+			accepted: []string{"b"},
+			expected: map[string]string{},
+		},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			claimer := &apisv1alpha2.APIBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "claimer",
+					Annotations: map[string]string{
+						logicalcluster.AnnotationKey: "consumer",
+					},
+				},
+				Spec: apisv1alpha2.APIBindingSpec{
+					Reference: apisv1alpha2.BindingReference{
+						Export: &apisv1alpha2.ExportBindingReference{
+							Path: "root:provider",
+							Name: "claimer",
+						},
+					},
+				},
+			}
+			for _, identity := range cas.accepted {
+				claimer.Spec.PermissionClaims = append(claimer.Spec.PermissionClaims, apisv1alpha2.AcceptablePermissionClaim{
+					ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+						PermissionClaim: claimFor(identity),
+						Selector:        apisv1alpha2.PermissionClaimSelector{MatchAll: true},
+					},
+					State: apisv1alpha2.ClaimAccepted,
+				})
+			}
+			bindings := []*apisv1alpha2.APIBinding{claimer}
+			if cas.bound != "" {
+				bindings = append(bindings, &apisv1alpha2.APIBinding{
+					ObjectMeta: metav1.ObjectMeta{Name: "cowboys"},
+					Status: apisv1alpha2.APIBindingStatus{BoundResources: []apisv1alpha2.BoundAPIResource{{
+						Group:    cowboys.Group,
+						Resource: cowboys.Resource,
+						Schema:   apisv1alpha2.BoundAPIResourceSchema{IdentityHash: cas.bound},
+					}}},
+				})
+			}
+			labeler := &Labeler{
+				listAPIBindingsAcceptingClaimedGroupResource: func(logicalcluster.Name, schema.GroupResource) ([]*apisv1alpha2.APIBinding, error) {
+					return []*apisv1alpha2.APIBinding{claimer}, nil
+				},
+				listAPIBindings: func(logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) { return bindings, nil },
+				reserved:        func(schema.GroupResource) bool { return cas.reserved },
+				getAPIExport: func(logicalcluster.Path, string) (*apisv1alpha2.APIExport, error) {
+					return &apisv1alpha2.APIExport{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "claimer",
+							Annotations: map[string]string{
+								logicalcluster.AnnotationKey: "provider",
+							},
+						},
+						Spec: apisv1alpha2.APIExportSpec{
+							PermissionClaims: []apisv1alpha2.PermissionClaim{claimFor(cas.exported)},
+						},
+					}, nil
+				},
+			}
+
+			labels, err := labeler.LabelsFor(t.Context(), "consumer", cowboys, "woody", nil)
+			require.NoError(t, err)
+			require.Equal(t, cas.expected, labels)
 		})
 	}
 }

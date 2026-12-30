@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	genericapifilters "k8s.io/apiserver/pkg/endpoints/filters"
 	"k8s.io/apiserver/pkg/endpoints/handlers"
 	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/metrics"
@@ -151,6 +152,27 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if !hasAPIDef {
 		r.delegate.ServeHTTP(w, req)
 		return
+	}
+	if contexter, ok := apiDef.(apidefinition.RequestContexter); ok {
+		ctx = contexter.WithRequestContext(ctx)
+		req = req.WithContext(ctx)
+
+		// The request was authorized before the definition serving it was selected,
+		// which may not be the one that decision was made for.
+		attributes, err := genericapifilters.GetAuthorizerAttributes(ctx)
+		if err != nil {
+			responsewriters.ErrorNegotiated(apierrors.NewInternalError(err), errorCodecs, schema.GroupVersion{}, w, req)
+			return
+		}
+		decision, reason, err := r.authorizer.Authorize(ctx, attributes)
+		if err != nil {
+			responsewriters.ErrorNegotiated(apierrors.NewInternalError(err), errorCodecs, schema.GroupVersion{}, w, req)
+			return
+		}
+		if decision != authorizer.DecisionAllow {
+			responsewriters.Forbidden(attributes, w, req, reason, errorCodecs)
+			return
+		}
 	}
 
 	apiResourceSchema := apiDef.GetAPIResourceSchema()

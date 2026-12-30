@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer/protobuf"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/endpoints/handlers"
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -836,6 +837,57 @@ func TestRouting(t *testing.T) {
 			}
 		})
 	}
+}
+
+type dispatchedKey struct{}
+
+// contextingAPIDefinition marks the requests dispatched to it.
+type contextingAPIDefinition struct {
+	*mockedAPIDefinition
+}
+
+func (apiDef *contextingAPIDefinition) WithRequestContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dispatchedKey{}, true)
+}
+
+// TestResourceHandler_ServeHTTP_dispatchedRequestDenied validates that a request is authorized
+// with the context of the API definition it was dispatched to before it reaches the storage.
+func TestResourceHandler_ServeHTTP_dispatchedRequestDenied(t *testing.T) {
+	t.Parallel()
+
+	gvr := schema.GroupVersionResource{Group: "custom", Version: "v1", Resource: "customresources"}
+	resourceSchema := exampleAPIResourceSchema()
+	resourceSchema.Spec.Group, resourceSchema.Spec.Names.Plural = gvr.Group, gvr.Resource
+	resourceSchema.Spec.Versions[0].Name = gvr.Version
+	handler := &resourceHandler{
+		apiSetRetriever: mockedAPISetRetriever{gvr: &contextingAPIDefinition{&mockedAPIDefinition{
+			apiResourceSchema: resourceSchema,
+			store: &struct {
+				*base
+				*getter
+			}{},
+		}}},
+		// allows what the authorization filter asks before the request is dispatched
+		authorizer: authorizer.AuthorizerFunc(func(ctx context.Context, _ authorizer.Attributes) (authorizer.Decision, string, error) {
+			if ctx.Value(dispatchedKey{}) != nil {
+				return authorizer.DecisionDeny, "denied for the definition", nil
+			}
+			return authorizer.DecisionAllow, "", nil
+		}),
+	}
+
+	ctx := apirequest.WithRequestInfo(dyncamiccontext.WithAPIDomainKey(t.Context(), "domain"), &apirequest.RequestInfo{
+		IsResourceRequest: true,
+		Verb:              "get",
+		APIGroup:          gvr.Group,
+		APIVersion:        gvr.Version,
+		Resource:          gvr.Resource,
+		Name:              "name",
+	})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/apis/custom/v1/customresources/name", http.NoBody))
+
+	require.Equal(t, http.StatusForbidden, recorder.Code, "body: %s", recorder.Body.String())
 }
 
 func exampleAPIResourceSchema() *apisv1alpha1.APIResourceSchema {

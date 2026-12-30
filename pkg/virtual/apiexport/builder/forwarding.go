@@ -25,6 +25,8 @@ import (
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apiextensions-apiserver/pkg/registry/customresource"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -176,10 +178,16 @@ func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc 
 			// prevents e.g. accessing the subresource of an unclaimed parent resource.
 			delegateCreate := subresourceStore.NamedCreaterFunc
 			subresourceStore.NamedCreaterFunc = func(ctx context.Context, name string, obj runtime.Object, createValidation rest.ValidateObjectFunc, options *metav1.CreateOptions) (runtime.Object, error) {
-				if _, err := storage.GetterFunc.Get(ctx, name, &metav1.GetOptions{}); err != nil {
+				parent, err := storage.GetterFunc.Get(ctx, name, &metav1.GetOptions{})
+				if err != nil {
 					return nil, err
 				}
-				return delegateCreate(ctx, name, obj, createValidation, options)
+				// Stamp the parent UID in the request.
+				request, err := withParentUID(resource.GroupResource(), name, obj, parent)
+				if err != nil {
+					return nil, err
+				}
+				return delegateCreate(ctx, name, request, createValidation, options)
 			}
 
 			subresourceStorages[name] = &struct {
@@ -187,6 +195,7 @@ func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc 
 				registry.DestroyerFunc
 
 				registry.NamedCreaterFunc
+				requestObjectMetaPreserver
 			}{
 				FactoryFunc:   subresourceStore.FactoryFunc,
 				DestroyerFunc: subresourceStore.DestroyerFunc,
@@ -229,4 +238,34 @@ func provideDelegatingRestStorage(ctx context.Context, dynamicClusterClientFunc 
 			ResetFieldsStrategyFunc: storage.ResetFieldsStrategyFunc,
 		}, subresourceStorages
 	}
+}
+
+// requestObjectMetaPreserver keeps the system fields in the metadata of a subresource create,
+// e.g. the UID of the ServiceAccount a TokenRequest is made for.
+type requestObjectMetaPreserver struct{}
+
+var _ rest.SubresourceObjectMetaPreserver = requestObjectMetaPreserver{}
+
+// PreserveRequestObjectMetaSystemFieldsOnSubresourceCreate implements rest.SubresourceObjectMetaPreserver.
+func (requestObjectMetaPreserver) PreserveRequestObjectMetaSystemFieldsOnSubresourceCreate() bool {
+	return true
+}
+
+// withParentUID returns a copy of the request for a subresource bound to the UID of parent.
+// It fails with a conflict if the request names another UID.
+func withParentUID(resource schema.GroupResource, name string, request, parent runtime.Object) (runtime.Object, error) {
+	parentMeta, err := meta.Accessor(parent)
+	if err != nil {
+		return nil, fmt.Errorf("reading the metadata of the parent object: %w", err)
+	}
+	bound := request.DeepCopyObject()
+	requestMeta, err := meta.Accessor(bound)
+	if err != nil {
+		return nil, fmt.Errorf("reading the metadata of the request: %w", err)
+	}
+	if uid := requestMeta.GetUID(); uid != "" && uid != parentMeta.GetUID() {
+		return nil, apierrors.NewConflict(resource, name, fmt.Errorf("the UID in the request (%s) does not match the UID of the object (%s)", uid, parentMeta.GetUID()))
+	}
+	requestMeta.SetUID(parentMeta.GetUID())
+	return bound, nil
 }

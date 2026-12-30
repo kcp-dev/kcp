@@ -371,3 +371,115 @@ func TestAPIReconciler_reconcileClaimed(t *testing.T) {
 		})
 	}
 }
+
+// TestAPIReconciler_reconcileChangedClaim validates that a definition is only reused
+// while it forwards to the identity and selects the objects of the current claim.
+func TestAPIReconciler_reconcileChangedClaim(t *testing.T) {
+	t.Parallel()
+
+	widgets := schema.GroupVersionResource{Group: "acme.io", Version: "v1", Resource: "widgets"}
+	schemas := cache.NewIndexer(kcpcache.MetaClusterNamespaceKeyFunc, cache.Indexers{kcpcache.ClusterIndexName: kcpcache.ClusterIndexFunc})
+	require.NoError(t, schemas.Add(&apisv1alpha1.APIResourceSchema{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "v1.widgets.acme.io",
+			UID:         "widgets",
+			Annotations: map[string]string{logicalcluster.AnnotationKey: "provider"},
+		},
+		Spec: apisv1alpha1.APIResourceSchemaSpec{
+			Group: widgets.Group,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: widgets.Resource},
+			Versions: []apisv1alpha1.APIResourceVersion{
+				{
+					Name:    widgets.Version,
+					Served:  true,
+					Storage: true,
+				},
+			},
+		},
+	}))
+	exports := cache.NewIndexer(kcpcache.MetaClusterNamespaceKeyFunc, cache.Indexers{
+		kcpcache.ClusterIndexName:    kcpcache.ClusterIndexFunc,
+		indexers.APIExportByIdentity: indexers.IndexAPIExportByIdentity,
+	})
+	// both share the APIResourceSchema
+	for _, identity := range []string{"a", "b"} {
+		require.NoError(t, exports.Add(&apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        identity,
+				Annotations: map[string]string{logicalcluster.AnnotationKey: "provider"},
+			},
+			Spec: apisv1alpha2.APIExportSpec{
+				Resources: []apisv1alpha2.ResourceSchema{
+					{
+						Group:  widgets.Group,
+						Name:   widgets.Resource,
+						Schema: "v1.widgets.acme.io",
+					},
+				},
+			},
+			Status: apisv1alpha2.APIExportStatus{IdentityHash: identity},
+		}))
+	}
+
+	reservedAPIs, err := reservedapis.New()
+	require.NoError(t, err)
+
+	type created struct {
+		identity string
+		selector string
+		tornDown *bool
+	}
+	var definitions []created
+	key := dynamiccontext.APIDomainKey("claimer/claimer")
+	c := &APIReconciler{
+		apiResourceSchemaLister: apisv1alpha1listers.NewAPIResourceSchemaClusterLister(schemas),
+		apiExportIndexer:        exports,
+		reservedAPIs:            reservedAPIs,
+		createAPIDefinition: func(_ *apisv1alpha1.APIResourceSchema, _ string, identityHash string, selector labels.Requirements) (apidefinition.APIDefinition, error) {
+			definition := created{
+				identity: identityHash,
+				selector: labels.NewSelector().Add(selector...).String(),
+				tornDown: new(bool),
+			}
+			definitions = append(definitions, definition)
+			return tornDownDefinition{tornDown: definition.tornDown}, nil
+		},
+		createAPIBindingAPIDefinition: func(context.Context, string, logicalcluster.Name, string) (apidefinition.APIDefinition, error) {
+			return tornDownDefinition{tornDown: new(bool)}, nil
+		},
+		apiSets: map[dynamiccontext.APIDomainKey]apidefinition.APIDefinitionSet{},
+	}
+	reconcile := func(identity string, verbs ...string) {
+		t.Helper()
+		claimer := &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "claimer",
+				Annotations: map[string]string{logicalcluster.AnnotationKey: "claimer"},
+			},
+			Spec: apisv1alpha2.APIExportSpec{
+				PermissionClaims: []apisv1alpha2.PermissionClaim{
+					{
+						GroupResource: apisv1alpha2.GroupResource{Group: widgets.Group, Resource: widgets.Resource},
+						IdentityHash:  identity,
+						Verbs:         verbs,
+					},
+				},
+			},
+			Status: apisv1alpha2.APIExportStatus{IdentityHash: "claimer-hash"},
+		}
+		conditions.MarkTrue(claimer, apisv1alpha2.APIExportIdentityValid)
+		require.NoError(t, c.reconcile(t.Context(), claimer, key))
+	}
+
+	reconcile("a", "get")
+	reconcile("a", "get", "create")
+	require.Len(t, definitions, 1, "definition must be reused while identity and selector stay the same")
+	require.Equal(t, "a", definitions[0].identity)
+
+	reconcile("b", "create")
+	require.Len(t, definitions, 2, "definition must be replaced when the claim changes its identity")
+	require.Equal(t, "b", definitions[1].identity)
+	require.NotEqual(t, definitions[0].selector, definitions[1].selector)
+	require.True(t, *definitions[0].tornDown, "watches of the former identity must end")
+	require.False(t, *definitions[1].tornDown)
+}

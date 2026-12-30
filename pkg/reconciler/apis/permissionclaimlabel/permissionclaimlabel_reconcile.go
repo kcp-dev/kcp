@@ -57,13 +57,14 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 		return nil
 	}
 
-	// A deleting APIBinding no longer grants anything: every applied claim must
-	// be withdrawn, i.e. the claim labels removed from the claimed objects, before
-	// the binding is finalized. Otherwise the labels outlive the binding and the
-	// APIExport virtual workspace keeps serving the objects on wildcard requests,
-	// which are scoped by label only. The apibindingdeletion controller holds the
-	// finalizer until status.appliedPermissionClaims is empty.
-	deleting := !apiBinding.DeletionTimestamp.IsZero()
+	// Once the instances of the bound resources of a deleting APIBinding are gone
+	// it no longer grants anything: every applied claim must be withdrawn, i.e.
+	// the claim labels removed from the claimed objects, before the binding is
+	// finalized. Otherwise the labels outlive the binding and the APIExport
+	// virtual workspace keeps serving the objects on wildcard requests, which are
+	// scoped by label only. The apibindingdeletion controller holds the finalizer
+	// until status.appliedPermissionClaims is empty.
+	withdrawn := permissionclaim.Withdrawn(apiBinding)
 
 	exportPath := logicalcluster.NewPath(apiBinding.Spec.Reference.Export.Path)
 	if exportPath.Empty() {
@@ -71,7 +72,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 	}
 	apiExport, err := c.getAPIExport(exportPath, apiBinding.Spec.Reference.Export.Name)
 	if err != nil {
-		if !deleting {
+		if !withdrawn {
 			logger.Error(err, "error getting APIExport", "apiExportWorkspace", exportPath, "apiExportName", apiBinding.Spec.Reference.Export.Name)
 			return nil // nothing we can do
 		}
@@ -93,7 +94,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 
 	acceptedClaims := sets.New[string]()
 	acceptedClaimsMap := make(map[string]apisv1alpha2.ScopedPermissionClaim)
-	if !deleting {
+	if !withdrawn {
 		for _, claim := range apiBinding.Spec.PermissionClaims {
 			if claim.State == apisv1alpha2.ClaimAccepted {
 				key := setKeyForClaim(claim.PermissionClaim)
@@ -109,6 +110,11 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 		key := setKeyForClaim(claim.PermissionClaim)
 		appliedClaims.Insert(key)
 		appliedClaimsMap[key] = claim
+	}
+
+	// a deleting APIBinding gets no new claims, its deletion only waits for the applied ones to be withdrawn
+	if !apiBinding.DeletionTimestamp.IsZero() {
+		acceptedClaims = acceptedClaims.Intersection(appliedClaims)
 	}
 
 	expectedClaims := exportedClaims.Intersection(acceptedClaims)
@@ -127,7 +133,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 	}
 
 	needToApply := allowedClaims.Difference(appliedClaims)
-	needToRemove := appliedClaims.Difference(acceptedClaims).Union(appliedClaims.Intersection(expectedClaims.Difference(allowedClaims)))
+	needToRemove := appliedClaims.Difference(allowedClaims)
 	allChanges := needToApply.Union(needToRemove)
 
 	selectorChanges := detectSelectorChanges(expectedClaims, acceptedClaims, appliedClaims, acceptedClaimsMap, appliedClaimsMap, logger)
@@ -144,16 +150,14 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 
 	var allErrs []error
 	applyErrors := sets.New[string]()
-	// removeErrors tracks applied claims whose labels could not be withdrawn.
-	// They stay in status.appliedPermissionClaims so that the removal is
-	// retried on the next reconcile instead of being forgotten.
-	removeErrors := sets.New[string]()
+	// Keep the previous claim until relabeling succeeds, including selector and verb changes.
+	retainedClaims := sets.New[string]()
 	recordClaimError := func(s string) {
 		if acceptedClaims.Has(s) {
 			applyErrors.Insert(s)
 		}
-		if needToRemove.Has(s) {
-			removeErrors.Insert(s)
+		if appliedClaims.Has(s) {
+			retainedClaims.Insert(s)
 		}
 	}
 
@@ -171,7 +175,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 
 		informer, gvr, err := c.getInformerForGroupResource(claim.Group, claim.Resource)
 		if err != nil {
-			if deleting && goerrors.Is(err, errInformerAbsent) && !c.claimedResourceServed(clusterName, claim) {
+			if withdrawn && goerrors.Is(err, errInformerAbsent) && !c.claimedResourceServed(clusterName, claim) {
 				// The claimed resource is not served in the workspace anymore, so
 				// there are no instances left to withdraw labels from. If it is
 				// still served, the informer just has not been discovered yet (e.g.
@@ -312,7 +316,7 @@ func (c *controller) reconcile(ctx context.Context, apiBinding *apisv1alpha2.API
 		// fullyApplied = allowedClaims ⊖ applyErrors, hence s must be in allowedClaims.
 		apiBinding.Status.AppliedPermissionClaims = append(apiBinding.Status.AppliedPermissionClaims, allowedClaimsMap[s])
 	}
-	for _, s := range sets.List[string](removeErrors) {
+	for _, s := range sets.List[string](retainedClaims) {
 		// the labels of these claims are still (partially) in place: keep
 		// reporting them as applied so the withdrawal is retried.
 		apiBinding.Status.AppliedPermissionClaims = append(apiBinding.Status.AppliedPermissionClaims, appliedClaimsMap[s])

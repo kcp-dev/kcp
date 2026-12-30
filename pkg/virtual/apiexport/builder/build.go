@@ -39,6 +39,7 @@ import (
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
+	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
@@ -54,6 +55,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/reservedapis"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 	aeadmission "github.com/kcp-dev/kcp/pkg/virtual/apiexport/admission"
 	virtualapiexportauth "github.com/kcp-dev/kcp/pkg/virtual/apiexport/authorizer"
 	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
@@ -85,7 +87,25 @@ func BuildVirtualWorkspace(
 ) ([]rootapiserver.NamedVirtualWorkspace, error) {
 	readyCh := make(chan struct{})
 
-	apiExportAdmission := aeadmission.NewSelectorAdmission(kcpInformers.Apis().V1alpha2().APIBindings(), kubeClusterClient)
+	reservedAPIs, err := reservedapis.New()
+	if err != nil {
+		return nil, err
+	}
+
+	apiExportLister := cachedKcpInformers.Apis().V1alpha2().APIExports().Lister()
+	apiBindingLister := kcpInformers.Apis().V1alpha2().APIBindings().Lister()
+	lookup := apiexport.Lookup{
+		GetAPIExport: func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error) {
+			return apiExportLister.Cluster(cluster).Get(name)
+		},
+		GetAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+			return apiBindingLister.Cluster(cluster).List(labels.Everything())
+		},
+	}
+	// admission and storage have to agree on the claims granting a request
+	claimSelectors := lookup.ClaimSelectors(reservedAPIs.Reserved)
+
+	apiExportAdmission := aeadmission.NewSelectorAdmission(claimSelectors)
 
 	boundOrClaimedWorkspaceContent := &virtualdynamic.DynamicVirtualWorkspace{
 		RootPathResolver: framework.RootPathResolverFunc(resolveRootPath),
@@ -127,14 +147,14 @@ func BuildVirtualWorkspace(
 					return dynamicClient, nil
 				}
 
-				exportCluster, exportName, found := strings.Cut(string(dynamiccontext.APIDomainKeyFrom(ctx)), "/")
-				if !found {
-					return nil, errors.New("invalid API domain key")
+				request, err := apiexport.RequestFrom(ctx)
+				if err != nil {
+					return nil, err
 				}
 
 				// Impersonate the request user, marked as forwarded for the owner of the APIExport.
 				impersonationConfig := rest.CopyConfig(cfg)
-				impersonationConfig.Impersonate = newImpersonationConfig(user, authorization.APIExportGroup(logicalcluster.Name(exportCluster), exportName))
+				impersonationConfig.Impersonate = newImpersonationConfig(user, authorization.APIExportGroup(request.ExportCluster, request.ExportName))
 				impersonatedClient, err := kcpdynamic.NewForConfig(impersonationConfig)
 				if err != nil {
 					return nil, fmt.Errorf("error generating dynamic client: %w", err)
@@ -142,10 +162,7 @@ func BuildVirtualWorkspace(
 				return impersonatedClient, nil
 			}
 
-			reservedAPIs, err := reservedapis.New()
-			if err != nil {
-				return nil, err
-			}
+			claimed := &claimedObjects{claimSelectors: claimSelectors}
 
 			apiReconciler, err := apireconciler.NewAPIReconciler(
 				kcpClusterClient,
@@ -157,20 +174,12 @@ func BuildVirtualWorkspace(
 
 					var wrapper forwardingregistry.StorageWrapper
 					if len(optionalLabelRequirements) > 0 {
-						wildcardRequirements, err := readableRequirements(optionalLabelRequirements)
+						readable, err := readableRequirements(optionalLabelRequirements)
 						if err != nil {
 							cancelFn()
 							return nil, err
 						}
-						wrapper = forwardingregistry.WithLabelSelector(func(ctx context.Context) labels.Requirements {
-							if cluster := genericapirequest.ClusterFrom(ctx); cluster == nil || !cluster.Wildcard {
-								return optionalLabelRequirements
-							}
-							if info, ok := genericapirequest.RequestInfoFrom(ctx); ok && info.Verb == "watch" {
-								return wildcardRequirements.watch
-							}
-							return wildcardRequirements.list
-						})
+						wrapper = &forwardingregistry.StorageWrappers{forwardingregistry.WithLabelSelector(readable.forRequest), claimed}
 					}
 
 					storageBuilder := provideDelegatingRestStorage(ctx, impersonatedDynamicClientGetter, identityHash, wrapper)
@@ -235,7 +244,7 @@ func BuildVirtualWorkspace(
 
 			return apiReconciler, nil
 		},
-		Authorizer: newAuthorizer(kubeClusterClient, deepSARClient, cachedKcpInformers, kcpInformers),
+		Authorizer: newAuthorizer(kubeClusterClient, deepSARClient, cachedKcpInformers, lookup),
 		Mutator:    apiExportAdmission,
 		Validator:  apiExportAdmission,
 	}
@@ -258,16 +267,30 @@ func BuildVirtualWorkspace(
 	}, nil
 }
 
-type wildcardRequirements struct {
-	list, watch labels.Requirements
+type readRequirements struct {
+	claimed, list, watch labels.Requirements
+}
+
+// forRequest returns the requirements for the verb of the request in ctx.
+func (r *readRequirements) forRequest(ctx context.Context) labels.Requirements {
+	info, ok := genericapirequest.RequestInfoFrom(ctx)
+	switch {
+	case ok && info.Verb == "watch":
+		return r.watch
+	case ok && info.Verb == "list", isWildcard(ctx):
+		return r.list
+	default:
+		return r.claimed
+	}
 }
 
 // readableRequirements returns the claim label requirements narrowed to objects which may be listed or watched.
-// The authorizer checks the verbs of a claim in the workspace of the request, which wildcard requests do not name.
-func readableRequirements(claimed labels.Requirements) (*wildcardRequirements, error) {
-	result := &wildcardRequirements{
-		list:  slices.Clone(claimed),
-		watch: slices.Clone(claimed),
+// The authorizer does not know the objects of a request, nor the workspaces of a wildcard request.
+func readableRequirements(claimed labels.Requirements) (*readRequirements, error) {
+	result := &readRequirements{
+		claimed: claimed,
+		list:    slices.Clone(claimed),
+		watch:   slices.Clone(claimed),
 	}
 	for _, requirement := range claimed {
 		noList, err := labels.NewRequirement(permissionclaims.ToNoListLabelKey(requirement.Key()), selection.DoesNotExist, nil)
@@ -290,11 +313,11 @@ func resolveRootPath(ctx context.Context, match framework.PathMatch) (accepted b
 	return true, match.PrefixToStrip(), dynamiccontext.WithAPIDomainKey(ctx, key)
 }
 
-func newAuthorizer(kubeClusterClient, deepSARClient kcpkubernetesclientset.ClusterInterface, cachedKcpInformers, kcpInformers kcpinformers.SharedInformerFactory) authorizer.Authorizer {
+func newAuthorizer(kubeClusterClient, deepSARClient kcpkubernetesclientset.ClusterInterface, cachedKcpInformers kcpinformers.SharedInformerFactory, lookup apiexport.Lookup) authorizer.Authorizer {
 	maximalPermissionAuth := virtualapiexportauth.NewMaximalPermissionAuthorizer(deepSARClient, cachedKcpInformers.Apis().V1alpha2().APIExports())
 	maximalPermissionAuth = authorization.NewDecorator("virtual.apiexport.maxpermissionpolicy.authorization.kcp.io", maximalPermissionAuth).AddAuditLogging().AddAnonymization().AddReasonAnnotation()
 
-	boundApiAuth := virtualapiexportauth.NewBoundAPIAuthorizer(maximalPermissionAuth, kcpInformers.Apis().V1alpha2().APIBindings(), cachedKcpInformers.Apis().V1alpha2().APIExports(), kubeClusterClient)
+	boundApiAuth := virtualapiexportauth.NewBoundAPIAuthorizer(maximalPermissionAuth, lookup)
 	boundApiAuth = authorization.NewDecorator("virtual.apiexport.boundapi.authorization.kcp.io", boundApiAuth).AddAuditLogging().AddAnonymization()
 
 	// The content authorizer must be first to check if the user has

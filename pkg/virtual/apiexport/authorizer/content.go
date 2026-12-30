@@ -19,16 +19,15 @@ package authorizer
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
-	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 type apiExportsContentAuthorizer struct {
@@ -42,22 +41,27 @@ type apiExportsContentAuthorizer struct {
 // If the SAR decision allows access, the given delegate authorizer is executed to proceed the authorizer chain,
 // else access is denied.
 func NewAPIExportsContentAuthorizer(delegate authorizer.Authorizer, kubeClusterClient kcpkubernetesclientset.ClusterInterface) authorizer.Authorizer {
-	return &apiExportsContentAuthorizer{
-		newDelegatedAuthorizer: func(clusterName string) (authorizer.Authorizer, error) {
-			return delegated.NewDelegatedAuthorizer(logicalcluster.Name(clusterName), kubeClusterClient, delegated.Options{})
+	return delegated.NewCachingAuthorizer(
+		kubeClusterClient,
+		func(ctx context.Context, cache delegated.Cache, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+			auth := &apiExportsContentAuthorizer{
+				newDelegatedAuthorizer: func(clusterName string) (authorizer.Authorizer, error) {
+					return cache.Get(logicalcluster.Name(clusterName))
+				},
+				delegate: delegate,
+			}
+			return auth.Authorize(ctx, attr)
 		},
-		delegate: delegate,
-	}
+		delegated.CachingOptions{},
+	)
 }
 
 func (a *apiExportsContentAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
-	apiDomainKey := dynamiccontext.APIDomainKeyFrom(ctx)
-	parts := strings.Split(string(apiDomainKey), "/")
-	if len(parts) < 2 {
-		return authorizer.DecisionNoOpinion, "", fmt.Errorf("invalid API domain key")
+	request, err := apiexport.RequestFrom(ctx)
+	if err != nil {
+		return authorizer.DecisionNoOpinion, "", err
 	}
-
-	apiExportCluster, apiExportName := parts[0], parts[1]
+	apiExportCluster, apiExportName := request.ExportCluster.String(), request.ExportName
 	authz, err := a.newDelegatedAuthorizer(apiExportCluster)
 	if err != nil {
 		return authorizer.DecisionNoOpinion, "",

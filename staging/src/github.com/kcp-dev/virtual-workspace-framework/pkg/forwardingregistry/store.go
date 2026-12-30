@@ -23,11 +23,13 @@ import (
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -146,6 +148,12 @@ func DefaultDynamicDelegatedStoreFuncs(
 		}
 
 		err = deleteValidation(ctx, preDeleteObj)
+		if err != nil {
+			return nil, false, err
+		}
+
+		// Validate the UID before proceeding.
+		options, err = deleteOptionsFor(resource.GroupResource(), name, options, preDeleteObj.GetUID())
 		if err != nil {
 			return nil, false, err
 		}
@@ -275,6 +283,12 @@ func DefaultDynamicDelegatedStoreFuncs(
 			}
 
 			if err := updateValidation(ctx, obj, oldObj); err != nil {
+				return nil, err
+			}
+
+			// Validate the UID before proceeding.
+			unstructuredObj, err = withUIDOf(resource.GroupResource(), name, unstructuredObj, oldObj)
+			if err != nil {
 				return nil, err
 			}
 
@@ -454,4 +468,31 @@ func apiErrorBadRequest(err error) *apierrors.StatusError {
 		Code:    http.StatusBadRequest,
 		Message: err.Error(),
 	}}
+}
+
+// deleteOptionsFor returns options that only delete the object with uid.
+func deleteOptionsFor(resource schema.GroupResource, name string, options *metav1.DeleteOptions, uid types.UID) (*metav1.DeleteOptions, error) {
+	if options.Preconditions != nil && options.Preconditions.UID != nil && *options.Preconditions.UID != uid {
+		return nil, apierrors.NewConflict(resource, name, fmt.Errorf("the UID in the precondition (%s) does not match the UID of the object (%s)", *options.Preconditions.UID, uid))
+	}
+	bound := options.DeepCopy()
+	if bound.Preconditions == nil {
+		bound.Preconditions = &metav1.Preconditions{}
+	}
+	bound.Preconditions.UID = &uid
+	return bound, nil
+}
+
+// withUIDOf returns obj with the UID of existing, so an update only applies to that object.
+func withUIDOf(resource schema.GroupResource, name string, obj *unstructured.Unstructured, existing runtime.Object) (*unstructured.Unstructured, error) {
+	existingMeta, err := meta.Accessor(existing)
+	if err != nil {
+		return nil, fmt.Errorf("reading the metadata of the existing object: %w", err)
+	}
+	if uid := obj.GetUID(); uid != "" && uid != existingMeta.GetUID() {
+		return nil, apierrors.NewConflict(resource, name, fmt.Errorf("the UID in the object (%s) does not match the UID of the existing object (%s)", uid, existingMeta.GetUID()))
+	}
+	bound := obj.DeepCopy()
+	bound.SetUID(existingMeta.GetUID())
+	return bound, nil
 }

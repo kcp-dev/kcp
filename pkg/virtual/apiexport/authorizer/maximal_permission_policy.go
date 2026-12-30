@@ -19,7 +19,6 @@ package authorizer
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -33,11 +32,11 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
 	apisv1alpha2informers "github.com/kcp-dev/sdk/client/informers/externalversions/apis/v1alpha2"
-	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport"
 )
 
 type maximalPermissionAuthorizer struct {
@@ -56,28 +55,31 @@ func NewMaximalPermissionAuthorizer(deepSARClient kcpkubernetesclientset.Cluster
 	apiExportLister := apiExportInformer.Lister()
 	apiExportIndexer := apiExportInformer.Informer().GetIndexer()
 
-	return &maximalPermissionAuthorizer{
+	auth := maximalPermissionAuthorizer{
 		getAPIExport: func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error) {
 			return apiExportLister.Cluster(logicalcluster.Name(clusterName)).Get(apiExportName)
 		},
 		getAPIExportsByIdentity: func(identityHash string) ([]*apisv1alpha2.APIExport, error) {
 			return indexers.ByIndex[*apisv1alpha2.APIExport](apiExportIndexer, indexers.APIExportByIdentity, identityHash)
 		},
-		newDeepSARAuthorizer: func(clusterName logicalcluster.Name) (authorizer.Authorizer, error) {
-			return delegated.NewDelegatedAuthorizer(clusterName, deepSARClient, delegated.Options{})
-		},
 	}
+	return delegated.NewCachingAuthorizer(
+		deepSARClient,
+		func(ctx context.Context, cache delegated.Cache, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+			requestAuth := auth
+			requestAuth.newDeepSARAuthorizer = cache.Get
+			return requestAuth.Authorize(ctx, attr)
+		},
+		delegated.CachingOptions{},
+	)
 }
 
 func (a *maximalPermissionAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
-	apiDomainKey := dynamiccontext.APIDomainKeyFrom(ctx)
-	parts := strings.Split(string(apiDomainKey), "/")
-	if len(parts) < 2 {
-		return authorizer.DecisionNoOpinion, "", fmt.Errorf("invalid API domain key")
+	request, err := apiexport.RequestFrom(ctx)
+	if err != nil {
+		return authorizer.DecisionNoOpinion, "", err
 	}
-
-	claimingAPIExportCluster := parts[0]
-	claimingAPIExportName := parts[1]
+	claimingAPIExportCluster, claimingAPIExportName := request.ExportCluster.String(), request.ExportName
 
 	claimingAPIExport, err := a.getAPIExport(claimingAPIExportCluster, claimingAPIExportName)
 	if kerrors.IsNotFound(err) {
@@ -88,6 +90,10 @@ func (a *maximalPermissionAuthorizer) Authorize(ctx context.Context, attr author
 	}
 
 	claimedIdentityHash, found := getClaimedIdentity(claimingAPIExport, attr)
+	if request.Dispatched {
+		// the APIExport may claim another identity by now than the one the request is served with
+		claimedIdentityHash, found = request.DispatchedTo.ClaimedIdentityHash, request.DispatchedTo.Claimed
+	}
 	if !found {
 		// it's a resource in the claiming API export, hence unclaimed
 		return authorizer.DecisionAllow, fmt.Sprintf("unclaimed resource in API export: %q, workspace :%q",

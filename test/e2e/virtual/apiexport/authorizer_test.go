@@ -891,6 +891,77 @@ func apply(t *testing.T, workspace logicalcluster.Path, cfg *rest.Config, manife
 	return nil
 }
 
+// TestAPIExportContentServerSideApplyCreate validates that a server-side apply
+// only creates an object for a user allowed to create the content of the APIExport.
+func TestAPIExportContentServerSideApplyCreate(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+	kcpClusterClient, err := kcpclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
+	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerConfigMaps := kubeClusterClient.Cluster(consumerPath).CoreV1().ConfigMaps("default")
+
+	t.Logf("The provider user may get and patch the content of the APIExport, but not create it")
+	const providerUser = "user-1"
+	framework.AdmitWorkspaceAccess(t.Context(), t, kubeClusterClient, orgPath, []string{providerUser}, nil, false)
+	framework.AdmitWorkspaceAccess(t.Context(), t, kubeClusterClient, providerPath, []string{providerUser}, nil, false)
+	_, err = kubeClusterClient.Cluster(providerPath).RbacV1().ClusterRoles().Create(t.Context(), &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "content-get-patch"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{apis.GroupName}, Resources: []string{"apiexports/content"}, Verbs: []string{"get", "patch"}}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = kubeClusterClient.Cluster(providerPath).RbacV1().ClusterRoleBindings().Create(t.Context(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "content-get-patch"},
+		Subjects:   []rbacv1.Subject{{Kind: "User", Name: providerUser}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.SchemeGroupVersion.Group, Kind: "ClusterRole", Name: "content-get-patch"},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	t.Logf("The consumer grants the APIExport to get, patch and create ConfigMaps")
+	claim := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"}, Verbs: []string{"get", "patch", "create"}}
+	_, err = kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Create(t.Context(), &apisv1alpha2.APIExport{
+		ObjectMeta: metav1.ObjectMeta{Name: "configmaps"},
+		Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claim}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	bindClaims(t, kcpClusterClient, consumerPath, providerPath, "configmaps", "configmaps",
+		apisv1alpha2.ScopedPermissionClaim{PermissionClaim: claim, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}})
+	_, err = consumerConfigMaps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "existing"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	vwCfg := framework.StaticTokenUserConfig(providerUser, rest.CopyConfig(cfg))
+	vwCfg.Host = vwURL(t, kcpClusterClient, cfg, providerPath, "configmaps", consumerWorkspace, consumerPath)
+	vwClient, err := kcpkubernetesclientset.NewForConfig(vwCfg)
+	require.NoError(t, err)
+	vwConfigMaps := vwClient.Cluster(logicalcluster.Name(consumerWorkspace.Spec.Cluster).Path()).CoreV1().ConfigMaps("default")
+	apply := func(name string) error {
+		configMap := fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q,"namespace":"default"},"data":{"applied":"yes"}}`, name)
+		_, err := vwConfigMaps.Patch(t.Context(), name, types.ApplyPatchType, []byte(configMap), metav1.PatchOptions{FieldManager: "provider"})
+		return err
+	}
+
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := vwConfigMaps.Get(t.Context(), "existing", metav1.GetOptions{})
+		return err == nil, fmt.Sprintf("error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	require.NoError(t, apply("existing"), "patching an object is allowed")
+
+	_, err = vwConfigMaps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "created"}}, metav1.CreateOptions{})
+	require.True(t, apierrors.IsForbidden(err), "creating an object must be denied: %v", err)
+	err = apply("applied")
+	require.True(t, apierrors.IsForbidden(err), "creating an object through a server-side apply must be denied: %v", err)
+	_, err = consumerConfigMaps.Get(t.Context(), "applied", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "the object must not be created: %v", err)
+}
+
 func TestRootAPIExportAuthorizers(t *testing.T) {
 	t.Parallel()
 	framework.Suite(t, framework.ParallelSuite)
