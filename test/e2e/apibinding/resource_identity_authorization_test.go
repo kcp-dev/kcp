@@ -353,11 +353,6 @@ func TestResourceIdentityAuthorization(t *testing.T) {
 			return len(cowboys.Items) == 1, fmt.Sprintf("expected 1 cowboy, got %d", len(cowboys.Items))
 		}, wait.ForeverTestTimeout, time.Millisecond*100)
 
-		t.Logf("Assign the identity of the provider to the export without identity secret")
-		patch := fmt.Sprintf(`{"status":{"identityHash":%q}}`, identity)
-		_, err = masterKcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIExports().Patch(t.Context(), unverifiedName, types.MergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
-		require.NoError(t, err)
-
 		unverifiedURL, err := url.Parse(providerURL)
 		require.NoError(t, err)
 		unverifiedURL.Path = path.Join("/services/apiexport", consumerCluster.String(), unverifiedName)
@@ -365,6 +360,18 @@ func TestResourceIdentityAuthorization(t *testing.T) {
 		unverifiedCfg.Host = unverifiedURL.String()
 		unverifiedClient, err := kcpdynamic.NewForConfig(unverifiedCfg)
 		require.NoError(t, err)
+
+		t.Logf("Wait for the virtual workspace to know the export without identity secret")
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := unverifiedClient.Cluster(logicalcluster.Wildcard).Resource(cowboysGVR).List(t.Context(), metav1.ListOptions{})
+			return apierrors.IsNotFound(err), fmt.Sprintf("expected not found, got: %v", err)
+		}, wait.ForeverTestTimeout, time.Millisecond*100)
+
+		t.Logf("Assign the identity of the provider to the export without identity secret")
+		patch := fmt.Sprintf(`{"status":{"identityHash":%q}}`, identity)
+		_, err = masterKcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIExports().Patch(t.Context(), unverifiedName, types.MergePatchType, []byte(patch), metav1.PatchOptions{}, "status")
+		require.NoError(t, err)
+
 		require.Never(t, func() bool {
 			_, err := unverifiedClient.Cluster(logicalcluster.Wildcard).Resource(cowboysGVR).List(t.Context(), metav1.ListOptions{})
 			return !apierrors.IsNotFound(err)

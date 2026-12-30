@@ -170,6 +170,22 @@ func TestAdmit(t *testing.T) {
 				withLabel(apisv1alpha1.InternalAPIBindingExportLabelKey, toSha224Base62("root:someExport")).APIBinding),
 		},
 		{
+			name: "Create: export that does not exist is forbidden",
+			attr: createAttrV1Alpha2(
+				newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:non-existing"), "someExport").APIBinding,
+			),
+			authzDecision:  authorizer.DecisionAllow,
+			expectedErrors: []string{"unable to create APIBinding: no permission to bind to export root:non-existing:someExport"},
+		},
+		{
+			name: "Create: existing export without permission to bind is forbidden like a missing one",
+			attr: createAttrV1Alpha2(
+				newAPIBindingV1Alpha2().withName("test").withReference(logicalcluster.NewPath("root:aunt"), "someExport").APIBinding,
+			),
+			authzDecision:  authorizer.DecisionNoOpinion,
+			expectedErrors: []string{"unable to create APIBinding: no permission to bind to export root:aunt:someExport"},
+		},
+		{
 			name: "Update: with export reference",
 			attr: updateAttrV1Alpha2(
 				newAPIBindingV1Alpha2().withReference(logicalcluster.NewPath("root:org:workspaceName"), "someExport").APIBinding,
