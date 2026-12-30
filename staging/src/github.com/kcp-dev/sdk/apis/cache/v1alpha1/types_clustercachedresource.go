@@ -46,8 +46,8 @@ type ClusterCachedResource struct {
 
 // ClusterCachedResourceSpec defines the desired state of ClusterCachedResource.
 //
-// +kubebuilder:validation:XValidation:rule="(has(self.group) ? self.group : '') == (has(oldSelf.group) ? oldSelf.group : '')",message="group is immutable"
-// +kubebuilder:validation:XValidation:rule="(has(self.version) ? self.version : '') == (has(oldSelf.version) ? oldSelf.version : '')",message="version is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.group) == has(oldSelf.group) && (!has(self.group) || self.group == oldSelf.group)",message="group is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.version) == has(oldSelf.version) && (!has(self.version) || self.version == oldSelf.version)",message="version is immutable"
 // +kubebuilder:validation:XValidation:rule="self.resource == oldSelf.resource",message="resource is immutable"
 type ClusterCachedResourceSpec struct {
 	// GroupVersionResource is the fully qualified name of the resource to be published.
