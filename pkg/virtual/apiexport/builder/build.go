@@ -39,6 +39,7 @@ import (
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
+	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
 	kcpinformers "github.com/kcp-dev/sdk/client/informers/externalversions"
@@ -142,6 +143,17 @@ func BuildVirtualWorkspace(
 				return impersonatedClient, nil
 			}
 
+			apiExportLister := cachedKcpInformers.Apis().V1alpha2().APIExports().Lister()
+			apiBindingLister := kcpInformers.Apis().V1alpha2().APIBindings().Lister()
+			claimed := &claimedObjects{
+				getAPIExport: func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error) {
+					return apiExportLister.Cluster(cluster).Get(name)
+				},
+				getAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
+					return apiBindingLister.Cluster(cluster).List(labels.Everything())
+				},
+			}
+
 			reservedAPIs, err := reservedapis.New()
 			if err != nil {
 				return nil, err
@@ -157,20 +169,12 @@ func BuildVirtualWorkspace(
 
 					var wrapper forwardingregistry.StorageWrapper
 					if len(optionalLabelRequirements) > 0 {
-						wildcardRequirements, err := readableRequirements(optionalLabelRequirements)
+						readable, err := readableRequirements(optionalLabelRequirements)
 						if err != nil {
 							cancelFn()
 							return nil, err
 						}
-						wrapper = forwardingregistry.WithLabelSelector(func(ctx context.Context) labels.Requirements {
-							if cluster := genericapirequest.ClusterFrom(ctx); cluster == nil || !cluster.Wildcard {
-								return optionalLabelRequirements
-							}
-							if info, ok := genericapirequest.RequestInfoFrom(ctx); ok && info.Verb == "watch" {
-								return wildcardRequirements.watch
-							}
-							return wildcardRequirements.list
-						})
+						wrapper = &forwardingregistry.StorageWrappers{forwardingregistry.WithLabelSelector(readable.forRequest), claimed}
 					}
 
 					storageBuilder := provideDelegatingRestStorage(ctx, impersonatedDynamicClientGetter, identityHash, wrapper)
@@ -258,16 +262,30 @@ func BuildVirtualWorkspace(
 	}, nil
 }
 
-type wildcardRequirements struct {
-	list, watch labels.Requirements
+type readRequirements struct {
+	claimed, list, watch labels.Requirements
+}
+
+// forRequest returns the requirements for the verb of the request in ctx.
+func (r *readRequirements) forRequest(ctx context.Context) labels.Requirements {
+	info, ok := genericapirequest.RequestInfoFrom(ctx)
+	switch {
+	case ok && info.Verb == "watch":
+		return r.watch
+	case ok && info.Verb == "list", isWildcard(ctx):
+		return r.list
+	default:
+		return r.claimed
+	}
 }
 
 // readableRequirements returns the claim label requirements narrowed to objects which may be listed or watched.
-// The authorizer checks the verbs of a claim in the workspace of the request, which wildcard requests do not name.
-func readableRequirements(claimed labels.Requirements) (*wildcardRequirements, error) {
-	result := &wildcardRequirements{
-		list:  slices.Clone(claimed),
-		watch: slices.Clone(claimed),
+// The authorizer does not know the objects of a request, nor the workspaces of a wildcard request.
+func readableRequirements(claimed labels.Requirements) (*readRequirements, error) {
+	result := &readRequirements{
+		claimed: claimed,
+		list:    slices.Clone(claimed),
+		watch:   slices.Clone(claimed),
 	}
 	for _, requirement := range claimed {
 		noList, err := labels.NewRequirement(permissionclaims.ToNoListLabelKey(requirement.Key()), selection.DoesNotExist, nil)
