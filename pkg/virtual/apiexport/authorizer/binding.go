@@ -108,7 +108,7 @@ func (a *boundAPIAuthorizer) Authorize(ctx context.Context, attr authorizer.Attr
 
 	// check if the request is for a bound resource or an accepted permission claim with correct verbs.
 	// The storage and the admission restrict the request to the objects the claims select.
-	if len(authorization.APIExportSelectors(apiExport, apiBindings, attr)) > 0 {
+	if len(authorization.APIExportSelectors(apiExport, apiBindings, attr, "")) > 0 {
 		return a.delegate.Authorize(ctx, attr)
 	}
 

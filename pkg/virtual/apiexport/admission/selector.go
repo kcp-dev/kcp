@@ -37,6 +37,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
 )
 
 type selectorAdmission struct {
@@ -109,7 +110,7 @@ func (s *selectorAdmission) selectors(ctx context.Context, a kubeadmission.Attri
 		Resource:        a.GetResource().Resource,
 		Subresource:     a.GetSubresource(),
 		ResourceRequest: true,
-	}), true, nil
+	}, apireconciler.IdentityHashFrom(ctx)), true, nil
 }
 
 // requestVerb returns the verb a permission claim must grant for the request.

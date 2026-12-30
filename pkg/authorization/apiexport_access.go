@@ -65,14 +65,14 @@ func APIBindingsForExport(bindings []*apisv1alpha2.APIBinding, exportCluster, ex
 // Every selector comes from a single permission claim that also grants the verb,
 // so an object is provided if any of them selects it.
 // The request is not provided at all if there is none.
-func APIExportSelectors(export *apisv1alpha2.APIExport, bindings []*apisv1alpha2.APIBinding, attr authorizer.Attributes) []apisv1alpha2.PermissionClaimSelector {
+func APIExportSelectors(export *apisv1alpha2.APIExport, bindings []*apisv1alpha2.APIBinding, attr authorizer.Attributes, identityHash string) []apisv1alpha2.PermissionClaimSelector {
 	verbClaimed := func(claimed sets.Set[string]) bool {
 		return claimed.HasAny(attr.GetVerb(), WildcardVerb)
 	}
 
 	selectors := make([]apisv1alpha2.PermissionClaimSelector, 0, len(bindings))
 	for _, binding := range bindings {
-		selectors = append(selectors, providedSelectors(export, binding, attr, verbClaimed)...)
+		selectors = append(selectors, providedSelectors(export, binding, attr, identityHash, verbClaimed)...)
 	}
 	return selectors
 }
@@ -83,16 +83,17 @@ func APIExportSelectors(export *apisv1alpha2.APIExport, bindings []*apisv1alpha2
 // Every verb is provided on a bound resource.
 // verbClaimed decides whether the verbs a permission claim allows cover the request.
 func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, verbClaimed func(claimed sets.Set[string]) bool) bool {
-	return len(providedSelectors(export, binding, attr, verbClaimed)) > 0
+	return len(providedSelectors(export, binding, attr, "", verbClaimed)) > 0
 }
 
 // providedSelectors returns the selectors of the objects APIExportProvides reports on.
 // A claim for a subresource only applies to the objects that the claim for its
 // parent resource selects, in the same APIBinding and for the same identity.
-func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, verbClaimed func(claimed sets.Set[string]) bool) []apisv1alpha2.PermissionClaimSelector {
+func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, identityHash string, verbClaimed func(claimed sets.Set[string]) bool) []apisv1alpha2.PermissionClaimSelector {
 	// check if request is for a bound resource.
 	for _, resource := range binding.Status.BoundResources {
-		if resource.Group == attr.GetAPIGroup() && resource.Resource == attr.GetResource() {
+		if resource.Group == attr.GetAPIGroup() && resource.Resource == attr.GetResource() &&
+			(identityHash == "" || resource.Schema.IdentityHash == identityHash) {
 			return []apisv1alpha2.PermissionClaimSelector{{MatchAll: true}}
 		}
 	}
@@ -115,6 +116,11 @@ func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 		}
 
 		if permissionClaim.Group != normalizedGR.Group {
+			continue
+		}
+
+		if identityHash != "" && permissionClaim.IdentityHash != identityHash {
+			// the claim grants objects stored with another identity
 			continue
 		}
 

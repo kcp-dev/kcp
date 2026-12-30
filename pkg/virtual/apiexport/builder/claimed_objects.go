@@ -41,6 +41,7 @@ import (
 
 	"github.com/kcp-dev/kcp/pkg/authorization"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
 )
 
 // claimedObjects is a storage wrapper restricting requests to a logical cluster to the objects selected by a permission claim that also grants the verb.
@@ -172,7 +173,7 @@ func (c *claimedObjects) selectors(ctx context.Context, resource schema.GroupRes
 		attr.Subresource = info.Subresource
 	}
 
-	claimed := authorization.APIExportSelectors(export, authorization.APIBindingsForExport(bindings, exportCluster.String(), exportName), attr)
+	claimed := authorization.APIExportSelectors(export, authorization.APIBindingsForExport(bindings, exportCluster.String(), exportName), attr, apireconciler.IdentityHashFrom(ctx))
 	selectors := make([]labels.Selector, 0, len(claimed))
 	for _, selector := range claimed {
 		selectors = append(selectors, permissionclaim.AsSelector(selector))

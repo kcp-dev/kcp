@@ -147,6 +147,7 @@ func TestAPIExportSelectors(t *testing.T) {
 
 	cases := map[string]struct {
 		verb, resource, subresource string
+		identity                    string
 		expected                    []apisv1alpha2.PermissionClaimSelector
 	}{
 		"verb of the claim on all objects": {
@@ -180,6 +181,23 @@ func TestAPIExportSelectors(t *testing.T) {
 			resource:    "cowboys",
 			subresource: "status",
 		},
+		"claim for the identity the request is stored with": {
+			verb:     "get",
+			resource: "cowboys",
+			identity: "a",
+			expected: []apisv1alpha2.PermissionClaimSelector{matchAll},
+		},
+		// Locks in that a request dispatched to the storage of one identity is not granted by the claim for another.
+		"claim for another identity than the request is stored with": {
+			verb:     "get",
+			resource: "cowboys",
+			identity: "b",
+		},
+		"resource bound with another identity than the request is stored with": {
+			verb:     "get",
+			resource: "widgets",
+			identity: "b",
+		},
 		"verb the export does not claim": {
 			verb:     "list",
 			resource: "secrets",
@@ -203,8 +221,8 @@ func TestAPIExportSelectors(t *testing.T) {
 			reversed := slices.Clone(bindings)
 			slices.Reverse(reversed)
 
-			require.ElementsMatch(t, cas.expected, APIExportSelectors(export, bindings, attr))
-			require.ElementsMatch(t, cas.expected, APIExportSelectors(export, reversed, attr), "the order of the bindings must not matter")
+			require.ElementsMatch(t, cas.expected, APIExportSelectors(export, bindings, attr, cas.identity))
+			require.ElementsMatch(t, cas.expected, APIExportSelectors(export, reversed, attr, cas.identity), "the order of the bindings must not matter")
 		})
 	}
 }
