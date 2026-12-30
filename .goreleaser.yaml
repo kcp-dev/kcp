@@ -199,6 +199,7 @@ release:
   mode: keep-existing
   extra_files:
     - glob: ./config/crds/crds.yaml
+    - glob: "{{ .Env.RUNNER_TEMP }}/kcp-{{ .Version }}-release-notes.json"
 
 krews:
 - name: kcp
