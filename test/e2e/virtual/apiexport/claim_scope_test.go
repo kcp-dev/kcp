@@ -238,4 +238,61 @@ func TestPermissionClaimIdentities(t *testing.T) {
 		_, err = vwCowboys.Update(t.Context(), read, metav1.UpdateOptions{}, "status")
 		require.True(t, apierrors.IsForbidden(err), "claim for the status of identity b must not grant writes to identity a: %v", err)
 	})
+
+	t.Run("claim changed to another identity", func(t *testing.T) {
+		t.Parallel()
+
+		claimerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+		consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+		consumerCowboys := dynamicClusterClient.Cluster(consumerPath).Resource(cowboys).Namespace("default")
+		exports := kcpClusterClient.Cluster(claimerPath).ApisV1alpha2().APIExports()
+		bindings := kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings()
+
+		claimA, claimB := claimFor("cowboys", "a", "get", "create"), claimFor("cowboys", "b", "get", "create")
+		configMaps := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"}, Verbs: []string{"list"}}
+		_, err := exports.Create(t.Context(), &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: "claimer"},
+			Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claimA}},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		bindClaims(t, kcpClusterClient, consumerPath, providerPath, "a", "a")
+		bindClaims(t, kcpClusterClient, consumerPath, claimerPath, "claimer", "claimer", accepted(claimA))
+		vwCowboys := vwCowboysClient(t, cfg, kcpClusterClient, consumerWorkspace, claimerPath, "claimer", cowboys)
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := vwCowboys.Create(t.Context(), cowboy("granted"), metav1.CreateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+		t.Logf("The claim changes to identity b, a new claim shows when the virtual workspace caught up")
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			export, err := exports.Get(t.Context(), "claimer", metav1.GetOptions{})
+			require.NoError(t, err)
+			export.Spec.PermissionClaims = []apisv1alpha2.PermissionClaim{claimB, configMaps}
+			_, err = exports.Update(t.Context(), export, metav1.UpdateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			binding, err := bindings.Get(t.Context(), "claimer", metav1.GetOptions{})
+			require.NoError(t, err)
+			binding.Spec.PermissionClaims = nil
+			for _, claim := range []apisv1alpha2.PermissionClaim{claimB, configMaps} {
+				binding.Spec.PermissionClaims = append(binding.Spec.PermissionClaims, apisv1alpha2.AcceptablePermissionClaim{
+					ScopedPermissionClaim: accepted(claim),
+					State:                 apisv1alpha2.ClaimAccepted,
+				})
+			}
+			_, err = bindings.Update(t.Context(), binding, metav1.UpdateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		vwConfigMaps := vwCowboysClient(t, cfg, kcpClusterClient, consumerWorkspace, claimerPath, "claimer", corev1.SchemeGroupVersion.WithResource("configmaps"))
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := vwConfigMaps.List(t.Context(), metav1.ListOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+		_, err = vwCowboys.Create(t.Context(), cowboy("leaked"), metav1.CreateOptions{})
+		require.Error(t, err, "identity b is not bound in the consumer")
+		_, err = consumerCowboys.Get(t.Context(), "leaked", metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "claim for identity b must not write to identity a: %v", err)
+	})
 }
