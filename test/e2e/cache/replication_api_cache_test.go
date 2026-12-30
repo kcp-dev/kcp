@@ -20,8 +20,6 @@ import (
 	"context"
 	"embed"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -37,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery/cached/memory"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 
 	kcpapiextensionsv1client "github.com/kcp-dev/client-go/apiextensions/client/typed/apiextensions/v1"
@@ -178,7 +175,7 @@ func TestReplicationWithWildcardListing(t *testing.T) {
 	extensionsClusterClient, err := kcpapiextensionsv1client.NewForConfig(cfg)
 	require.NoError(t, err, "error creating apiextensions cluster client")
 
-	cacheClientCfg := createCacheClientConfigForEnvironment(t, server.RootShardSystemMasterBaseConfig(t))
+	cacheClientCfg := cache2e.CreateCacheClientConfigForEnvironment(t, server.RootShardSystemMasterBaseConfig(t))
 	cacheClientRT := cache2e.ClientRoundTrippersFor(cacheClientCfg)
 	cacheDynClient, err := kcpdynamic.NewForConfig(cacheClientRT)
 	require.NoError(t, err, "failed to construct cache dynamic client")
@@ -368,29 +365,4 @@ func yamlMarshal(t *testing.T, obj interface{}) string {
 	data, err := yaml.Marshal(obj)
 	require.NoError(t, err)
 	return string(data)
-}
-
-// TODO(gman0): taken from kcp/test/e2e/reconciler/cache/replication_test.go . Consolidate this. Additionally, this doesn't support an external shared cache.
-// createCacheClientConfigForEnvironment is a helper function
-// for creating a rest config for the cache server depending on
-// the underlying test environment.
-func createCacheClientConfigForEnvironment(t *testing.T, kcpRootShardConfig *rest.Config) *rest.Config {
-	// TODO: in the future we might associate a shard instance with a cache server
-	// via some field on Shard resources, in that case we could read the value of
-	// that field for creating a rest config.
-	t.Helper()
-	cacheServerKubeConfigPath := filepath.Join(filepath.Dir(kcptesting.KubeconfigPath()), "..", ".kcp-cache", "cache.kubeconfig")
-	if _, err := os.Stat(cacheServerKubeConfigPath); err != nil {
-		// No standalone cache server (single shard with embedded cache) —
-		// use the loopback bearer token which the embedded cache already
-		// trusts.
-		return kcpRootShardConfig
-	}
-
-	// multi-shard env created by the sharded-test-server
-	cacheServerKubeConfig, err := kcptestinghelpers.LoadKubeConfig(cacheServerKubeConfigPath, "cache")
-	require.NoError(t, err)
-	cacheServerRestConfig, err := cacheServerKubeConfig.ClientConfig()
-	require.NoError(t, err)
-	return cacheServerRestConfig
 }
