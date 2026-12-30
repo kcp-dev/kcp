@@ -183,7 +183,7 @@ func TestVersionDiscoveryListsServedSubResources(t *testing.T) {
 		delegate: http.NotFoundHandler(),
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1", http.NoBody)
 	req.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
@@ -220,7 +220,7 @@ func TestServeSubResourceConnecter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			req := httptest.NewRequest(tc.method, "/api/v1/namespaces/default/serviceaccounts/sa/exec", nil)
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, "/api/v1/namespaces/default/serviceaccounts/sa/exec", http.NoBody)
 			w := httptest.NewRecorder()
 			served := (&resourceHandler{}).serveSubResource(w, req, &apirequest.RequestInfo{
 				APIVersion:  "v1",
