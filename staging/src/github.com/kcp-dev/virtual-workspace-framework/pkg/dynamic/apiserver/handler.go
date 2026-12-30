@@ -152,6 +152,9 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.delegate.ServeHTTP(w, req)
 		return
 	}
+	if contexter, ok := apiDef.(apidefinition.RequestContexter); ok {
+		req = req.WithContext(contexter.WithRequestContext(ctx))
+	}
 
 	apiResourceSchema := apiDef.GetAPIResourceSchema()
 	var apiResourceVersion *apisv1alpha1.APIResourceVersion

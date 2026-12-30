@@ -52,6 +52,13 @@ type APIDefinition interface {
 	TearDown()
 }
 
+// RequestContexter is an optional interface of an APIDefinition.
+// The context it returns is the one admission and storage serve the request with,
+// so values of the definition a request was dispatched to stay fixed for the request.
+type RequestContexter interface {
+	WithRequestContext(ctx context.Context) context.Context
+}
+
 // APIDefinitionSet contains the APIDefinition objects for the APIs of an API domain.
 type APIDefinitionSet map[schema.GroupVersionResource]APIDefinition
 
