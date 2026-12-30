@@ -317,6 +317,26 @@ type apiResourceSchemaApiDefinition struct {
 	fallbackAPIBinding bool
 }
 
+// WithRequestContext implements apidefinition.RequestContexter.
+func (d apiResourceSchemaApiDefinition) WithRequestContext(ctx context.Context) context.Context {
+	return WithIdentityHash(ctx, d.IdentityHash)
+}
+
+type identityHashKey struct{}
+
+// WithIdentityHash adds the identity the request is forwarded with to the context.
+func WithIdentityHash(ctx context.Context, identityHash string) context.Context {
+	return context.WithValue(ctx, identityHashKey{}, identityHash)
+}
+
+// IdentityHashFrom returns the identity the request is forwarded with.
+// It is empty for reserved APIs.
+// It is empty before the request was dispatched to an API.
+func IdentityHashFrom(ctx context.Context) string {
+	identityHash, _ := ctx.Value(identityHashKey{}).(string)
+	return identityHash
+}
+
 func gvrString(gvr schema.GroupVersionResource) string {
 	group := gvr.Group
 	if group == "" {
