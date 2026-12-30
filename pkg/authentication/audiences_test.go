@@ -46,6 +46,9 @@ func TestBuildAuthenticatorAudiences(t *testing.T) {
 	mock, err := mockoidc.RunTLS(&tls.Config{Certificates: certServer.TLS.Certificates})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mock.Shutdown() })
+	// KeyID caches its result without locking, and the subtests sign in parallel.
+	_, err = mock.Keypair.KeyID()
+	require.NoError(t, err)
 
 	wac := &tenancyv1alpha1.WorkspaceAuthenticationConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "test"},
