@@ -157,6 +157,8 @@ func dummyTokenForIssuer(issuer string) string {
 // wrapWithSecurityFilters wraps an authenticator with security filters
 // that prevent workspace-local auth from escalating to system-level access.
 func wrapWithSecurityFilters(authn authenticator.Request) authenticator.Request {
+	// Must run first, the filters below expect well-formed values.
+	authn = RejectUntrimmedIdentity(authn)
 	authn = ForbidSystemUsernames(authn)
 	groupFiltered := &GroupFilter{
 		Authenticator:     authn,
