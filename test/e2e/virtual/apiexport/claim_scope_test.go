@@ -298,6 +298,147 @@ func TestServiceAccountTokenClaimReplacedAccount(t *testing.T) {
 	require.NoError(t, createToken("eligible"), "tokens of other selected ServiceAccounts are still minted")
 }
 
+func TestClaimedObjectReplacedWhileRequestPending(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+	kcpClusterClient, err := kcpclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
+	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerConfigMaps := kubeClusterClient.Cluster(consumerPath).CoreV1().ConfigMaps("default")
+
+	selected := map[string]string{"claimed": "yes"}
+	claim := apisv1alpha2.PermissionClaim{
+		GroupResource: apisv1alpha2.GroupResource{
+			Resource: "configmaps",
+		},
+		Verbs: []string{"get", "update", "delete"},
+	}
+	_, err = kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Create(t.Context(), &apisv1alpha2.APIExport{
+		ObjectMeta: metav1.ObjectMeta{Name: "configmaps"},
+		Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claim}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	bindClaims(t, kcpClusterClient, consumerPath, providerPath, "configmaps", "configmaps", apisv1alpha2.ScopedPermissionClaim{
+		PermissionClaim: claim,
+		Selector:        apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: selected}},
+	})
+	for _, name := range []string{"updated", "deleted"} {
+		_, err := consumerConfigMaps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: selected}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+
+	t.Logf("A webhook in the consumer holds a request back once the virtual workspace forwarded it")
+	type gate struct {
+		name           string
+		held, released chan struct{}
+	}
+	var hold atomic.Pointer[gate]
+	scheme := runtime.NewScheme()
+	require.NoError(t, admissionv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	webhook := webhookserver.AdmissionWebhookServer{
+		ResponseFn: func(_ runtime.Object, review *admissionv1.AdmissionReview) (*admissionv1.AdmissionResponse, error) {
+			if g := hold.Load(); g != nil && review.Request.Name == g.name && hold.CompareAndSwap(g, nil) {
+				close(g.held)
+				<-g.released
+			}
+			return &admissionv1.AdmissionResponse{Allowed: true}, nil
+		},
+		ObjectGVK:    corev1.SchemeGroupVersion.WithKind("ConfigMap"),
+		Deserializer: serializer.NewCodecFactory(scheme).UniversalDeserializer(),
+	}
+	port, err := kcptestingserver.GetFreePort(t)
+	require.NoError(t, err)
+	certDir := filepath.Dir(server.KubeconfigPath())
+	webhook.StartTLS(t, filepath.Join(certDir, "apiserver.crt"), filepath.Join(certDir, "apiserver.key"), cfg.Host, port)
+	webhookURL := webhook.GetURL()
+	_, err = kubeClusterClient.Cluster(consumerPath).AdmissionregistrationV1().ValidatingWebhookConfigurations().Create(t.Context(), &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "hold-configmaps"},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name: "hold-configmaps.kcp.io",
+			ClientConfig: admissionregistrationv1.WebhookClientConfig{
+				URL:      &webhookURL,
+				CABundle: cfg.CAData,
+			},
+			Rules: []admissionregistrationv1.RuleWithOperations{{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update, admissionregistrationv1.Delete},
+				Rule: admissionregistrationv1.Rule{
+					APIGroups:   []string{""},
+					APIVersions: []string{"v1"},
+					Resources:   []string{"configmaps"},
+				},
+			}},
+			ObjectSelector:          &metav1.LabelSelector{MatchLabels: selected},
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			TimeoutSeconds:          ptr.To[int32](30),
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	vwCfg := rest.CopyConfig(cfg)
+	vwCfg.Host = vwURL(t, kcpClusterClient, cfg, providerPath, "configmaps", consumerWorkspace, consumerPath)
+	vwClient, err := kcpkubernetesclientset.NewForConfig(vwCfg)
+	require.NoError(t, err)
+	vwConfigMaps := vwClient.Cluster(logicalcluster.Name(consumerWorkspace.Spec.Cluster).Path()).CoreV1().ConfigMaps("default")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		// an update the webhook sees shows that both the virtual workspace and the webhook are in place
+		_, err := vwConfigMaps.Update(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "updated", Labels: selected}}, metav1.UpdateOptions{})
+		return err == nil && webhook.Calls() > 0, fmt.Sprintf("webhook calls: %d, error: %v", webhook.Calls(), err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+	// replacedDuring returns the result of request after the consumer replaced the object
+	// with one the claim does not select, while the request was pending in the consumer.
+	replacedDuring := func(name string, request func() error) error {
+		g := &gate{name: name, held: make(chan struct{}), released: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(g.released) })
+		t.Cleanup(release)
+		hold.Store(g)
+
+		result := make(chan error, 1)
+		go func() { result <- request() }()
+		select {
+		case <-g.held:
+		case err := <-result:
+			require.FailNow(t, "the request was not held back", "error: %v", err)
+		case <-time.After(wait.ForeverTestTimeout):
+			require.FailNow(t, "the request did not reach the consumer")
+		}
+
+		require.NoError(t, consumerConfigMaps.Delete(t.Context(), name, metav1.DeleteOptions{}))
+		_, err := consumerConfigMaps.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: map[string]string{"replacement": "yes"}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		release()
+		return <-result
+	}
+
+	t.Logf("An update without resource version is pending while the object is replaced")
+	err = replacedDuring("updated", func() error {
+		_, err := vwConfigMaps.Update(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "updated", Labels: selected}, Data: map[string]string{"provider": "yes"}}, metav1.UpdateOptions{})
+		return err
+	})
+	require.True(t, apierrors.IsConflict(err), "the object that took the name must not be updated: %v", err)
+	replacement, err := consumerConfigMaps.Get(t.Context(), "updated", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"replacement": "yes"}, replacement.Data, "the object that took the name must not be updated")
+
+	t.Logf("A delete is pending while the object is replaced")
+	err = replacedDuring("deleted", func() error {
+		return vwConfigMaps.Delete(t.Context(), "deleted", metav1.DeleteOptions{})
+	})
+	require.True(t, apierrors.IsConflict(err), "the object that took the name must not be deleted: %v", err)
+	_, err = consumerConfigMaps.Get(t.Context(), "deleted", metav1.GetOptions{})
+	require.NoError(t, err, "the object that took the name must not be deleted")
+}
+
 // TestMaximalPermissionPolicyClaimChangedIdentity validates that the maximal permission policy of an identity
 // keeps deciding who lists its objects while the virtual workspace still serves a claim the APIExport changed away from.
 func TestMaximalPermissionPolicyClaimChangedIdentity(t *testing.T) {
