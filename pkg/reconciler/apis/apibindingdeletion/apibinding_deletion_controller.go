@@ -54,6 +54,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/informer"
 	"github.com/kcp-dev/kcp/pkg/logging"
+	"github.com/kcp-dev/kcp/pkg/permissionclaim"
 	"github.com/kcp-dev/kcp/pkg/reconciler/committer"
 	"github.com/kcp-dev/kcp/pkg/reconciler/core/logicalclusterdeletion/deletion"
 )
@@ -79,7 +80,7 @@ const (
 
 	// PermissionClaimLabelsRemainReason is the reason for condition BindingResourceDeleteSuccess that the
 	// permission claim labels of this APIBinding have not been withdrawn from the claimed resources yet.
-	PermissionClaimLabelsRemainReason = "PermissionClaimLabelsRemain"
+	PermissionClaimLabelsRemainReason = permissionclaim.LabelsRemainReason
 
 	// WaitingForSuccessorReason is the reason for condition BindingResourceDeleteSuccess that instances of some
 	// bound resources are intentionally kept per deletionPolicy=WaitForSuccessor, holding the finalizer until a
@@ -313,9 +314,10 @@ func (c *Controller) process(ctx context.Context, key string) error {
 	}
 
 	// The permissionclaimlabel controller withdraws the claim labels of a deleting APIBinding from
-	// the claimed resources and clears status.appliedPermissionClaims once that is done. Hold the
-	// finalizer until then: the labels are the only thing scoping wildcard access to claimed
-	// resources in the APIExport virtual workspace, so they must not outlive the binding.
+	// the claimed resources once the condition below tells it that all CRs are gone, and clears
+	// status.appliedPermissionClaims when that is done. Hold the finalizer until then: the labels
+	// are the only thing scoping wildcard access to claimed resources in the APIExport virtual
+	// workspace, so they must not outlive the binding.
 	if remaining := len(apibindingCopy.Status.AppliedPermissionClaims); remaining > 0 {
 		conditions.MarkFalse(
 			apibindingCopy,

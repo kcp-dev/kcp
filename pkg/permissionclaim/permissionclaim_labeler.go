@@ -112,12 +112,11 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 	allowedVerbs := map[string]sets.Set[string]{}
 
 	for _, binding := range bindings {
-		if !binding.DeletionTimestamp.IsZero() {
-			// A deleting APIBinding no longer grants access to claimed
-			// resources. Dropping its labels here (on any write, and on the
-			// relabel pass the permissionclaimlabel controller triggers during
-			// deletion) is what revokes wildcard access in the APIExport
-			// virtual workspace, which is scoped by these labels only.
+		if Withdrawn(binding) {
+			// Dropping its labels here (on any write, and on the relabel pass
+			// the permissionclaimlabel controller triggers during deletion) is
+			// what revokes wildcard access in the APIExport virtual workspace,
+			// which is scoped by these labels only.
 			continue
 		}
 		logger := logging.WithObject(logger, binding)
@@ -133,6 +132,10 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 
 		for _, claim := range binding.Spec.PermissionClaims {
 			if claim.State != apisv1alpha2.ClaimAccepted || claim.Group != normalizedGR.Group || claim.Resource != normalizedGR.Resource {
+				continue
+			}
+
+			if !binding.DeletionTimestamp.IsZero() && !grantedDuringDeletion(binding, claim.PermissionClaim) {
 				continue
 			}
 

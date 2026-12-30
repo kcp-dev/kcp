@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -30,9 +31,10 @@ import (
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
+	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
 )
 
-func TestLabelsForIgnoresDeletingAPIBinding(t *testing.T) {
+func TestLabeler_LabelsFor_deletingAPIBinding(t *testing.T) {
 	t.Parallel()
 
 	secrets := schema.GroupResource{Group: "", Resource: "secrets"}
@@ -47,7 +49,7 @@ func TestLabelsForIgnoresDeletingAPIBinding(t *testing.T) {
 		},
 		Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claim}},
 	}
-	newBinding := func(deleting bool) *apisv1alpha2.APIBinding {
+	newBinding := func(deleting, applied bool, condition *conditionsv1alpha1.Condition) *apisv1alpha2.APIBinding {
 		b := &apisv1alpha2.APIBinding{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        "stealer",
@@ -69,22 +71,62 @@ func TestLabelsForIgnoresDeletingAPIBinding(t *testing.T) {
 			b.DeletionTimestamp = &now
 			b.Finalizers = []string{"apis.kcp.io/apibinding-finalizer"}
 		}
+		if applied {
+			b.Status.AppliedPermissionClaims = []apisv1alpha2.ScopedPermissionClaim{b.Spec.PermissionClaims[0].ScopedPermissionClaim}
+		}
+		if condition != nil {
+			b.Status.Conditions = conditionsv1alpha1.Conditions{*condition}
+		}
 		return b
 	}
 
 	expectedKey, expectedValue, err := permissionclaims.ToLabelKeyAndValue(logicalcluster.From(export), export.Name, claim)
 	require.NoError(t, err)
 
+	resourcesDeleted := func(status corev1.ConditionStatus, reason string) *conditionsv1alpha1.Condition {
+		return &conditionsv1alpha1.Condition{Type: apisv1alpha2.BindingResourceDeleteSuccess, Status: status, Reason: reason}
+	}
+	labeled := map[string]string{expectedKey: expectedValue}
+
 	for name, tc := range map[string]struct {
-		deleting bool
-		want     map[string]string
+		deleting, applied bool
+		condition         *conditionsv1alpha1.Condition
+		want              map[string]string
 	}{
-		"live binding labels the claimed resource": {deleting: false, want: map[string]string{expectedKey: expectedValue}},
-		"deleting binding grants nothing anymore":  {deleting: true, want: map[string]string{}},
+		"live binding labels the claimed resource": {
+			want: labeled,
+		},
+		"deleting binding keeps its applied claims at first": {
+			deleting: true,
+			applied:  true,
+			want:     labeled,
+		},
+		"deleting binding keeps its applied claims for the finalizers": {
+			deleting:  true,
+			applied:   true,
+			condition: resourcesDeleted(corev1.ConditionFalse, "SomeFinalizersRemain"),
+			want:      labeled,
+		},
+		"deleting binding gets no new claims": {
+			deleting: true,
+			want:     map[string]string{},
+		},
+		"claims are withdrawn once the bound resources are gone": {
+			deleting:  true,
+			applied:   true,
+			condition: resourcesDeleted(corev1.ConditionFalse, LabelsRemainReason),
+			want:      map[string]string{},
+		},
+		"claims stay withdrawn when the deletion is done": {
+			deleting:  true,
+			applied:   true,
+			condition: resourcesDeleted(corev1.ConditionTrue, ""),
+			want:      map[string]string{},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			binding := newBinding(tc.deleting)
+			binding := newBinding(tc.deleting, tc.applied, tc.condition)
 			l := &Labeler{
 				listAPIBindingsAcceptingClaimedGroupResource: func(logicalcluster.Name, schema.GroupResource) ([]*apisv1alpha2.APIBinding, error) {
 					return []*apisv1alpha2.APIBinding{binding}, nil
