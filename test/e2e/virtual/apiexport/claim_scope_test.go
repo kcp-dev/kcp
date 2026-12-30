@@ -18,7 +18,11 @@ package apiexport
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptrace"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,6 +297,109 @@ func TestPermissionClaimIdentities(t *testing.T) {
 		_, err = vwCowboys.Create(t.Context(), cowboy("leaked"), metav1.CreateOptions{})
 		require.Error(t, err, "identity b is not bound in the consumer")
 		_, err = consumerCowboys.Get(t.Context(), "leaked", metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "claim for identity b must not write to identity a: %v", err)
+	})
+
+	// Validate that a create dispatched to the storage of identity a is not granted by the claim for identity b the export changes to while the request body is pending.
+	t.Run("claim changed to another identity while a create is pending", func(t *testing.T) {
+		t.Parallel()
+
+		claimerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+		consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+		consumerCowboys := dynamicClusterClient.Cluster(consumerPath).Resource(cowboys).Namespace("default")
+		exports := kcpClusterClient.Cluster(claimerPath).ApisV1alpha2().APIExports()
+		bindings := kcpClusterClient.Cluster(consumerPath).ApisV1alpha2().APIBindings()
+
+		claimA, claimB := claimFor("cowboys", "a", "get", "create"), claimFor("cowboys", "b", "get", "create")
+		configMaps := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "configmaps"}, Verbs: []string{"list"}}
+		scopedA := apisv1alpha2.ScopedPermissionClaim{
+			PermissionClaim: claimA,
+			Selector:        apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"scope": "a"}}},
+		}
+		_, err := exports.Create(t.Context(), &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: "claimer"},
+			Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claimA}},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		bindClaims(t, kcpClusterClient, consumerPath, providerPath, "a", "a")
+		bindClaims(t, kcpClusterClient, consumerPath, claimerPath, "claimer", "claimer", scopedA)
+		vwCowboys := vwCowboysClient(t, cfg, kcpClusterClient, consumerWorkspace, claimerPath, "claimer", cowboys)
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := vwCowboys.Create(t.Context(), cowboy("granted"), metav1.CreateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+		t.Logf("A create is dispatched to identity a, its body is held back")
+		vwCfg := rest.CopyConfig(cfg)
+		vwCfg.Host = vwURL(t, kcpClusterClient, cfg, claimerPath, "claimer", consumerWorkspace, consumerPath)
+		httpClient, err := rest.HTTPClientFor(vwCfg)
+		require.NoError(t, err)
+		pending := cowboy("pending")
+		pending.SetLabels(map[string]string{"scope": "b"})
+		payload, err := pending.MarshalJSON()
+		require.NoError(t, err)
+		body, bodyWriter := io.Pipe()
+		t.Cleanup(func() { _ = bodyWriter.Close() })
+		// the server asks for the body once the request reached the storage of the API
+		dispatched := make(chan struct{})
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: sync.OnceFunc(func() { close(dispatched) })})
+		url := fmt.Sprintf("%s/clusters/%s/apis/wildwest.dev/v1alpha1/namespaces/default/cowboys", vwCfg.Host, consumerWorkspace.Spec.Cluster)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Expect", "100-continue")
+		var (
+			resp    *http.Response
+			respErr error
+		)
+		answered := make(chan struct{})
+		go func() {
+			defer close(answered)
+			resp, respErr = httpClient.Do(req) //nolint:bodyclose // the body is being closed.
+		}()
+		select {
+		case <-dispatched:
+		case <-answered:
+			require.FailNow(t, "the create was answered without its body", "error: %v", respErr)
+		case <-time.After(wait.ForeverTestTimeout):
+			require.FailNow(t, "the create was not dispatched")
+		}
+
+		t.Logf("The claim changes to identity b, granted for all objects, a new claim shows when the virtual workspace caught up")
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			export, err := exports.Get(t.Context(), "claimer", metav1.GetOptions{})
+			require.NoError(t, err)
+			export.Spec.PermissionClaims = []apisv1alpha2.PermissionClaim{claimB, configMaps}
+			_, err = exports.Update(t.Context(), export, metav1.UpdateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			binding, err := bindings.Get(t.Context(), "claimer", metav1.GetOptions{})
+			require.NoError(t, err)
+			binding.Spec.PermissionClaims = nil
+			for _, claim := range []apisv1alpha2.ScopedPermissionClaim{scopedA, accepted(claimB), accepted(configMaps)} {
+				binding.Spec.PermissionClaims = append(binding.Spec.PermissionClaims, apisv1alpha2.AcceptablePermissionClaim{
+					ScopedPermissionClaim: claim,
+					State:                 apisv1alpha2.ClaimAccepted,
+				})
+			}
+			_, err = bindings.Update(t.Context(), binding, metav1.UpdateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		vwConfigMaps := vwCowboysClient(t, cfg, kcpClusterClient, consumerWorkspace, claimerPath, "claimer", corev1.SchemeGroupVersion.WithResource("configmaps"))
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := vwConfigMaps.List(t.Context(), metav1.ListOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+		_, err = bodyWriter.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, bodyWriter.Close())
+		<-answered
+		require.NoError(t, respErr)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, "the claim for identity a does not select the object")
+		_, err = consumerCowboys.Get(t.Context(), "pending", metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err), "claim for identity b must not write to identity a: %v", err)
 	})
 }
