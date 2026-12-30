@@ -150,7 +150,7 @@ func (l *Labeler) LabelsFor(ctx context.Context, cluster logicalcluster.Name, gr
 				continue
 			}
 
-			if !binding.DeletionTimestamp.IsZero() && !grantedDuringDeletion(binding, claim.PermissionClaim) {
+			if !binding.DeletionTimestamp.IsZero() && !GrantedDuringDeletion(binding, claim.PermissionClaim) {
 				continue
 			}
 

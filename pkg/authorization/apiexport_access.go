@@ -98,6 +98,11 @@ func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 		}
 	}
 
+	// Another finalizer can retain the binding after its claims have been withdrawn.
+	if permissionclaim.Withdrawn(binding) {
+		return nil
+	}
+
 	// check if a resource claim for this resource has been accepted and has correct verbs.
 	// normalize the requested group/resource to handle the events.k8s.io ↔ core/v1 equivalence.
 	normalizedGR := permissionclaim.NormalizeEventGroupResource(schema.GroupResource{Group: attr.GetAPIGroup(), Resource: attr.GetResource()})
@@ -112,6 +117,10 @@ func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 	for _, permissionClaim := range binding.Spec.PermissionClaims {
 		if permissionClaim.State != apisv1alpha2.ClaimAccepted {
 			// if the claim is not accepted it cannot be used.
+			continue
+		}
+
+		if !binding.DeletionTimestamp.IsZero() && !permissionclaim.GrantedDuringDeletion(binding, permissionClaim.PermissionClaim) {
 			continue
 		}
 
@@ -159,6 +168,9 @@ func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 func parentClaim(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, claim apisv1alpha2.PermissionClaim, resource string) (apisv1alpha2.ScopedPermissionClaim, bool) {
 	claim.Resource = resource
 	for _, accepted := range binding.Spec.PermissionClaims {
+		if !binding.DeletionTimestamp.IsZero() && !permissionclaim.GrantedDuringDeletion(binding, accepted.PermissionClaim) {
+			continue
+		}
 		if accepted.State == apisv1alpha2.ClaimAccepted && accepted.EqualGRI(claim) &&
 			permissionclaim.AllowedVerbs(accepted.Verbs, permissionclaim.ExportedVerbs(export, claim)).Len() > 0 {
 			return accepted.ScopedPermissionClaim, true

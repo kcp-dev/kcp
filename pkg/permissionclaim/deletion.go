@@ -39,8 +39,8 @@ func Withdrawn(binding *apisv1alpha2.APIBinding) bool {
 		conditions.GetReason(binding, apisv1alpha2.BindingResourceDeleteSuccess) == LabelsRemainReason
 }
 
-// grantedDuringDeletion reports whether a deleting binding still grants claim.
-func grantedDuringDeletion(binding *apisv1alpha2.APIBinding, claim apisv1alpha2.PermissionClaim) bool {
+// GrantedDuringDeletion reports whether a deleting binding still grants claim.
+func GrantedDuringDeletion(binding *apisv1alpha2.APIBinding, claim apisv1alpha2.PermissionClaim) bool {
 	return slices.ContainsFunc(binding.Status.AppliedPermissionClaims, func(applied apisv1alpha2.ScopedPermissionClaim) bool {
 		return applied.EqualGRI(claim)
 	})

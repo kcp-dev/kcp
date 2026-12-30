@@ -22,10 +22,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
+	conditionsv1alpha1 "github.com/kcp-dev/sdk/apis/third_party/conditions/apis/conditions/v1alpha1"
+
+	"github.com/kcp-dev/kcp/pkg/permissionclaim"
 )
 
 func TestAPIBindingsForExport(t *testing.T) {
@@ -98,6 +103,135 @@ func TestAPIBindingsForExport(t *testing.T) {
 				found = append(found, binding.Name)
 			}
 			require.Equal(t, cas.expected, found)
+		})
+	}
+}
+
+func TestProvidedSelectors(t *testing.T) {
+	t.Parallel()
+
+	claim := apisv1alpha2.ScopedPermissionClaim{
+		PermissionClaim: apisv1alpha2.PermissionClaim{
+			GroupResource: apisv1alpha2.GroupResource{Resource: "secrets"},
+			Verbs:         []string{"create", "delete"},
+		},
+		Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true},
+	}
+
+	subresourceClaim := *claim.DeepCopy()
+	subresourceClaim.Resource = "secrets/status"
+
+	otherClaim := *claim.DeepCopy()
+	otherClaim.IdentityHash = "other"
+
+	export := &apisv1alpha2.APIExport{
+		Spec: apisv1alpha2.APIExportSpec{
+			PermissionClaims: []apisv1alpha2.PermissionClaim{claim.PermissionClaim, subresourceClaim.PermissionClaim},
+		},
+	}
+
+	now := metav1.Now()
+	cases := map[string]struct {
+		deletionTimestamp *metav1.Time
+		conditions        conditionsv1alpha1.Conditions
+		applied           []apisv1alpha2.ScopedPermissionClaim
+		subresource       string
+		want              bool
+	}{
+		"live binding grants accepted claims before they are applied": {
+			want: true,
+		},
+		"deleting binding keeps applied claims while cleanup starts": {
+			deletionTimestamp: &now,
+			applied:           []apisv1alpha2.ScopedPermissionClaim{claim},
+			want:              true,
+		},
+		"deleting binding keeps applied claims for resource finalizers": {
+			deletionTimestamp: &now,
+			conditions: conditionsv1alpha1.Conditions{{
+				Type:   apisv1alpha2.BindingResourceDeleteSuccess,
+				Status: corev1.ConditionFalse,
+				Reason: "SomeFinalizersRemain",
+			}},
+			applied: []apisv1alpha2.ScopedPermissionClaim{claim},
+			want:    true,
+		},
+		"deleting binding does not grant unapplied claims": {
+			deletionTimestamp: &now,
+		},
+		"applied claim for another identity does not grant access": {
+			deletionTimestamp: &now,
+			applied:           []apisv1alpha2.ScopedPermissionClaim{otherClaim},
+		},
+		// Withdrawn bindings held by another finalizer must not keep authorizing claimed writes.
+		"claims stop granting access when only claim labels remain": {
+			deletionTimestamp: &now,
+			conditions: conditionsv1alpha1.Conditions{{
+				Type:   apisv1alpha2.BindingResourceDeleteSuccess,
+				Status: corev1.ConditionFalse,
+				Reason: permissionclaim.LabelsRemainReason,
+			}},
+			applied: []apisv1alpha2.ScopedPermissionClaim{claim},
+		},
+		"claims stay withdrawn after cleanup completes despite stale applied status": {
+			deletionTimestamp: &now,
+			conditions: conditionsv1alpha1.Conditions{{
+				Type:   apisv1alpha2.BindingResourceDeleteSuccess,
+				Status: corev1.ConditionTrue,
+			}},
+			applied: []apisv1alpha2.ScopedPermissionClaim{claim},
+		},
+		"subresource access remains while both claims are applied": {
+			deletionTimestamp: &now,
+			applied:           []apisv1alpha2.ScopedPermissionClaim{claim, subresourceClaim},
+			subresource:       "status",
+			want:              true,
+		},
+		"subresource access requires an applied parent claim": {
+			deletionTimestamp: &now,
+			applied:           []apisv1alpha2.ScopedPermissionClaim{subresourceClaim},
+			subresource:       "status",
+		},
+		"subresource access requires an applied subresource claim": {
+			deletionTimestamp: &now,
+			applied:           []apisv1alpha2.ScopedPermissionClaim{claim},
+			subresource:       "status",
+		},
+	}
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			binding := &apisv1alpha2.APIBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					DeletionTimestamp: cas.deletionTimestamp,
+					Finalizers:        []string{"example.com/hold"},
+				},
+				Spec: apisv1alpha2.APIBindingSpec{
+					PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{
+						{ScopedPermissionClaim: claim, State: apisv1alpha2.ClaimAccepted},
+						{ScopedPermissionClaim: subresourceClaim, State: apisv1alpha2.ClaimAccepted},
+					},
+				},
+				Status: apisv1alpha2.APIBindingStatus{
+					AppliedPermissionClaims: cas.applied,
+					Conditions:              cas.conditions,
+				},
+			}
+			for _, verb := range []string{"create", "delete"} {
+				attr := authorizer.AttributesRecord{
+					Verb:            verb,
+					Resource:        "secrets",
+					Subresource:     cas.subresource,
+					ResourceRequest: true,
+				}
+				selectors := APIExportSelectors(export, []*apisv1alpha2.APIBinding{binding}, attr, "")
+				require.Equal(t, cas.want, len(selectors) > 0, "selectors granting %s must respect withdrawal", verb)
+				provided := APIExportProvides(export, binding, attr, func(verbs sets.Set[string]) bool {
+					return verbs.HasAny(verb, WildcardVerb)
+				})
+				require.Equal(t, cas.want, provided, "access to %s must respect withdrawal", verb)
+			}
 		})
 	}
 }
