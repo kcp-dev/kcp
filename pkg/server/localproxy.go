@@ -201,6 +201,7 @@ func WithLocalProxy(
 			headers := authheaders.Default()
 			proxy := httputil.NewSingleHostReverseProxy(u)
 			proxy.Transport = headers.RoundTripper(transport)
+			proxy.ModifyResponse = filters.RejectRedirects
 
 			mountCtx := request.WithUser(ctx, mountProxyUser(req, mountAuthenticator))
 			headers.Guard(proxy).ServeHTTP(w, req.WithContext(mountCtx))

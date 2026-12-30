@@ -27,6 +27,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
 	"github.com/kcp-dev/kcp/pkg/proxy/lookup"
+	"github.com/kcp-dev/kcp/pkg/server/filters"
 )
 
 func newTransport(clientCert, clientKeyFile, caFile string) (*http.Transport, error) {
@@ -67,5 +68,9 @@ func newShardReverseProxy() *httputil.ReverseProxy {
 		req.URL.Host = shardURL.Host
 		req.URL.Path = shardURL.Path
 	}
-	return &httputil.ReverseProxy{Director: director}
+	return &httputil.ReverseProxy{
+		Director: director,
+		// The URL is the one of the mount target for a mounted workspace.
+		ModifyResponse: filters.RejectRedirects,
+	}
 }
