@@ -41,12 +41,19 @@ type apiExportsContentAuthorizer struct {
 // If the SAR decision allows access, the given delegate authorizer is executed to proceed the authorizer chain,
 // else access is denied.
 func NewAPIExportsContentAuthorizer(delegate authorizer.Authorizer, kubeClusterClient kcpkubernetesclientset.ClusterInterface) authorizer.Authorizer {
-	return &apiExportsContentAuthorizer{
-		newDelegatedAuthorizer: func(clusterName string) (authorizer.Authorizer, error) {
-			return delegated.NewDelegatedAuthorizer(logicalcluster.Name(clusterName), kubeClusterClient, delegated.Options{})
+	return delegated.NewCachingAuthorizer(
+		kubeClusterClient,
+		func(ctx context.Context, cache delegated.Cache, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+			auth := &apiExportsContentAuthorizer{
+				newDelegatedAuthorizer: func(clusterName string) (authorizer.Authorizer, error) {
+					return cache.Get(logicalcluster.Name(clusterName))
+				},
+				delegate: delegate,
+			}
+			return auth.Authorize(ctx, attr)
 		},
-		delegate: delegate,
-	}
+		delegated.CachingOptions{},
+	)
 }
 
 func (a *apiExportsContentAuthorizer) Authorize(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
