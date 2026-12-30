@@ -66,6 +66,7 @@ func TestAPIExportGroupsAuthorizer(t *testing.T) {
 				claim("serviceaccounts", "list"),
 				claim("serviceaccounts/token", "create"),
 				claim("pods", "delete"),
+				claim("replicasets", "list"),
 				claim("replicasets/scale", "update"),
 				claim("nodes/proxy", "create"),
 				claim("namespaces/scale", "get"),
@@ -88,6 +89,7 @@ func TestAPIExportGroupsAuthorizer(t *testing.T) {
 				scoped(apisv1alpha2.ClaimAccepted, claim("serviceaccounts", "list")),
 				scoped(apisv1alpha2.ClaimAccepted, claim("serviceaccounts/token", "create")),
 				scoped(apisv1alpha2.ClaimAccepted, claim("pods", "delete")),
+				scoped(apisv1alpha2.ClaimAccepted, claim("replicasets", "list")),
 				scoped(apisv1alpha2.ClaimAccepted, claim("replicasets/scale", "update")),
 				scoped(apisv1alpha2.ClaimAccepted, claim("nodes/proxy", "create")),
 				scoped(apisv1alpha2.ClaimRejected, claim("namespaces/scale", "get")),
@@ -440,11 +442,13 @@ func TestAPIExportGroupsAuthorizer_severalBindings(t *testing.T) {
 	}
 	export := &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{
 		{GroupResource: apisv1alpha2.GroupResource{Resource: "secrets"}, Verbs: []string{"create", "get", "list", "watch"}},
+		{GroupResource: apisv1alpha2.GroupResource{Resource: "serviceaccounts"}, Verbs: []string{"list"}},
 		{GroupResource: apisv1alpha2.GroupResource{Resource: "serviceaccounts/token"}, Verbs: []string{"create"}},
 	}}}
 	create := binding("a", "secrets", "create", "delete")
 	read := binding("b", "secrets", "get", "list", "watch")
 	token := binding("c", "serviceaccounts/token", "create")
+	token.Spec.PermissionClaims = append(token.Spec.PermissionClaims, binding("", "serviceaccounts", "list").Spec.PermissionClaims...)
 
 	for order, bindings := range map[string][]*apisv1alpha2.APIBinding{
 		"create first": {create, read, token},

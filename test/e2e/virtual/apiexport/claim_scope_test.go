@@ -1,0 +1,241 @@
+/*
+Copyright 2026 The kcp Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apiexport
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/discovery/cached/memory"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
+
+	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
+	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
+	"github.com/kcp-dev/logicalcluster/v3"
+	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
+	"github.com/kcp-dev/sdk/apis/core"
+	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
+	kcpclientset "github.com/kcp-dev/sdk/client/clientset/versioned/cluster"
+	kcptesting "github.com/kcp-dev/sdk/testing"
+	kcptestinghelpers "github.com/kcp-dev/sdk/testing/helpers"
+
+	"github.com/kcp-dev/kcp/config/helpers"
+	"github.com/kcp-dev/kcp/test/e2e/framework"
+)
+
+// bindClaims binds the APIExport in the consumer and accepts the claims.
+func bindClaims(t *testing.T, client kcpclientset.ClusterInterface, consumer, provider logicalcluster.Path, exportName, bindingName string, claims ...apisv1alpha2.ScopedPermissionClaim) {
+	t.Helper()
+
+	binding := &apisv1alpha2.APIBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: bindingName},
+		Spec: apisv1alpha2.APIBindingSpec{
+			Reference: apisv1alpha2.BindingReference{Export: &apisv1alpha2.ExportBindingReference{Path: provider.String(), Name: exportName}},
+		},
+	}
+	for _, claim := range claims {
+		binding.Spec.PermissionClaims = append(binding.Spec.PermissionClaims, apisv1alpha2.AcceptablePermissionClaim{
+			ScopedPermissionClaim: claim,
+			State:                 apisv1alpha2.ClaimAccepted,
+		})
+	}
+	bindings := client.Cluster(consumer).ApisV1alpha2().APIBindings()
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := bindings.Create(t.Context(), binding, metav1.CreateOptions{})
+		return err == nil, fmt.Sprintf("error creating APIBinding: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
+		return bindings.Get(t.Context(), bindingName, metav1.GetOptions{})
+	}, kcptestinghelpers.Is(apisv1alpha2.PermissionClaimsApplied))
+}
+
+// TestServiceAccountTokenClaimSeveralBindings validates that a token can only be minted for a ServiceAccount
+// the APIBinding granting the token creation selects.
+func TestServiceAccountTokenClaimSeveralBindings(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+	kcpClusterClient, err := kcpclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
+	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumer := logicalcluster.Name(consumerWorkspace.Spec.Cluster)
+
+	mintable := map[string]string{"mintable": "yes"}
+	for name, labels := range map[string]map[string]string{"selected": mintable, "unselected": nil} {
+		_, err := kubeClusterClient.Cluster(consumerPath).CoreV1().ServiceAccounts("default").Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+
+	list := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "serviceaccounts"}, Verbs: []string{"list"}}
+	mint := apisv1alpha2.PermissionClaim{GroupResource: apisv1alpha2.GroupResource{Resource: "serviceaccounts/token"}, Verbs: []string{"create"}}
+	_, err = kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Create(t.Context(), &apisv1alpha2.APIExport{
+		ObjectMeta: metav1.ObjectMeta{Name: "tokens"},
+		Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{list, mint}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	all := apisv1alpha2.PermissionClaimSelector{MatchAll: true}
+	bindClaims(t, kcpClusterClient, consumerPath, providerPath, "tokens", "mint-selected",
+		apisv1alpha2.ScopedPermissionClaim{
+			PermissionClaim: list,
+			Selector:        apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: mintable}},
+		},
+		apisv1alpha2.ScopedPermissionClaim{PermissionClaim: mint, Selector: all},
+	)
+
+	vwCfg := rest.CopyConfig(cfg)
+	vwCfg.Host = vwURL(t, kcpClusterClient, cfg, providerPath, "tokens", consumerWorkspace, consumerPath)
+	vwClient, err := kcpkubernetesclientset.NewForConfig(vwCfg)
+	require.NoError(t, err)
+	serviceAccounts := vwClient.Cluster(consumer.Path()).CoreV1().ServiceAccounts("default")
+	createToken := func(name string) error {
+		_, err := serviceAccounts.CreateToken(t.Context(), name, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
+		return err
+	}
+
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		err := createToken("selected")
+		return err == nil, fmt.Sprintf("error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	err = createToken("unselected")
+	require.True(t, apierrors.IsNotFound(err), "expected not found, got: %v", err)
+
+	t.Logf("Another APIBinding only granting to list all ServiceAccounts")
+	bindClaims(t, kcpClusterClient, consumerPath, providerPath, "tokens", "list-all", apisv1alpha2.ScopedPermissionClaim{PermissionClaim: list, Selector: all})
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		found, err := serviceAccounts.List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			return false, err.Error()
+		}
+		return slices.ContainsFunc(found.Items, func(sa corev1.ServiceAccount) bool { return sa.Name == "unselected" }), fmt.Sprintf("%d listed", len(found.Items))
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	err = createToken("unselected")
+	require.True(t, apierrors.IsNotFound(err), "list must not allow to mint a token: %v", err)
+	require.NoError(t, createToken("selected"))
+}
+
+// TestPermissionClaimIdentities validates that a permission claim only grants access to the identity it names.
+func TestPermissionClaimIdentities(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+	kcpClusterClient, err := kcpclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	dynamicClusterClient, err := kcpdynamic.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
+	providerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+
+	t.Logf("Two APIExports of the same APIResourceSchema have different identities")
+	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(kcpClusterClient.Cluster(providerPath).Discovery()))
+	require.NoError(t, helpers.CreateResourceFromFS(t.Context(), dynamicClusterClient.Cluster(providerPath), mapper, nil, "apiresourceschema_cowboys.yaml", testFiles))
+	identities := map[string]string{}
+	for _, name := range []string{"a", "b"} {
+		_, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Create(t.Context(), &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: apisv1alpha2.APIExportSpec{Resources: []apisv1alpha2.ResourceSchema{{
+				Name:    "cowboys",
+				Group:   "wildwest.dev",
+				Schema:  "today.cowboys.wildwest.dev",
+				Storage: apisv1alpha2.ResourceSchemaStorage{CRD: &apisv1alpha2.ResourceSchemaStorageCRD{}},
+			}}},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
+			export, err := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports().Get(t.Context(), name, metav1.GetOptions{})
+			if err == nil {
+				identities[name] = export.Status.IdentityHash
+			}
+			return export, err
+		}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
+	}
+	require.NotEqual(t, identities["a"], identities["b"])
+
+	cowboys := schema.GroupVersionResource{Group: "wildwest.dev", Version: "v1alpha1", Resource: "cowboys"}
+	claimFor := func(resource, identity string, verbs ...string) apisv1alpha2.PermissionClaim {
+		return apisv1alpha2.PermissionClaim{
+			GroupResource: apisv1alpha2.GroupResource{Group: "wildwest.dev", Resource: resource},
+			IdentityHash:  identities[identity],
+			Verbs:         verbs,
+		}
+	}
+	accepted := func(claim apisv1alpha2.PermissionClaim) apisv1alpha2.ScopedPermissionClaim {
+		return apisv1alpha2.ScopedPermissionClaim{PermissionClaim: claim, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}}
+	}
+	cowboy := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "wildwest.dev/v1alpha1",
+			"kind":       "Cowboy",
+			"metadata":   map[string]any{"name": name},
+		}}
+	}
+
+	t.Run("status of another identity", func(t *testing.T) {
+		t.Parallel()
+
+		claimerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+		consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+		consumerCowboys := dynamicClusterClient.Cluster(consumerPath).Resource(cowboys).Namespace("default")
+
+		readA, updateStatusB := claimFor("cowboys", "a", "get"), claimFor("cowboys/status", "b", "update")
+		_, err := kcpClusterClient.Cluster(claimerPath).ApisV1alpha2().APIExports().Create(t.Context(), &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: "claimer"},
+			Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{readA, updateStatusB}},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		bindClaims(t, kcpClusterClient, consumerPath, providerPath, "a", "a")
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			_, err := consumerCowboys.Create(t.Context(), cowboy("woody"), metav1.CreateOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		bindClaims(t, kcpClusterClient, consumerPath, claimerPath, "claimer", "claimer", accepted(readA), accepted(updateStatusB))
+
+		vwCowboys := vwCowboysClient(t, cfg, kcpClusterClient, consumerWorkspace, claimerPath, "claimer", cowboys)
+		var read *unstructured.Unstructured
+		kcptestinghelpers.Eventually(t, func() (bool, string) {
+			var err error
+			read, err = vwCowboys.Get(t.Context(), "woody", metav1.GetOptions{})
+			return err == nil, fmt.Sprintf("error: %v", err)
+		}, wait.ForeverTestTimeout, 100*time.Millisecond)
+		require.NoError(t, unstructured.SetNestedField(read.Object, "changed", "status", "result"))
+		_, err = vwCowboys.Update(t.Context(), read, metav1.UpdateOptions{}, "status")
+		require.True(t, apierrors.IsForbidden(err), "claim for the status of identity b must not grant writes to identity a: %v", err)
+	})
+}

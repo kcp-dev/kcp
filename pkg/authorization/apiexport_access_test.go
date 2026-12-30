@@ -121,16 +121,29 @@ func TestAPIExportSelectors(t *testing.T) {
 		return b
 	}
 
+	withIdentity := func(identity string, claim apisv1alpha2.PermissionClaim) apisv1alpha2.PermissionClaim {
+		claim.IdentityHash = identity
+		return claim
+	}
+
 	export := &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{
 		claim("secrets", "create", "get", "update"),
 		claim("serviceaccounts", "*"),
 		claim("serviceaccounts/token", "create"),
+		withIdentity("a", claim("cowboys", "get")),
+		withIdentity("b", claim("cowboys/status", "update")),
 	}}}
+	other := apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"other": "yes"}}}
 	createAll := binding("create-all", matchAll, claim("secrets", "create"), claim("serviceaccounts", "*"))
-	readSelected := binding("read-selected", readable, claim("secrets", "get", "list"), claim("serviceaccounts/token", "create"))
+	readSelected := binding("read-selected", readable, claim("secrets", "get", "list"))
+	// the claim for the parent resource selects other objects than the one for the subresource
+	mint := binding("mint", readable, claim("serviceaccounts/token", "create"))
+	mint.Spec.PermissionClaims = append(mint.Spec.PermissionClaims, binding("", other, claim("serviceaccounts", "list")).Spec.PermissionClaims...)
+	mintWithoutParent := binding("mint-without-parent", matchAll, claim("serviceaccounts/token", "create"))
+	cowboys := binding("cowboys", matchAll, withIdentity("a", claim("cowboys", "get")), withIdentity("b", claim("cowboys/status", "update")))
 	bound := binding("bound", matchAll)
 	bound.Status.BoundResources = []apisv1alpha2.BoundAPIResource{{Resource: "widgets"}}
-	bindings := []*apisv1alpha2.APIBinding{bound, createAll, readSelected}
+	bindings := []*apisv1alpha2.APIBinding{bound, cowboys, createAll, mint, mintWithoutParent, readSelected}
 
 	cases := map[string]struct {
 		verb, resource, subresource string
@@ -152,11 +165,20 @@ func TestAPIExportSelectors(t *testing.T) {
 			subresource: "status",
 			expected:    []apisv1alpha2.PermissionClaimSelector{readable},
 		},
-		"subresource uses its own claim": {
+		// Locks in that the claim for the parent resource of another APIBinding does not count.
+		"subresource is limited to what the parent claim of the same binding selects": {
 			verb:        "create",
 			resource:    "serviceaccounts",
 			subresource: "token",
-			expected:    []apisv1alpha2.PermissionClaimSelector{readable},
+			expected: []apisv1alpha2.PermissionClaimSelector{{
+				LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"readable": "yes", "other": "yes"}},
+			}},
+		},
+		// Locks in that status claimed for one identity does not grant writes to the resource served with another.
+		"subresource claimed for another identity than its parent": {
+			verb:        "update",
+			resource:    "cowboys",
+			subresource: "status",
 		},
 		"verb the export does not claim": {
 			verb:     "list",

@@ -827,6 +827,21 @@ func TestBoundAPIAuthorizer(t *testing.T) {
 									PermissionClaim: apisv1alpha2.PermissionClaim{
 										GroupResource: apisv1alpha2.GroupResource{
 											Group:    "",
+											Resource: "serviceaccounts",
+										},
+										Verbs: []string{"list"},
+									},
+									Selector: apisv1alpha2.PermissionClaimSelector{
+										MatchAll: true,
+									},
+								},
+								State: apisv1alpha2.ClaimAccepted,
+							},
+							{
+								ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+									PermissionClaim: apisv1alpha2.PermissionClaim{
+										GroupResource: apisv1alpha2.GroupResource{
+											Group:    "",
 											Resource: "serviceaccounts/token",
 										},
 										Verbs: []string{"create"},
@@ -848,6 +863,13 @@ func TestBoundAPIAuthorizer(t *testing.T) {
 					},
 					Spec: apisv1alpha2.APIExportSpec{
 						PermissionClaims: []apisv1alpha2.PermissionClaim{
+							{
+								GroupResource: apisv1alpha2.GroupResource{
+									Group:    "",
+									Resource: "serviceaccounts",
+								},
+								Verbs: []string{"list"},
+							},
 							{
 								GroupResource: apisv1alpha2.GroupResource{
 									Group:    "",
@@ -1061,6 +1083,21 @@ func TestBoundAPIAuthorizer(t *testing.T) {
 									PermissionClaim: apisv1alpha2.PermissionClaim{
 										GroupResource: apisv1alpha2.GroupResource{
 											Group:    "foo",
+											Resource: "bar",
+										},
+										Verbs: []string{"list"},
+									},
+									Selector: apisv1alpha2.PermissionClaimSelector{
+										MatchAll: true,
+									},
+								},
+								State: apisv1alpha2.ClaimAccepted,
+							},
+							{
+								ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+									PermissionClaim: apisv1alpha2.PermissionClaim{
+										GroupResource: apisv1alpha2.GroupResource{
+											Group:    "foo",
 											Resource: "bar/status",
 										},
 										Verbs: []string{"update"},
@@ -1082,6 +1119,13 @@ func TestBoundAPIAuthorizer(t *testing.T) {
 					},
 					Spec: apisv1alpha2.APIExportSpec{
 						PermissionClaims: []apisv1alpha2.PermissionClaim{
+							{
+								GroupResource: apisv1alpha2.GroupResource{
+									Group:    "foo",
+									Resource: "bar",
+								},
+								Verbs: []string{"list"},
+							},
 							{
 								GroupResource: apisv1alpha2.GroupResource{
 									Group:    "foo",

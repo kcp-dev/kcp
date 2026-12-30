@@ -35,3 +35,32 @@ func AsSelector(selector apisv1alpha2.PermissionClaimSelector) labels.Selector {
 	}
 	return result
 }
+
+// Intersect returns a selector for the objects both a and b select.
+func Intersect(a, b apisv1alpha2.PermissionClaimSelector) apisv1alpha2.PermissionClaimSelector {
+	if a.MatchAll {
+		return b
+	}
+	if b.MatchAll {
+		return a
+	}
+
+	result := *a.DeepCopy()
+	for key, value := range b.MatchLabels {
+		if current, found := result.MatchLabels[key]; found && current != value {
+			// contradicts the label of a, so nothing is selected
+			result.MatchExpressions = append(result.MatchExpressions, metav1.LabelSelectorRequirement{
+				Key:      key,
+				Operator: metav1.LabelSelectorOpIn,
+				Values:   []string{value},
+			})
+			continue
+		}
+		if result.MatchLabels == nil {
+			result.MatchLabels = map[string]string{}
+		}
+		result.MatchLabels[key] = value
+	}
+	result.MatchExpressions = append(result.MatchExpressions, b.MatchExpressions...)
+	return result
+}

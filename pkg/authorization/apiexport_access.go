@@ -87,6 +87,8 @@ func APIExportProvides(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 }
 
 // providedSelectors returns the selectors of the objects APIExportProvides reports on.
+// A claim for a subresource only applies to the objects that the claim for its
+// parent resource selects, in the same APIBinding and for the same identity.
 func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, attr authorizer.Attributes, verbClaimed func(claimed sets.Set[string]) bool) []apisv1alpha2.PermissionClaimSelector {
 	// check if request is for a bound resource.
 	for _, resource := range binding.Status.BoundResources {
@@ -116,9 +118,17 @@ func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 			continue
 		}
 
+		selector := permissionClaim.Selector
 		switch {
 		case permissionClaim.Resource == claimedResource:
 			// claim for the requested resource/subresource
+			if sub != "" {
+				parent, found := parentClaim(export, binding, permissionClaim.PermissionClaim, normalizedGR.Resource)
+				if !found {
+					continue
+				}
+				selector = permissionclaim.Intersect(selector, parent.Selector)
+			}
 		case sub == "status" && permissionClaim.Resource == normalizedGR.Resource:
 			// status inherits the parent claim unless the export
 			// claims status for the same identity
@@ -131,11 +141,24 @@ func providedSelectors(export *apisv1alpha2.APIExport, binding *apisv1alpha2.API
 
 		allowedVerbs := permissionclaim.AllowedVerbs(permissionClaim.Verbs, permissionclaim.ExportedVerbs(export, permissionClaim.PermissionClaim))
 		if verbClaimed(allowedVerbs) {
-			selectors = append(selectors, permissionClaim.Selector)
+			selectors = append(selectors, selector)
 		}
 	}
 
 	return selectors
+}
+
+// parentClaim returns the claim binding accepted for the parent resource of the subresource claim.
+// The export claims a resource only once, so its identity is the one the resource is served with.
+func parentClaim(export *apisv1alpha2.APIExport, binding *apisv1alpha2.APIBinding, claim apisv1alpha2.PermissionClaim, resource string) (apisv1alpha2.ScopedPermissionClaim, bool) {
+	claim.Resource = resource
+	for _, accepted := range binding.Spec.PermissionClaims {
+		if accepted.State == apisv1alpha2.ClaimAccepted && accepted.EqualGRI(claim) &&
+			permissionclaim.AllowedVerbs(accepted.Verbs, permissionclaim.ExportedVerbs(export, claim)).Len() > 0 {
+			return accepted.ScopedPermissionClaim, true
+		}
+	}
+	return apisv1alpha2.ScopedPermissionClaim{}, false
 }
 
 // exportClaimsResource reports whether the APIExport claims group/resource for identityHash.
