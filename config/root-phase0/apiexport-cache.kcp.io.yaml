@@ -11,7 +11,7 @@ spec:
       crd: {}
   - group: cache.kcp.io
     name: clustercachedresources
-    schema: v260814-239feb181.clustercachedresources.cache.kcp.io
+    schema: v261230-007d44191.clustercachedresources.cache.kcp.io
     storage:
       crd: {}
 status: {}

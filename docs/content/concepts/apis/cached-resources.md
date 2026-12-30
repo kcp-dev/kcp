@@ -27,6 +27,9 @@ The snippet above shows an example where all `cpuflavors.v1.cloud.example.com` o
 - The resource must be cluster scoped.
 - The resource must not be a [built-in API](./built-in.md) or kcp system API belonging to `apis.kcp.io` group.
 - The resource may be originating from a CRD or an APIBinding.
+- The group, version and resource cannot be changed once the ClusterCachedResource exists.
+
+To publish another version of a resource, create a second ClusterCachedResource for that version, point the APIExport at it, and delete the old one once nothing references it. The old cache keeps serving until the APIExport is updated.
 
 Once created, resource replication progress may be checked in ClusterCachedResource's status:
 
