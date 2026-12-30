@@ -5348,10 +5348,13 @@ consult the <a href="https://pkg.go.dev/k8s.io/apiserver/pkg/authorization/autho
       Decisions and downstream access must be attributable to the requesting user; where the
       implementation acts on behalf of the user, use the requester's identity or properly
       scoped impersonation.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> <strong>Do not replay client-supplied impersonation.</strong> If the implementation forwards
-      requests, scrub impersonation headers first, so a caller's impersonation request
-      is not re-evaluated against a more privileged forwarding identity.
-      <code>authentication.ScrubImpersonationHeaders</code> is provided in virtual-workspace-framework for this purpose.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> <strong>Forward with <code>virtual-workspace-framework/pkg/routing/forward</code></strong>, not with a reverse proxy
+      of your own. Its forwarders are build to allow proxying requests to other backend securely without
+      potentially escalating user authorization.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> <strong>Declare routes with a segment for every path wildcard</strong> <code>rootapiserver.NamedVirtualWorkspace.Routes</code>,
+      so a handler only sees values that were validated.
+      e.g. <code>routing.ClusterSegment</code> or <code>routing.ClusterNameSegment</code> for cluster paths and names or
+      <code>routing.KubernetesNameSegment</code> for a kubernetes name.</li>
 </ul>
 <h3 id="deployment-and-interaction-with-built-in-components">Deployment and Interaction with Built-In Components<a class="headerlink" href="#deployment-and-interaction-with-built-in-components" title="Permanent link">&para;</a></h3>
 <ul class="task-list">

@@ -5666,7 +5666,7 @@
 <a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        ├── spec.mount.ref            # ✗ No LogicalCluster object
 <a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        │   └── "external-k8s"        # → References mount object
 <a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        ├── /api/v1/configmaps       # → Proxied to https://ext-k8s.com/api/v1/configmaps . kcp does not have configmaps, but this is a mount.
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        └── /api/v1/secrets          # → Proxied to https://ext-k8s.com/api/v1/secrets    
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        └── /api/v1/secrets          # → Proxied to https://ext-k8s.com/api/v1/secrets
 </code></pre></div>
 <h2 id="how-it-works">How it Works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
 <h3 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h3>
@@ -5779,7 +5779,8 @@
 3. The shard authenticates the caller, records an audit event and checks that the caller may <code>get</code> the
    <code>remote-workspace</code> Workspace object in <code>root</code>
 4. The shard proxies the request to <code>https://my-proxy-service.com/api/v1/pods</code>, carrying the caller's
-   identity in <code>X-Remote-User</code>, <code>X-Remote-Group</code> and <code>X-Remote-Extra-*</code> headers and nothing else
+   identity in <code>X-Remote-User</code>, <code>X-Remote-Group</code> and <code>X-Remote-Extra-*</code> headers.
+   Additionally most headers are removed from the request.
 5. Your controller's proxy service handles the request and returns the response</p>
 <div class="admonition important">
 <p class="admonition-title">Important</p>
@@ -5822,17 +5823,19 @@ mounting machinery therefore enforces the following:</p>
   the target should only trust over a connection it can authenticate (see below). Targets that relied
   on validating the caller's bearer token themselves must switch to the identity headers.</li>
 <li><strong>Callers must authenticate to kcp.</strong> Requests the shard cannot authenticate are rejected before they
-  are forwarded; anonymous callers, where anonymous authentication is enabled, are forwarded without
-  identity headers.</li>
+  are forwarded; anonymous callers, where anonymous authentication is enabled, are forwarded as
+  <code>system:anonymous</code>.</li>
 <li><strong>Callers must be able to see the mount.</strong> The caller needs <code>get</code> on the mount's Workspace object in
-  the parent workspace, otherwise the request is rejected with <code>403</code>.</li>
+  the parent workspace, otherwise the request is rejected with the <code>403</code> of a workspace that does not exist.</li>
 <li><strong>Impersonation is not supported</strong> for mounted workspaces and is rejected with <code>403</code>.</li>
 <li><strong>Loops are bounded.</strong> A mount target may be kcp itself, which is how a workspace is mounted onto
-  another workspace, so a mount can be pointed at a path that resolves back to a mount. kcp counts the
-  mount hops a request has taken in the <code>X-Kcp-Mount-Hops</code> header and refuses a request that has taken
-  too many with <code>508 Loop Detected</code>. A short chain of mounted workspaces still works. The header is
-  replaced on every hop, so a value sent by a client is ignored. Components that are never a legitimate
-  mount target, such as the cache server, reject any request carrying that header outright.</li>
+  another workspace, so a mount can be pointed at a path that resolves back to a mount. kcp counts how
+  often a request was forwarded between its components in the <code>X-Kcp-Hops</code> header and refuses a request
+  that has taken too many hops. The answer is the <code>403</code> of a workspace that does not exist, and the loop
+  is in the log and the audit event of the shard. A short chain of mounted workspaces still works.
+  The header is replaced on every hop, so a value sent by a client only counts against that client's
+  own request. Components that are never a legitimate target of forwarding, such as the cache server,
+  reject any request carrying that header outright.</li>
 <li><strong>Targets must serve https</strong> and present a certificate the shard trusts: either one chaining to the
   system roots or to the bundle given with <code>--mount-proxy-server-ca-file</code>. TLS verification cannot be
   disabled. <code>status.URL</code> values that are not <code>https://</code>, carry user info, a query or a fragment are
