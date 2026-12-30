@@ -91,6 +91,11 @@ type Verdict struct {
 	Publishable bool
 }
 
+// Reserved reports whether gr is a built-in API or a system CRD.
+func (c *Classifier) Reserved(gr schema.GroupResource) bool {
+	return c.reserved.Has(gr)
+}
+
 // Schema classifies gr for the APIResourceSchema schemaName in cluster.
 func (c *Classifier) Schema(cluster logicalcluster.Name, schemaName string, gr schema.GroupResource) Verdict {
 	reserved := c.reserved.Has(gr)

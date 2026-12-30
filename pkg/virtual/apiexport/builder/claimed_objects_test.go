@@ -39,12 +39,22 @@ import (
 	"github.com/kcp-dev/sdk/apis/apis/v1alpha2/permissionclaims"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/forwardingregistry"
+
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
 )
 
 var (
 	matchAll      = apisv1alpha2.PermissionClaimSelector{MatchAll: true}
 	matchReadable = apisv1alpha2.PermissionClaimSelector{LabelSelector: metav1.LabelSelector{MatchLabels: map[string]string{"readable": "yes"}}}
 )
+
+// reservedAPIs returns the classification of the APIs kcp reserves.
+func reservedAPIs(t *testing.T) func(schema.GroupResource) bool {
+	t.Helper()
+	classifier, err := reservedapis.New()
+	require.NoError(t, err)
+	return classifier.Reserved
+}
 
 func testClaim(resource schema.GroupResource, verbs ...string) apisv1alpha2.PermissionClaim {
 	return apisv1alpha2.PermissionClaim{
@@ -120,6 +130,7 @@ func testStorage(t *testing.T, resource schema.GroupResource, bindings []*apisv1
 	wrappers := &forwardingregistry.StorageWrappers{
 		forwardingregistry.WithLabelSelector(readable.forRequest),
 		&claimedObjects{
+			reserved: reservedAPIs(t),
 			getAPIExport: func(logicalcluster.Name, string) (*apisv1alpha2.APIExport, error) {
 				return &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{
 					testClaim(resource, "*"),
@@ -300,6 +311,21 @@ func TestClaimedObjects_severalSelectors(t *testing.T) {
 			require.ElementsMatch(t, cas.expected, itemNames(t, deleted), "deletecollection")
 		})
 	}
+}
+
+// TestClaimedObjects_notReservedWithoutIdentity validates that an API which is not reserved is not provided without the identity it is stored with.
+func TestClaimedObjects_notReservedWithoutIdentity(t *testing.T) {
+	t.Parallel()
+
+	cowboys := schema.GroupResource{Group: "wildwest.dev", Resource: "cowboys"}
+	objects := []*unstructured.Unstructured{testObject(t, cowboys, "readable", true, false)}
+	storage := testStorage(t, cowboys, []*apisv1alpha2.APIBinding{testBinding("a", matchAll, testClaim(cowboys, "get", "deletecollection"))}, objects)
+	consumer := genericapirequest.Cluster{Name: "consumer"}
+
+	_, err := storage.Get(testContext(t, consumer, "get", ""), "readable", &metav1.GetOptions{})
+	require.ErrorContains(t, err, "not a reserved API", "get")
+	_, err = storage.DeleteCollection(testContext(t, consumer, "deletecollection", ""), nil, &metav1.DeleteOptions{}, &internalversion.ListOptions{})
+	require.ErrorContains(t, err, "not a reserved API", "deletecollection")
 }
 
 func TestClaimedObjects_apiBindings(t *testing.T) {

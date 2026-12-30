@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubeadmission "k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -43,15 +44,18 @@ import (
 type selectorAdmission struct {
 	getAPIExport           func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error)
 	getAPIBindingsByExport func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error)
+	reserved               func(resource schema.GroupResource) bool
 }
 
 // NewSelectorAdmission builds admission functions that can mutate and validate incoming requests to
 // add labels from the label selector on objects claimed via permission claims.
-func NewSelectorAdmission(apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer, apiExportInformer apisv1alpha2informers.APIExportClusterInformer, kubeClusterClient kcpkubernetesclientset.ClusterInterface) admission.MutatorValidator {
+// reserved reports whether a resource is a reserved API, only these are served without an identity.
+func NewSelectorAdmission(apiBindingInformer apisv1alpha2informers.APIBindingClusterInformer, apiExportInformer apisv1alpha2informers.APIExportClusterInformer, kubeClusterClient kcpkubernetesclientset.ClusterInterface, reserved func(resource schema.GroupResource) bool) admission.MutatorValidator {
 	apiBindingLister := apiBindingInformer.Lister()
 	apiExportLister := apiExportInformer.Lister()
 
 	return &selectorAdmission{
+		reserved: reserved,
 		getAPIExport: func(clusterName, apiExportName string) (*apisv1alpha2.APIExport, error) {
 			return apiExportLister.Cluster(logicalcluster.Name(clusterName)).Get(apiExportName)
 		},
@@ -78,6 +82,12 @@ func (s *selectorAdmission) selectors(ctx context.Context, a kubeadmission.Attri
 		// if the target is the wildcard cluster or it's a non-resource URL request,
 		// we can skip checking the APIBinding in the target cluster.
 		return nil, false, nil
+	}
+
+	identityHash := apireconciler.IdentityHashFrom(ctx)
+	if identityHash == "" && !s.reserved(a.GetResource().GroupResource()) {
+		// without an identity the claims of every identity would grant the request
+		return nil, false, fmt.Errorf("%s is served without an identity but is not a reserved API", a.GetResource().GroupResource())
 	}
 
 	if sub := a.GetSubresource(); sub != "" && sub != "status" {
@@ -110,7 +120,7 @@ func (s *selectorAdmission) selectors(ctx context.Context, a kubeadmission.Attri
 		Resource:        a.GetResource().Resource,
 		Subresource:     a.GetSubresource(),
 		ResourceRequest: true,
-	}, apireconciler.IdentityHashFrom(ctx)), true, nil
+	}, identityHash), true, nil
 }
 
 // requestVerb returns the verb a permission claim must grant for the request.

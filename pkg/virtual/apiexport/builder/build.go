@@ -86,7 +86,12 @@ func BuildVirtualWorkspace(
 ) ([]rootapiserver.NamedVirtualWorkspace, error) {
 	readyCh := make(chan struct{})
 
-	apiExportAdmission := aeadmission.NewSelectorAdmission(kcpInformers.Apis().V1alpha2().APIBindings(), cachedKcpInformers.Apis().V1alpha2().APIExports(), kubeClusterClient)
+	reservedAPIs, err := reservedapis.New()
+	if err != nil {
+		return nil, err
+	}
+
+	apiExportAdmission := aeadmission.NewSelectorAdmission(kcpInformers.Apis().V1alpha2().APIBindings(), cachedKcpInformers.Apis().V1alpha2().APIExports(), kubeClusterClient, reservedAPIs.Reserved)
 
 	boundOrClaimedWorkspaceContent := &virtualdynamic.DynamicVirtualWorkspace{
 		RootPathResolver: framework.RootPathResolverFunc(resolveRootPath),
@@ -152,11 +157,7 @@ func BuildVirtualWorkspace(
 				getAPIBindings: func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error) {
 					return apiBindingLister.Cluster(cluster).List(labels.Everything())
 				},
-			}
-
-			reservedAPIs, err := reservedapis.New()
-			if err != nil {
-				return nil, err
+				reserved: reservedAPIs.Reserved,
 			}
 
 			apiReconciler, err := apireconciler.NewAPIReconciler(

@@ -236,6 +236,11 @@ func (c *APIReconciler) reconcile(ctx context.Context, apiExport *apisv1alpha2.A
 
 			// exports with different identities can share a schema, so the schema alone does not tell whether the storage is still the right one
 			identity, selector := identities[gvr.GroupResource()], labels.NewSelector().Add(labelReqs...).String()
+			if identity == "" && !c.reservedAPIs.Reserved(gvr.GroupResource()) {
+				// To validate claims an identity must be present with the exception of reserved APIs.
+				logger.Error(nil, "not serving an API without identity that is not reserved", "gvr", gvr)
+				continue
+			}
 			if oldDef, ok := oldSet[gvr].(apiResourceSchemaApiDefinition); ok &&
 				oldDef.UID == apiResourceSchema.UID && oldDef.IdentityHash == identity && oldDef.labelSelector == selector {
 				newSet[gvr] = oldDef

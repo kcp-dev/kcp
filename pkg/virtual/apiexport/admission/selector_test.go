@@ -39,6 +39,9 @@ import (
 	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	dynamiccontext "github.com/kcp-dev/virtual-workspace-framework/pkg/dynamic/context"
+
+	"github.com/kcp-dev/kcp/pkg/reservedapis"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
 )
 
 const (
@@ -151,6 +154,14 @@ func getAPIExport(_, _ string) (*apisv1alpha2.APIExport, error) {
 			}},
 		},
 	}, nil
+}
+
+// reservedAPIs returns the classification of the APIs kcp reserves.
+func reservedAPIs(t *testing.T) func(schema.GroupResource) bool {
+	t.Helper()
+	classifier, err := reservedapis.New()
+	require.NoError(t, err)
+	return classifier.Reserved
 }
 
 func init() {
@@ -455,6 +466,7 @@ func TestAdmit(t *testing.T) {
 			}
 
 			sa := &selectorAdmission{
+				reserved:     reservedAPIs(t),
 				getAPIExport: getAPIExport,
 				getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
 					binding, err := tc.getAPIBindingByExport(clusterName, apiExportName, apiExportCluster)
@@ -746,6 +758,7 @@ func TestValidate(t *testing.T) {
 			}
 
 			sa := &selectorAdmission{
+				reserved:     reservedAPIs(t),
 				getAPIExport: getAPIExport,
 				getAPIBindingsByExport: func(clusterName, apiExportName, apiExportCluster string) ([]*apisv1alpha2.APIBinding, error) {
 					binding, err := tc.getAPIBindingByExport(clusterName, apiExportName, apiExportCluster)
@@ -860,6 +873,7 @@ func TestSelectorAdmission_severalBindings(t *testing.T) {
 					slices.Reverse(bindings)
 				}
 				sa := &selectorAdmission{
+					reserved:               reservedAPIs(t),
 					getAPIExport:           getAPIExport,
 					getAPIBindingsByExport: func(string, string, string) ([]*apisv1alpha2.APIBinding, error) { return bindings, nil },
 				}
@@ -884,6 +898,65 @@ func TestSelectorAdmission_severalBindings(t *testing.T) {
 				require.Equal(t, cas.wantLabels, toUnstructuredOrDie(obj).GetLabels())
 			})
 		}
+	}
+}
+
+// TestSelectorAdmission_identity validates that a write is only admitted by a claim for the identity the request is stored with.
+func TestSelectorAdmission_identity(t *testing.T) {
+	t.Parallel()
+
+	cowboys := schema.GroupVersionResource{Group: "wildwest.dev", Version: "v1alpha1", Resource: "cowboys"}
+	claim := apisv1alpha2.PermissionClaim{
+		GroupResource: apisv1alpha2.GroupResource{Group: cowboys.Group, Resource: cowboys.Resource},
+		IdentityHash:  "a",
+		Verbs:         []string{"create"},
+	}
+	binding := &apisv1alpha2.APIBinding{Spec: apisv1alpha2.APIBindingSpec{PermissionClaims: []apisv1alpha2.AcceptablePermissionClaim{{
+		ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{PermissionClaim: claim, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}},
+		State:                 apisv1alpha2.ClaimAccepted,
+	}}}}
+
+	cases := map[string]struct {
+		identity  string
+		wantError string
+	}{
+		"identity of the claim": {identity: "a"},
+		// Locks in that a create dispatched to the storage of one identity is not admitted by the claim for another.
+		"identity of another claim":                   {identity: "b", wantError: "no accepted permission claim grants the request"},
+		"no identity for an API that is not reserved": {wantError: "not a reserved API"},
+	}
+
+	for title, cas := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+
+			sa := &selectorAdmission{
+				reserved: reservedAPIs(t),
+				getAPIExport: func(string, string) (*apisv1alpha2.APIExport, error) {
+					return &apisv1alpha2.APIExport{Spec: apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claim}}}, nil
+				},
+				getAPIBindingsByExport: func(string, string, string) ([]*apisv1alpha2.APIBinding, error) {
+					return []*apisv1alpha2.APIBinding{binding}, nil
+				},
+			}
+			attr := createAttr(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "object", Namespace: "default"}}, cowboys)
+			ctx := request.WithCluster(t.Context(), request.Cluster{Name: "consumer"})
+			ctx = dynamiccontext.WithAPIDomainKey(ctx, apiDomainKey)
+			ctx = request.WithRequestInfo(ctx, &request.RequestInfo{Verb: "create"})
+			if cas.identity != "" {
+				ctx = apireconciler.WithIdentityHash(ctx, cas.identity)
+			}
+
+			err := sa.Admit(ctx, attr, nil)
+			if err == nil {
+				err = sa.Validate(ctx, attr, nil)
+			}
+			if cas.wantError != "" {
+				require.ErrorContains(t, err, cas.wantError)
+				return
+			}
+			require.NoError(t, err)
+		})
 	}
 }
 

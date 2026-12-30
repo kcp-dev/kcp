@@ -49,6 +49,7 @@ import (
 type claimedObjects struct {
 	getAPIExport   func(cluster logicalcluster.Name, name string) (*apisv1alpha2.APIExport, error)
 	getAPIBindings func(cluster logicalcluster.Name) ([]*apisv1alpha2.APIBinding, error)
+	reserved       func(resource schema.GroupResource) bool
 }
 
 var _ forwardingregistry.StorageWrapper = &claimedObjects{}
@@ -150,6 +151,11 @@ func (c *claimedObjects) selectors(ctx context.Context, resource schema.GroupRes
 	if err != nil {
 		return nil, fmt.Errorf("error getting valid cluster from context: %w", err)
 	}
+	identityHash := apireconciler.IdentityHashFrom(ctx)
+	if identityHash == "" && !c.reserved(resource) {
+		// without an identity the claims of every identity would grant the request
+		return nil, fmt.Errorf("%s is served without an identity but is not a reserved API", resource)
+	}
 	exportCluster, exportName, err := apiExportFrom(ctx)
 	if err != nil {
 		return nil, err
@@ -173,7 +179,7 @@ func (c *claimedObjects) selectors(ctx context.Context, resource schema.GroupRes
 		attr.Subresource = info.Subresource
 	}
 
-	claimed := authorization.APIExportSelectors(export, authorization.APIBindingsForExport(bindings, exportCluster.String(), exportName), attr, apireconciler.IdentityHashFrom(ctx))
+	claimed := authorization.APIExportSelectors(export, authorization.APIBindingsForExport(bindings, exportCluster.String(), exportName), attr, identityHash)
 	selectors := make([]labels.Selector, 0, len(claimed))
 	for _, selector := range claimed {
 		selectors = append(selectors, permissionclaim.AsSelector(selector))
