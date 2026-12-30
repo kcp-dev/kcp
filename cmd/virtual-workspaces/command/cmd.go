@@ -46,6 +46,7 @@ import (
 
 	"github.com/kcp-dev/kcp/cmd/virtual-workspaces/options"
 	kcpfeatures "github.com/kcp-dev/kcp/pkg/features"
+	"github.com/kcp-dev/kcp/pkg/network"
 	"github.com/kcp-dev/kcp/pkg/server/bootstrap"
 )
 
@@ -88,6 +89,7 @@ func Run(ctx context.Context, o *options.Options) error {
 	if err != nil {
 		return err
 	}
+	nonIdentityConfig.Wrap(network.RejectRedirects)
 
 	// parse cache kubeconfig
 	defaultCacheClientConfig, err := kubeConfig.ClientConfig()
@@ -114,6 +116,7 @@ func Run(ctx context.Context, o *options.Options) error {
 			return err
 		}
 		externalLogicalClusterAdminConfig.QPS = -1
+		externalLogicalClusterAdminConfig.Wrap(network.RejectRedirects)
 
 		// strip any /clusters/... path from the host: the kcp client
 		// adds the cluster prefix itself when the SAR is issued.
