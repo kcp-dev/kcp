@@ -540,6 +540,8 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		authIndex = authentication.NewLazyIndex(
 			ctx,
 			c.GenericConfig.Authentication.APIAudiences,
+			// The flag value, not the default derived from the service account issuer.
+			opts.GenericControlPlane.Authentication.APIAudiences,
 			localWSTIndexer, cacheWSTIndexer,
 			informer.NewScopedGetterWithFallback[*tenancyv1alpha1.WorkspaceAuthenticationConfiguration, tenancyv1alpha1listers.WorkspaceAuthenticationConfigurationLister](wacLister, cacheWACLister),
 		)

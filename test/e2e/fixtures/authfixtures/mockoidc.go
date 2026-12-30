@@ -123,6 +123,9 @@ func MockJWTAuthenticator(t *testing.T, m *mockoidc.MockOIDC, ca *crypto.CA, use
 	}
 }
 
+// KcpAudience is the API audience of the e2e servers.
+const KcpAudience = "https://kcp.default.svc"
+
 var tokenLock sync.Mutex
 
 func CreateOIDCToken(t *testing.T, mock *mockoidc.MockOIDC, subject, email string, groups []string) string {
@@ -131,6 +134,17 @@ func CreateOIDCToken(t *testing.T, mock *mockoidc.MockOIDC, subject, email strin
 
 // CreateOIDCTokenWithExpiry creates a token signed by mock that expires at expiresAt.
 func CreateOIDCTokenWithExpiry(t *testing.T, mock *mockoidc.MockOIDC, subject, email string, groups []string, expiresAt time.Time) string {
+	// To access kcp, a token needs to have both the kcp audience and match the audience configured
+	// in the WorkspaceAuthConfig object.
+	return createOIDCToken(t, mock, subject, email, groups, []string{mock.Config().ClientID, KcpAudience}, expiresAt)
+}
+
+// CreateOIDCTokenWithAudiences creates a token signed by mock for exactly the given audiences.
+func CreateOIDCTokenWithAudiences(t *testing.T, mock *mockoidc.MockOIDC, subject, email string, groups, audiences []string) string {
+	return createOIDCToken(t, mock, subject, email, groups, audiences, mockoidc.NowFunc().Add(mock.Config().AccessTTL))
+}
+
+func createOIDCToken(t *testing.T, mock *mockoidc.MockOIDC, subject, email string, groups, audiences []string, expiresAt time.Time) string {
 	var (
 		cfg                 = mock.Config()
 		issuedAt            = expiresAt.Add(-cfg.AccessTTL)
@@ -152,14 +166,9 @@ func CreateOIDCTokenWithExpiry(t *testing.T, mock *mockoidc.MockOIDC, subject, e
 	require.NoError(t, err)
 
 	// session.IDToken does not allow to customize the audience claim, so we have to build it by hand.
-	// To access kcp, a token needs to have both the kcp audience and match the audience configured
-	// in the WorkspaceAuthConfig object.
 	claims, err := session.User.Claims(session.Scopes, &mockoidc.IDTokenClaims{
 		RegisteredClaims: &jwt.RegisteredClaims{
-			Audience: jwt.ClaimStrings{
-				cfg.ClientID,
-				"https://kcp.default.svc",
-			},
+			Audience:  audiences,
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			ID:        session.SessionID,
 			IssuedAt:  jwt.NewNumericDate(issuedAt),

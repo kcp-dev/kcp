@@ -72,7 +72,7 @@ func NewController(
 	ctx context.Context,
 	shardInformer corev1alpha1informers.ShardInformer,
 	clientGetter ClusterClientGetter,
-	baseAudiences authenticator.Audiences,
+	requiredAudiences authenticator.Audiences,
 ) (*Controller, error) {
 	queue := workqueue.NewTypedRateLimitingQueueWithConfig(
 		workqueue.DefaultTypedControllerRateLimiter[string](),
@@ -85,7 +85,7 @@ func NewController(
 		queue: queue,
 
 		clientGetter: clientGetter,
-		authIndex:    NewIndex(ctx, baseAudiences),
+		authIndex:    NewIndex(ctx, requiredAudiences),
 
 		shardIndexer: shardInformer.Informer().GetIndexer(),
 		shardLister:  shardInformer.Lister(),
