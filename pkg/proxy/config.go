@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
+	"github.com/kcp-dev/kcp/pkg/network"
 	proxyoptions "github.com/kcp-dev/kcp/pkg/proxy/options"
 	"github.com/kcp-dev/kcp/pkg/server/bootstrap"
 )
@@ -79,6 +80,7 @@ func NewConfig(ctx context.Context, opts *proxyoptions.Options) (*Config, error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load root kubeconfig: %w", err)
 	}
+	nonIdentityRootConfig.Wrap(network.RejectRedirects)
 
 	var kcpShardIdentityRoundTripper func(rt http.RoundTripper) http.RoundTripper
 	kcpShardIdentityRoundTripper, c.ResolveIdentities = bootstrap.NewWildcardIdentitiesWrappingRoundTripper(bootstrap.KcpRootGroupExportNames, bootstrap.KcpRootGroupResourceExportNames, nonIdentityRootConfig, nil)
@@ -102,6 +104,7 @@ func NewConfig(ctx context.Context, opts *proxyoptions.Options) (*Config, error)
 		return nil, fmt.Errorf("failed to load shard kubeconfig: %w", err)
 	}
 	c.ShardsConfig.Wrap(kcpShardIdentityRoundTripper)
+	c.ShardsConfig.Wrap(network.RejectRedirects)
 
 	c.AdditionalAuthEnabled = c.Options.Authentication.AdditionalAuthEnabled()
 
