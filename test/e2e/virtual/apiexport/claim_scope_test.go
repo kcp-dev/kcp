@@ -34,6 +34,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -43,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery/cached/memory"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/utils/ptr"
@@ -50,6 +52,7 @@ import (
 	kcpdynamic "github.com/kcp-dev/client-go/dynamic"
 	kcpkubernetesclientset "github.com/kcp-dev/client-go/kubernetes"
 	"github.com/kcp-dev/logicalcluster/v3"
+	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"github.com/kcp-dev/sdk/apis/core"
 	"github.com/kcp-dev/sdk/apis/third_party/conditions/util/conditions"
@@ -292,6 +295,150 @@ func TestServiceAccountTokenClaimReplacedAccount(t *testing.T) {
 	err = <-pending
 	require.True(t, apierrors.IsConflict(err), "the token must not be minted for the ServiceAccount that took the name: %v", err)
 	require.NoError(t, createToken("eligible"), "tokens of other selected ServiceAccounts are still minted")
+}
+
+// TestMaximalPermissionPolicyClaimChangedIdentity validates that the maximal permission policy of an identity
+// keeps deciding who lists its objects while the virtual workspace still serves a claim the APIExport changed away from.
+func TestMaximalPermissionPolicyClaimChangedIdentity(t *testing.T) {
+	t.Parallel()
+	framework.Suite(t, framework.ParallelSuite)
+
+	server := kcptesting.SharedKcpServer(t)
+	cfg := server.BaseConfig(t)
+	kcpClusterClient, err := kcpclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	kubeClusterClient, err := kcpkubernetesclientset.NewForConfig(cfg)
+	require.NoError(t, err)
+	dynamicClusterClient, err := kcpdynamic.NewForConfig(cfg)
+	require.NoError(t, err)
+
+	orgPath, _ := kcptesting.NewWorkspaceFixture(t, server, core.RootCluster.Path(), kcptesting.WithType(core.RootCluster.Path(), "organization"))
+	// exports of one APIResourceSchema would share the storage on a shard
+	providerPaths := map[string]logicalcluster.Path{}
+	for _, name := range []string{"a", "b"} {
+		providerPaths[name], _ = kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	}
+	claimerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	consumerPath, consumerWorkspace := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+	otherConsumerPath, _ := kcptesting.NewWorkspaceFixture(t, server, orgPath)
+
+	const claimerUser = "user-1"
+	framework.AdmitWorkspaceAccess(t.Context(), t, kubeClusterClient, orgPath, []string{claimerUser}, nil, false)
+	framework.AdmitWorkspaceAccess(t.Context(), t, kubeClusterClient, claimerPath, []string{claimerUser}, nil, true)
+	claimerCfg := framework.StaticTokenUserConfig(claimerUser, rest.CopyConfig(cfg))
+	claimerKcpClient, err := kcpclientset.NewForConfig(claimerCfg)
+	require.NoError(t, err)
+
+	t.Logf("Identity a has a maximal permission policy that only allows the admin, identity b has none")
+	_, err = kubeClusterClient.Cluster(providerPaths["a"]).RbacV1().ClusterRoles().Create(t.Context(), &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "admin-maximal-permission-policy"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"wildwest.dev"}, Resources: []string{"cowboys"}, Verbs: []string{"*"}}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = kubeClusterClient.Cluster(providerPaths["a"]).RbacV1().ClusterRoleBindings().Create(t.Context(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "admin-maximal-permission-policy"},
+		Subjects:   []rbacv1.Subject{{Kind: "User", Name: apisv1alpha1.MaximalPermissionPolicyRBACUserGroupPrefix + "kcp-admin"}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.SchemeGroupVersion.Group, Kind: "ClusterRole", Name: "admin-maximal-permission-policy"},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	policies := map[string]*apisv1alpha2.MaximalPermissionPolicy{
+		"a": {Local: &apisv1alpha2.LocalAPIExportPolicy{}},
+		"b": nil,
+	}
+	claims := map[string]apisv1alpha2.PermissionClaim{}
+	for name, policy := range policies {
+		providerPath := providerPaths[name]
+		mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(kcpClusterClient.Cluster(providerPath).Discovery()))
+		require.NoError(t, helpers.CreateResourceFromFS(t.Context(), dynamicClusterClient.Cluster(providerPath), mapper, nil, "apiresourceschema_cowboys.yaml", testFiles))
+		providerExports := kcpClusterClient.Cluster(providerPath).ApisV1alpha2().APIExports()
+		_, err := providerExports.Create(t.Context(), &apisv1alpha2.APIExport{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: apisv1alpha2.APIExportSpec{
+				Resources: []apisv1alpha2.ResourceSchema{{
+					Name:    "cowboys",
+					Group:   "wildwest.dev",
+					Schema:  "today.cowboys.wildwest.dev",
+					Storage: apisv1alpha2.ResourceSchemaStorage{CRD: &apisv1alpha2.ResourceSchemaStorageCRD{}},
+				}},
+				MaximalPermissionPolicy: policy,
+			},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		kcptestinghelpers.EventuallyCondition(t, func() (conditions.Getter, error) {
+			export, err := providerExports.Get(t.Context(), name, metav1.GetOptions{})
+			if err == nil {
+				claims[name] = apisv1alpha2.PermissionClaim{
+					GroupResource: apisv1alpha2.GroupResource{Group: "wildwest.dev", Resource: "cowboys"},
+					IdentityHash:  export.Status.IdentityHash,
+					Verbs:         []string{"list"},
+				}
+			}
+			return export, err
+		}, kcptestinghelpers.Is(apisv1alpha2.APIExportIdentityValid))
+	}
+	all := func(claim apisv1alpha2.PermissionClaim) apisv1alpha2.ScopedPermissionClaim {
+		return apisv1alpha2.ScopedPermissionClaim{PermissionClaim: claim, Selector: apisv1alpha2.PermissionClaimSelector{MatchAll: true}}
+	}
+
+	t.Logf("The claimer claims identity a, the consumer has an object of it and accepts the claim")
+	claimerExports := claimerKcpClient.Cluster(claimerPath).ApisV1alpha2().APIExports()
+	_, err = claimerExports.Create(t.Context(), &apisv1alpha2.APIExport{
+		ObjectMeta: metav1.ObjectMeta{Name: "claimer"},
+		Spec:       apisv1alpha2.APIExportSpec{PermissionClaims: []apisv1alpha2.PermissionClaim{claims["a"]}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	bindClaims(t, kcpClusterClient, consumerPath, providerPaths["a"], "a", "a")
+	bindClaims(t, kcpClusterClient, consumerPath, claimerPath, "claimer", "claimer", all(claims["a"]), all(claims["b"]))
+	// identity b has to be bound somewhere to be listed across logical clusters
+	bindClaims(t, kcpClusterClient, otherConsumerPath, providerPaths["b"], "b", "b")
+	cowboys := schema.GroupVersionResource{Group: "wildwest.dev", Version: "v1alpha1", Resource: "cowboys"}
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := dynamicClusterClient.Cluster(consumerPath).Resource(cowboys).Namespace("default").Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "wildwest.dev/v1alpha1",
+			"kind":       "Cowboy",
+			"metadata":   map[string]any{"name": "woody"},
+		}}, metav1.CreateOptions{})
+		return err == nil || apierrors.IsAlreadyExists(err), fmt.Sprintf("error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+
+	vwHost := vwURL(t, kcpClusterClient, cfg, claimerPath, "claimer", consumerWorkspace, consumerPath)
+	vwCowboys := func(userCfg *rest.Config) dynamic.ResourceInterface {
+		vwCfg := rest.CopyConfig(userCfg)
+		vwCfg.Host = vwHost
+		vwClient, err := kcpdynamic.NewForConfig(vwCfg)
+		require.NoError(t, err)
+		return vwClient.Cluster(logicalcluster.Wildcard).Resource(cowboys)
+	}
+	adminCowboys, claimerCowboys := vwCowboys(cfg), vwCowboys(claimerCfg)
+	t.Logf("The object is served to an admin, but not to the claimer the policy of identity a denies")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		list, err := adminCowboys.List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			return false, err.Error()
+		}
+		return len(list.Items) == 1, fmt.Sprintf("%d listed", len(list.Items))
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	_, err = claimerCowboys.List(t.Context(), metav1.ListOptions{})
+	require.True(t, apierrors.IsForbidden(err), "the maximal permission policy of identity a must deny the claimer: %v", err)
+
+	t.Logf("The claimer changes its claim to identity b and lists until the virtual workspace caught up")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		export, err := claimerExports.Get(t.Context(), "claimer", metav1.GetOptions{})
+		require.NoError(t, err)
+		export.Spec.PermissionClaims = []apisv1alpha2.PermissionClaim{claims["b"]}
+		_, err = claimerExports.Update(t.Context(), export, metav1.UpdateOptions{})
+		return err == nil, fmt.Sprintf("error: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
+	// no pause between the requests, the virtual workspace serves the former claim only for a moment
+	deadline := time.Now().Add(wait.ForeverTestTimeout)
+	for {
+		list, err := claimerCowboys.List(t.Context(), metav1.ListOptions{})
+		if err == nil {
+			require.Empty(t, list.Items, "objects of identity a must not be served to the claimer its policy denies")
+			break
+		}
+		require.True(t, time.Now().Before(deadline), "the virtual workspace did not serve the claim for identity b: %v", err)
+	}
 }
 
 // TestPermissionClaimIdentities validates that a permission claim only grants access to the identity it names.

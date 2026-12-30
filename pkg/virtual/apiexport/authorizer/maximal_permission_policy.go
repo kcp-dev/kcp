@@ -38,6 +38,7 @@ import (
 	"github.com/kcp-dev/kcp/pkg/authorization/delegated"
 	"github.com/kcp-dev/kcp/pkg/indexers"
 	"github.com/kcp-dev/kcp/pkg/permissionclaim"
+	"github.com/kcp-dev/kcp/pkg/virtual/apiexport/controllers/apireconciler"
 )
 
 type maximalPermissionAuthorizer struct {
@@ -88,6 +89,10 @@ func (a *maximalPermissionAuthorizer) Authorize(ctx context.Context, attr author
 	}
 
 	claimedIdentityHash, found := getClaimedIdentity(claimingAPIExport, attr)
+	if dispatch, dispatched := apireconciler.DispatchFrom(ctx); dispatched {
+		// the APIExport may claim another identity by now than the one the request is served with
+		claimedIdentityHash, found = dispatch.ClaimedIdentityHash, dispatch.Claimed
+	}
 	if !found {
 		// it's a resource in the claiming API export, hence unclaimed
 		return authorizer.DecisionAllow, fmt.Sprintf("unclaimed resource in API export: %q, workspace :%q",

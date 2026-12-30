@@ -321,7 +321,19 @@ func newAuthorizer(kubeClusterClient, deepSARClient kcpkubernetesclientset.Clust
 	apiExportsContentAuth := virtualapiexportauth.NewAPIExportsContentAuthorizer(boundApiAuth, kubeClusterClient)
 	apiExportsContentAuth = authorization.NewDecorator("virtual.apiexport.content.authorization.kcp.io", apiExportsContentAuth).AddAuditLogging().AddAnonymization()
 
-	return apiExportsContentAuth
+	// A dispatched request passed the authorizers above before.
+	// Only what depends on the API definition it was dispatched to is decided again.
+	dispatchedAuth := virtualapiexportauth.NewBoundAPIAuthorizer(
+		virtualapiexportauth.NewMaximalPermissionAuthorizer(deepSARClient, cachedKcpInformers.Apis().V1alpha2().APIExports()),
+		kcpInformers.Apis().V1alpha2().APIBindings(), cachedKcpInformers.Apis().V1alpha2().APIExports(), kubeClusterClient,
+	)
+
+	return authorizer.AuthorizerFunc(func(ctx context.Context, attr authorizer.Attributes) (authorizer.Decision, string, error) {
+		if _, dispatched := apireconciler.DispatchFrom(ctx); dispatched {
+			return dispatchedAuth.Authorize(ctx, attr)
+		}
+		return apiExportsContentAuth.Authorize(ctx, attr)
+	})
 }
 
 // apiDefinitionWithCancel calls the cancelFn on tear-down.
