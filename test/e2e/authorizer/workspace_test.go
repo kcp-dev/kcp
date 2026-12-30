@@ -75,20 +75,21 @@ func TestWorkspaces(t *testing.T) {
 				permitAccessToWorkspace(t, ctx, server.kubeClusterClient, server.orgClusterName, true, "team-2-access", "team-2")
 				permitAccessToWorkspace(t, ctx, server.kubeClusterClient, server.orgClusterName, false, "team-3-access", "team-3")
 
+				// Wait for the RBAC informer cache to pick up all newly created
+				// ClusterRoles and ClusterRoleBindings before running assertions.
+				t.Logf("Ensure roles and rolebindings have taken effect for all users")
+				for i, userClient := range server.UserKcpClients {
+					kcptestinghelpers.Eventually(t, func() (bool, string) {
+						_, err := userClient.Cluster(server.orgClusterName).TenancyV1alpha1().Workspaces().List(ctx, metav1.ListOptions{})
+						return err == nil, fmt.Sprintf("user%d cannot list workspaces yet: %v", i+1, err)
+					}, wait.ForeverTestTimeout, time.Millisecond*100, "user%d never got permission to list workspaces", i+1)
+				}
+
 				t.Logf("Create Workspace workspace1 in the virtual workspace")
-				var workspace1 *tenancyv1alpha1.Workspace
-				require.Eventually(t, func() bool {
-					// RBAC authz uses informers and needs a moment to understand the new roles. Hence, try until successful.
-					var err error
-					workspace1, err = user1Client.Cluster(server.orgClusterName).TenancyV1alpha1().Workspaces().Create(ctx, &tenancyv1alpha1.Workspace{
-						ObjectMeta: metav1.ObjectMeta{Name: "workspace1"},
-					}, metav1.CreateOptions{})
-					if err != nil {
-						t.Logf("Failed to create workspace1: %v", err)
-						return false
-					}
-					return true
-				}, wait.ForeverTestTimeout, time.Millisecond*100, "failed to create workspace1")
+				workspace1, err := user1Client.Cluster(server.orgClusterName).TenancyV1alpha1().Workspaces().Create(ctx, &tenancyv1alpha1.Workspace{
+					ObjectMeta: metav1.ObjectMeta{Name: "workspace1"},
+				}, metav1.CreateOptions{})
+				require.NoError(t, err)
 
 				t.Logf("Workspace will show up in list of user1")
 				list, err := user1Client.Cluster(server.orgClusterName).TenancyV1alpha1().Workspaces().List(ctx, metav1.ListOptions{})
