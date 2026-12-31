@@ -441,6 +441,7 @@ func newVirtualResourceHandler(cfg *rest.Config, vwURL, clusterNameOrWildcard st
 			user, _ := genericapirequest.UserFrom(r.Out.Context())
 			authheaders.Default().Stamp(r.Out.Header, user)
 		},
+		ModifyResponse: kcpfilters.RejectRedirects,
 	}
 
 	return proxy, nil
