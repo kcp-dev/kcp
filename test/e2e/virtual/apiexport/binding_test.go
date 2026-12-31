@@ -1262,8 +1262,14 @@ func TestAPIBindingPermissionClaimsSSA(t *testing.T) {
 	configMapName := fmt.Sprintf("configmap-%s", consumerPath.Base())
 
 	t.Logf("Ensure the ConfigMap does not exist before server-side applying it")
-	_, err = kubeClusterClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapName, metav1.GetOptions{})
-	require.True(t, kerrors.IsNotFound(err), "found configmap, but expected not found")
+	kcptestinghelpers.Eventually(t, func() (bool, string) {
+		_, err := kubeClusterClient.Cluster(consumerClusterName.Path()).CoreV1().ConfigMaps("default").Get(t.Context(), configMapName, metav1.GetOptions{})
+		if !kerrors.IsNotFound(err) {
+			return false, fmt.Sprintf("expected configmap to be not found, got: %v", err)
+		}
+		// The virtual workspace responds with a plain 404 until it serves the resource.
+		return !kerrors.HasStatusCause(err, metav1.CauseTypeUnexpectedServerResponse), fmt.Sprintf("waiting for configmaps to be served: %v", err)
+	}, wait.ForeverTestTimeout, 100*time.Millisecond)
 
 	t.Logf("Ensure sever-side applying the ConfigMap fails without the create permission")
 	// We'll send the whole ConfigMap as a JSON with the PATCH request

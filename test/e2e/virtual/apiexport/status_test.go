@@ -325,6 +325,14 @@ func TestStatusSubresourceClaimsThroughVW(t *testing.T) {
 func vwCowboysClient(t *testing.T, cfg *rest.Config, kcpClients kcpclientset.ClusterInterface, consumerWorkspace *tenancyv1alpha1.Workspace, exportPath logicalcluster.Path, exportName string, gvr schema.GroupVersionResource) dynamic.ResourceInterface {
 	t.Helper()
 
+	vwClient := vwClusterClient(t, cfg, kcpClients, consumerWorkspace, exportPath, exportName)
+	consumerClusterName := logicalcluster.Name(consumerWorkspace.Spec.Cluster)
+	return vwClient.Cluster(consumerClusterName.Path()).Resource(gvr).Namespace("default")
+}
+
+func vwClusterClient(t *testing.T, cfg *rest.Config, kcpClients kcpclientset.ClusterInterface, consumerWorkspace *tenancyv1alpha1.Workspace, exportPath logicalcluster.Path, exportName string) kcpdynamic.ClusterInterface {
+	t.Helper()
+
 	vwCfg := rest.CopyConfig(cfg)
 	kcptestinghelpers.Eventually(t, func() (bool, string) {
 		apiExportEndpointSlice, err := kcpClients.Cluster(exportPath).ApisV1alpha1().APIExportEndpointSlices().Get(t.Context(), exportName, metav1.GetOptions{})
@@ -341,6 +349,5 @@ func vwCowboysClient(t *testing.T, cfg *rest.Config, kcpClients kcpclientset.Clu
 
 	vwClient, err := kcpdynamic.NewForConfig(vwCfg)
 	require.NoError(t, err)
-	consumerClusterName := logicalcluster.Name(consumerWorkspace.Spec.Cluster)
-	return vwClient.Cluster(consumerClusterName.Path()).Resource(gvr).Namespace("default")
+	return vwClient
 }

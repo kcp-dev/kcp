@@ -423,6 +423,57 @@ rules:
 
 1. Allows read and write access to resources created from this `APIExport` across all workspaces
 
+### Server-Side Apply
+
+Server-side apply through the `APIExport` virtual workspace behaves like it does in a workspace: fields that the applier stops sending are removed from the object. A few things are specific to the virtual workspace:
+
+- Creating an object through server-side apply requires the `create` verb in addition to `patch`.
+- For resources from permission claims, creating an object results in a second write to the object that records the field ownership. Until then, a field manager with the prefix `kcp-vw-apply-` can show up in `metadata.managedFields`. If that write fails, the next server-side apply of the same field manager through the virtual workspace catches up. Dry runs do not, and can report a conflict with that field manager until then.
+- For resources from permission claims, applying to an existing object is first sent to the workspace as a dry run, to check that the result still matches the claim. Admission webhooks in the workspace are called for both requests.
+- If other clients constantly change the object, an apply can fail with a conflict that says that the object has been modified. Retry the request in this case. Unlike for conflicts with other field managers, forcing it does not help.
+- Labels from the `matchLabels` of a permission claim selector are kept, even if the applier stops sending them. Requests that would violate its `matchExpressions` are rejected.
+- Server-side apply of the `scale` subresource is stored as an update, and has to be forced to change the number of replicas. Without `--force-conflicts` it fails with a conflict, even if the field manager set the replicas itself.
+
+#### Cleaning up objects applied with earlier versions
+
+Earlier versions of kcp stored server-side apply requests made through the virtual workspace as updates. The affected objects have an entry with `operation: Update` for the applier in `metadata.managedFields`, and the fields listed there are not removed when the applier stops sending them. kcp does not change such entries on its own, because they look the same as those of regular updates by the same field manager.
+
+If your field manager only ever uses server-side apply, you can convert the entry once per object. First apply the desired state, then replace the `Apply` entry of the manager with its `Update` entry, and apply the desired state again. Before you do:
+
+- Check which other field managers own fields that you apply. `--force-conflicts` takes these fields over from them, for example `spec.replicas` from an autoscaler. Running the first command with `--dry-run=server` and without `--force-conflicts` lists the conflicts.
+- Use a manifest with a single object, and run the script once for each object. It works both in the workspace of the object and through the virtual workspace.
+- The script does not convert the ownership of fields that were applied through the `status` subresource.
+
+Run this as a script, so that it stops at the first error:
+
+```sh
+set -e
+MANAGER=my-controller
+
+kubectl apply --server-side --force-conflicts --field-manager="$MANAGER" -f widget.yaml
+
+kubectl get -f widget.yaml --show-managed-fields -o json > current.json
+
+jq --arg m "$MANAGER" '
+  def main: .manager == $m and (.subresource // "") == "";
+  [.metadata.managedFields[] | select(main and .operation == "Update")] as $updates
+  | if ($updates | length) > 1 then error("\($m) has Update entries for several API versions")
+  elif ($updates | length) == 1 then [
+    {op: "replace", path: "/metadata/resourceVersion", value: .metadata.resourceVersion},
+    {op: "replace", path: "/metadata/managedFields", value: [
+      .metadata.managedFields[]
+      | select((main and .operation == "Apply") | not)
+      | if main then .operation = "Apply" else . end
+    ]}
+  ] else [] end' current.json > patch.json
+
+kubectl patch -f widget.yaml --type=json --patch-file=patch.json
+
+kubectl apply --server-side --force-conflicts --field-manager="$MANAGER" -f widget.yaml
+```
+
+The script stops if the manager has `Update` entries for several API versions, because only one of them can be converted without losing the ownership of the fields in the others.
+
 <!--
 
 ## APIResourceSchema Evolution & Maintenance

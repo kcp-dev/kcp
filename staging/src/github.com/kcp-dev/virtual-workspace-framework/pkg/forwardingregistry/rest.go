@@ -18,6 +18,7 @@ package forwardingregistry
 
 import (
 	"context"
+	"slices"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
@@ -61,6 +62,10 @@ func (sw *StorageWrappers) Decorate(groupResource schema.GroupResource, storage 
 }
 
 // NewStorage returns a REST storage that forwards calls to a dynamic client.
+//
+// Server-side apply requests are forwarded as updates by default, so that fields
+// are never pruned once the applier stops sending them. Use WithApplyForwarding or
+// WithSchemalessApplyForwarding to keep the semantics of server-side apply.
 func NewStorage(
 	ctx context.Context,
 	resource schema.GroupVersionResource,
@@ -73,6 +78,7 @@ func NewStorage(
 	dynamicClusterClientFunc DynamicClusterClientFunc,
 	patchConflictRetryBackoff *wait.Backoff,
 	wrapper StorageWrapper,
+	opts ...StoreOption,
 ) (mainStorage, statusStorage, scaleStorage *StoreFuncs) {
 	if patchConflictRetryBackoff == nil {
 		patchConflictRetryBackoff = &retry.DefaultRetry
@@ -94,11 +100,15 @@ func NewStorage(
 		// TODO: what do we do on Destroy()?
 	}
 
+	if wrapper == nil {
+		opts = append(slices.Clone(opts), withUnfilteredStore())
+	}
+
 	store := DefaultDynamicDelegatedStoreFuncs(
 		factory, listFactory, destroyer,
 		strategy, tableConvertor,
 		resource, apiExportIdentityHash, categories,
-		dynamicClusterClientFunc, []string{}, *patchConflictRetryBackoff, ctx.Done(),
+		dynamicClusterClientFunc, []string{}, *patchConflictRetryBackoff, ctx.Done(), opts...,
 	)
 	if wrapper != nil {
 		wrapper.Decorate(resource.GroupResource(), store)
@@ -109,7 +119,7 @@ func NewStorage(
 		factory, listFactory, destroyer,
 		statusStrategy, tableConvertor,
 		resource, apiExportIdentityHash, categories,
-		dynamicClusterClientFunc, []string{"status"}, *patchConflictRetryBackoff, ctx.Done(),
+		dynamicClusterClientFunc, []string{"status"}, *patchConflictRetryBackoff, ctx.Done(), opts...,
 	)
 	delegateUpdate := statusStore.UpdaterFunc
 	statusStore.UpdaterFunc = func(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc, updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, options *metav1.UpdateOptions) (runtime.Object, bool, error) {
@@ -127,6 +137,9 @@ func NewStorage(
 		return ret
 	}
 
+	// The options are not passed on, as server-side apply requests must not be forwarded: the scale
+	// subresource of custom resources fails to serve them ("request to convert CR to an invalid
+	// group/version: autoscaling/v1"), while forwarding the result as an update works.
 	scaleStore := DefaultDynamicDelegatedStoreFuncs(
 		scaleFactory,
 		nil,

@@ -138,6 +138,7 @@ func delegatingLogicalClusterReadOnlyRestStorage(
 				registry.WithStaticLabelSelector(requirements),
 				withUpdateValidation(initializer),
 			},
+			registry.WithSchemalessApplyForwarding(),
 		)
 
 		// we want to expose some but not all the allowed endpoints, so filter by exposing just the funcs we need
