@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -166,6 +167,17 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			apierrors.NewInternalError(fmt.Errorf("unable to find API version %q in API definition", requestInfo.APIVersion)),
 			errorCodecs, schema.GroupVersion{},
 			w, req)
+		return
+	}
+
+	// The scope of the request has to be the scope of the resource. Storage and
+	// naming follow the APIResourceSchema, while authorization saw the request as
+	// it was sent, so a cluster-scoped resource addressed under /namespaces/<name>,
+	// or a namespaced object addressed without a namespace, would be authorized as
+	// one thing and served as another. Such a request does not name anything this
+	// handler serves and is passed on, as the CRD handler does.
+	if !scopeMatches(apiResourceSchema.Spec.Scope, requestInfo) {
+		r.delegate.ServeHTTP(w, req)
 		return
 	}
 
@@ -335,4 +347,17 @@ func acceptsMethod(connecter rest.Connecter, method string) bool {
 		}
 	}
 	return false
+}
+
+// scopeMatches reports whether the request addresses the resource in its own
+// scope. A namespaced resource may be listed and watched across all namespaces.
+func scopeMatches(scope apiextensionsv1.ResourceScope, requestInfo *apirequest.RequestInfo) bool {
+	namespacedRequest := requestInfo.Namespace != ""
+	if scope != apiextensionsv1.NamespaceScoped {
+		return !namespacedRequest
+	}
+	if namespacedRequest {
+		return true
+	}
+	return requestInfo.Subresource == "" && (requestInfo.Verb == "list" || requestInfo.Verb == "watch")
 }
