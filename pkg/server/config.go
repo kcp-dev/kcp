@@ -288,6 +288,9 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		return nil, err
 	}
 
+	// Only covers clients built from here on, not the one BuildGenericConfig built.
+	c.GenericConfig.LoopbackClientConfig.Wrap(network.RejectRedirects)
+
 	// break connections on the tcp layer. Setting the client timeout would
 	// also apply to watches, which we don't want.
 	// To prevent data races when wrapping the default transport in
@@ -368,6 +371,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		if err != nil {
 			return nil, fmt.Errorf("failed to load the logical cluster admin kubeconfig from %q: %w", c.Options.Extra.LogicalClusterAdminKubeconfig, err)
 		}
+		c.LogicalClusterAdminConfig.Wrap(network.RejectRedirects)
 	}
 
 	c.ExternalLogicalClusterAdminConfig = rest.CopyConfig(c.GenericConfig.LoopbackClientConfig)
@@ -376,6 +380,7 @@ func NewConfig(ctx context.Context, opts kcpserveroptions.CompletedOptions) (*Co
 		if err != nil {
 			return nil, fmt.Errorf("failed to load the external logical cluster admin kubeconfig from %q: %w", c.Options.Extra.ExternalLogicalClusterAdminKubeconfig, err)
 		}
+		c.ExternalLogicalClusterAdminConfig.Wrap(network.RejectRedirects)
 	}
 
 	externalKubeClient, err := kcpkubernetesclientset.NewForConfig(c.ExternalLogicalClusterAdminConfig)

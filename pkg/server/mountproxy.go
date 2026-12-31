@@ -187,6 +187,7 @@ func WithMountProxy(apiHandler http.Handler, transport http.RoundTripper, authz 
 				pr.SetURL(target.URL)
 				setMountProxyHeaders(pr.Out.Header, u, hops+1)
 			},
+			ModifyResponse: filters.RejectRedirects,
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				if logging.IsClientDisconnect(r.Context(), err) {
 					// Routine for a long-running request such as a watch: there is
