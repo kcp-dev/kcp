@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -169,6 +170,17 @@ func (r *resourceHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// The scope of the request has to be the scope of the resource. Storage and
+	// naming follow the APIResourceSchema, while authorization saw the request as
+	// it was sent, so a cluster-scoped resource addressed under /namespaces/<name>,
+	// or a namespaced object addressed without a namespace, would be authorized as
+	// one thing and served as another. Such a request does not name anything this
+	// handler serves and is passed on, as the CRD handler does.
+	if !scopeMatches(apiResourceSchema.Spec.Scope, requestInfo) {
+		r.delegate.ServeHTTP(w, req)
+		return
+	}
+
 	verb := strings.ToUpper(requestInfo.Verb)
 	resource := requestInfo.Resource
 	subresource := requestInfo.Subresource
@@ -289,6 +301,18 @@ func (r *resourceHandler) serveSubResource(w http.ResponseWriter, req *http.Requ
 	requestScope := apiDef.GetSubResourceRequestScope(requestInfo.Subresource)
 	storage := apiDef.GetSubResourceStorage(requestInfo.Subresource)
 
+	// A Connecter is dispatched on the storage type and the HTTP method instead of
+	// the verb, because the methods it accepts are its own to declare (pods/exec
+	// accepts GET and POST; pods/portforward only POST). handlers.ConnectResource
+	// does not look at ConnectMethods, so the method is checked here; anything else
+	// falls through to the method-not-supported answer below.
+	if connecter, isAble := storage.(rest.Connecter); isAble {
+		if acceptsMethod(connecter, req.Method) {
+			return handlers.ConnectResource(connecter, requestScope, r.admission, requestInfo.Subresource, true)
+		}
+		storage = nil
+	}
+
 	switch requestInfo.Verb {
 	case "get":
 		if storage, isAble := storage.(rest.Getter); isAble {
@@ -313,4 +337,27 @@ func (r *resourceHandler) serveSubResource(w http.ResponseWriter, req *http.Requ
 		codecs, schema.GroupVersion{Group: requestInfo.APIGroup, Version: requestInfo.APIVersion}, w, req,
 	)
 	return nil
+}
+
+// acceptsMethod reports whether the Connecter declares the HTTP method.
+func acceptsMethod(connecter rest.Connecter, method string) bool {
+	for _, accepted := range connecter.ConnectMethods() {
+		if strings.EqualFold(accepted, method) {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeMatches reports whether the request addresses the resource in its own
+// scope. A namespaced resource may be listed and watched across all namespaces.
+func scopeMatches(scope apiextensionsv1.ResourceScope, requestInfo *apirequest.RequestInfo) bool {
+	namespacedRequest := requestInfo.Namespace != ""
+	if scope != apiextensionsv1.NamespaceScoped {
+		return !namespacedRequest
+	}
+	if namespacedRequest {
+		return true
+	}
+	return requestInfo.Subresource == "" && (requestInfo.Verb == "list" || requestInfo.Verb == "watch")
 }

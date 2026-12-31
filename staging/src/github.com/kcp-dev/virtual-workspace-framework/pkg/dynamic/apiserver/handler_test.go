@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -58,6 +59,7 @@ type mockedAPIDefinition struct {
 	apiResourceSchema  *apisv1alpha1.APIResourceSchema
 	store              rest.Storage
 	subresourcesStores map[string]rest.Storage
+	subresourceScopes  map[string]*handlers.RequestScope
 }
 
 var _ apidefinition.APIDefinition = (*mockedAPIDefinition)(nil)
@@ -74,11 +76,19 @@ func (apiDef *mockedAPIDefinition) GetStorage() rest.Storage {
 func (apiDef *mockedAPIDefinition) GetSubResourceStorage(subresource string) rest.Storage {
 	return apiDef.subresourcesStores[subresource]
 }
+func (apiDef *mockedAPIDefinition) GetSubResourceNames() []string {
+	names := make([]string, 0, len(apiDef.subresourcesStores))
+	for name := range apiDef.subresourcesStores {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 func (apiDef *mockedAPIDefinition) GetRequestScope() *handlers.RequestScope {
 	return nil
 }
 func (apiDef *mockedAPIDefinition) GetSubResourceRequestScope(subresource string) *handlers.RequestScope {
-	return nil
+	return apiDef.subresourceScopes[subresource]
 }
 func (apiDef *mockedAPIDefinition) TearDown() {
 }
@@ -150,6 +160,39 @@ func TestRouting(t *testing.T) {
 			}{},
 		},
 		schema.GroupVersionResource{
+			Group:    "clustered",
+			Version:  "v1",
+			Resource: "clusterresources",
+		}: &mockedAPIDefinition{
+			apiResourceSchema: &apisv1alpha1.APIResourceSchema{
+				Spec: apisv1alpha1.APIResourceSchemaSpec{
+					Group: "clustered",
+					Versions: []apisv1alpha1.APIResourceVersion{
+						{
+							Name: "v1",
+						},
+					},
+					Scope: apiextensionsv1.ClusterScoped,
+					Names: apiextensionsv1.CustomResourceDefinitionNames{
+						Plural:   "clusterresources",
+						Singular: "clusterresource",
+						Kind:     "ClusterResource",
+						ListKind: "ClusterResourceList",
+					},
+				},
+			},
+			store: &struct {
+				*base
+				*getter
+			}{},
+			subresourcesStores: map[string]rest.Storage{
+				"status": &struct {
+					*base
+					*getter
+				}{},
+			},
+		},
+		schema.GroupVersionResource{
 			Group:    "",
 			Version:  "v1",
 			Resource: "services",
@@ -181,7 +224,7 @@ func TestRouting(t *testing.T) {
 			subresourcesStores: map[string]rest.Storage{
 				"status": &struct {
 					*base
-					*lister
+					*getter
 				}{},
 			},
 		},
@@ -198,6 +241,9 @@ func TestRouting(t *testing.T) {
 		APIVersion        string
 		Verb              string
 		Resource          string
+		Namespace         string
+		ResourceName      string
+		Subresource       string
 		IsResourceRequest bool
 
 		HasSynced bool
@@ -557,7 +603,7 @@ func TestRouting(t *testing.T) {
 							Name:       "services/status",
 							Namespaced: true,
 							Kind:       "Service",
-							Verbs:      []string{"list"},
+							Verbs:      []string{"get"},
 						},
 					},
 				}))
@@ -600,7 +646,7 @@ func TestRouting(t *testing.T) {
 							Name:       "services/status",
 							Namespaced: true,
 							Kind:       "Service",
-							Verbs:      []string{"list"},
+							Verbs:      []string{"get"},
 						},
 					},
 				}))
@@ -692,6 +738,66 @@ func TestRouting(t *testing.T) {
 				}))
 			},
 		},
+		{
+			Name:                 "namespaced resource, object addressed without a namespace",
+			Method:               "GET",
+			Path:                 "/apis/custom/v1/customresources/foo",
+			APIGroup:             "custom",
+			APIVersion:           "v1",
+			Verb:                 "get",
+			Resource:             "customresources",
+			ResourceName:         "foo",
+			HasSynced:            true,
+			IsResourceRequest:    true,
+			ExpectDelegateCalled: true,
+			ExpectStatus:         http.StatusTeapot,
+		},
+		{
+			Name:                 "namespaced resource, sub-resource addressed without a namespace",
+			Method:               "GET",
+			Path:                 "/api/v1/services/foo/status",
+			APIGroup:             "",
+			APIVersion:           "v1",
+			Verb:                 "get",
+			Resource:             "services",
+			ResourceName:         "foo",
+			Subresource:          "status",
+			HasSynced:            true,
+			IsResourceRequest:    true,
+			ExpectDelegateCalled: true,
+			ExpectStatus:         http.StatusTeapot,
+		},
+		{
+			Name:                 "cluster-scoped resource addressed in a namespace",
+			Method:               "GET",
+			Path:                 "/apis/clustered/v1/namespaces/ns/clusterresources/foo",
+			APIGroup:             "clustered",
+			APIVersion:           "v1",
+			Verb:                 "get",
+			Resource:             "clusterresources",
+			Namespace:            "ns",
+			ResourceName:         "foo",
+			HasSynced:            true,
+			IsResourceRequest:    true,
+			ExpectDelegateCalled: true,
+			ExpectStatus:         http.StatusTeapot,
+		},
+		{
+			Name:                 "cluster-scoped resource, sub-resource addressed in a namespace",
+			Method:               "GET",
+			Path:                 "/apis/clustered/v1/namespaces/ns/clusterresources/foo/status",
+			APIGroup:             "clustered",
+			APIVersion:           "v1",
+			Verb:                 "get",
+			Resource:             "clusterresources",
+			Namespace:            "ns",
+			ResourceName:         "foo",
+			Subresource:          "status",
+			HasSynced:            true,
+			IsResourceRequest:    true,
+			ExpectDelegateCalled: true,
+			ExpectStatus:         http.StatusTeapot,
+		},
 	}
 
 	for _, tc := range testcases {
@@ -772,6 +878,9 @@ func TestRouting(t *testing.T) {
 						&apirequest.RequestInfo{
 							Verb:              tc.Verb,
 							Resource:          tc.Resource,
+							Namespace:         tc.Namespace,
+							Name:              tc.ResourceName,
+							Subresource:       tc.Subresource,
 							APIGroup:          tc.APIGroup,
 							APIVersion:        tc.APIVersion,
 							IsResourceRequest: tc.IsResourceRequest,
