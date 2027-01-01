@@ -28,6 +28,7 @@ import (
 
 	"github.com/emicklei/go-restful/v3"
 	"github.com/go-logr/logr"
+	"golang.org/x/sync/singleflight"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder"
@@ -44,7 +45,6 @@ import (
 	"k8s.io/kube-openapi/pkg/handler3"
 	"k8s.io/kube-openapi/pkg/spec3"
 	"k8s.io/kube-openapi/pkg/validation/spec"
-	"k8s.io/utils/keymutex"
 	"k8s.io/utils/lru"
 
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
@@ -56,12 +56,6 @@ const (
 	// DefaultServiceCacheSize is the default size of the OpenAPI service cache.
 	DefaultServiceCacheSize = 50
 )
-
-type openAPIServiceItem struct {
-	done    <-chan struct{}
-	err     error
-	service http.Handler
-}
 
 // openAPIHandler implements the OpenAPI v3 handler for virtual workspaces.
 //
@@ -84,7 +78,7 @@ type openAPIHandler struct {
 	delegate           http.Handler
 
 	services         *lru.Cache
-	servicesLock     keymutex.KeyMutex
+	servicesGroup    singleflight.Group
 	openAPIV3Service *handler3.OpenAPIService
 }
 
@@ -103,7 +97,6 @@ func newOpenAPIHandler(
 		delegate:           delegate,
 
 		services:         lru.New(serviceCacheSize),
-		servicesLock:     keymutex.NewHashed(0),
 		openAPIV3Service: openAPIV3Service,
 	}
 }
@@ -145,57 +138,45 @@ func (o *openAPIHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (o *openAPIHandler) handleOpenAPIRequest(apiSet apidefinition.APIDefinitionSet, key string, log logr.Logger) (http.Handler, error) {
-	// We want to make sure we don't generate OpenAPI v3 spec if not necessary because it's an expensive operation.
-	// Putting the generated OpenAPI v3 service in a cache using the configuration key generated above solves this in
-	// the most of cases.
-	// However, it doesn't cover the case where we have two concurrent requests with the same caching key, in which
-	// we would generate the OpenAPI v3 spec two times for the same key (if the spec is not cached already).
-	// That's why we have a "double-locking mechanism":
-	//   1) we store a special struct in a cache that contains a channel and an OpenAPI v3 service; if the channel is
-	//      closed, we know that we generated the OpenAPI v3 spec for that key and we can just serve it
-	// 	 2) that struct is supposed to be a singleton for a given caching key, and because of that, we need some
-	//      guarantee that no two threads are going to try to create an instance of that struct for the same key
-	//      (that's why we have servicesLock)
-	o.servicesLock.LockKey(key)
-	entry, ok := o.services.Get(key)
-	var item *openAPIServiceItem
+	if entry, ok := o.services.Get(key); ok {
+		log.V(7).Info("Reusing OpenAPI v3 service from cache")
+		return entry.(http.Handler), nil
+	}
 
-	// If we found the struct, and the channel is closed, and the spec was generated successfully, serve the already
-	// generated spec, otherwise regenerate it.
-	if ok {
-		cached := entry.(*openAPIServiceItem)
-		// Wait for the previous attempt outside the key lock so concurrent
-		// requests can proceed; we still hold the key lock for the cache miss
-		// path below, so only one regeneration runs at a time per key.
-		_ = o.servicesLock.UnlockKey(key) // error is always nil
-		<-cached.done
-		if cached.err == nil {
-			log.V(7).Info("Reusing OpenAPI v3 service from cache")
-			return cached.service, nil
+	generated := false
+	result, err, _ := o.servicesGroup.Do(key, func() (any, error) {
+		if entry, ok := o.services.Get(key); ok {
+			return entry, nil
 		}
-		// Cached entry recorded an error — reacquire the key lock so we can
-		// regenerate. Without this we'd fall through and call UnlockKey again
-		// on an unlocked mutex, panicking sync.Mutex.
-		o.servicesLock.LockKey(key)
+
+		generated = true
+		service, err := o.generateOpenAPIService(apiSet, log)
+		if err != nil {
+			return nil, err
+		}
+
+		o.services.Add(key, service)
+		return service, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !generated {
+		log.V(7).Info("Reusing OpenAPI v3 service from cache")
 	}
 
-	doneCh := make(chan struct{})
-	item = &openAPIServiceItem{
-		done: doneCh,
-	}
-	o.services.Add(key, item)
-	_ = o.servicesLock.UnlockKey(key) // error is always nil
+	return result.(http.Handler), nil
+}
 
+func (o *openAPIHandler) generateOpenAPIService(apiSet apidefinition.APIDefinitionSet, log logr.Logger) (http.Handler, error) {
 	start := time.Now()
 	defer func() {
-		close(doneCh)
 		elapsed := time.Since(start)
 		if elapsed > time.Second {
 			log.Info("slow openapi v3 aggregation", "duration", elapsed)
 		}
 	}()
 
-	// If we got here, we have nothing in cache or cache is invalid, so we just generate everything again and serve it.
 	log.V(7).Info("Generating OpenAPI v3 specs")
 
 	// Collect routes registered in the virtual workspace API server: /api, /apis, and /version.
@@ -247,7 +228,6 @@ func (o *openAPIHandler) handleOpenAPIRequest(apiSet apidefinition.APIDefinition
 	for groupPath, ws := range webservices {
 		spec, err := builder3.BuildOpenAPISpecFromRoutes(restfuladapter.AdaptWebServices(ws), o.openapiv3Config)
 		if err != nil {
-			item.err = err
 			return nil, err
 		}
 		routeSpecs[groupPath] = []*spec3.OpenAPI{spec}
@@ -263,7 +243,6 @@ func (o *openAPIHandler) handleOpenAPIRequest(apiSet apidefinition.APIDefinition
 	for gvr, apiDefinition := range apiSet {
 		specs, err := apiResourceSchemaToSpec(apiDefinition.GetAPIResourceSchema(), gvr.Version)
 		if err != nil {
-			item.err = err
 			return nil, err
 		}
 		resourceSpecs = append(resourceSpecs, specs)
@@ -273,21 +252,16 @@ func (o *openAPIHandler) handleOpenAPIRequest(apiSet apidefinition.APIDefinition
 	log.V(7).Info("Creating new OpenAPI v3 service")
 	m := mux.NewPathRecorderMux("virtual-workspace-openapi-v3")
 	service := handler3.NewOpenAPIService()
-	err := service.RegisterOpenAPIV3VersionedService("/openapi/v3", m)
-	if err != nil {
-		item.err = err
+	if err := service.RegisterOpenAPIV3VersionedService("/openapi/v3", m); err != nil {
 		return nil, err
 	}
 
 	// Add all OpenAPI v3 specs to the OpenAPI service
-	err = addSpecs(service, routeSpecs, resourceSpecs, log)
-	if err != nil {
-		item.err = err
+	if err := addSpecs(service, routeSpecs, resourceSpecs, log); err != nil {
 		return nil, err
 	}
 
-	item.service = m
-	return item.service, nil
+	return m, nil
 }
 
 // apiResourceSchemaToSpec builds the OpenAPI v3 spec for the given APIResourceSchema.
