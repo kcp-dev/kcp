@@ -116,6 +116,42 @@ func TestEvictCluster_FansOutToAllRegisteredCaches(t *testing.T) {
 	}
 }
 
+// TestEvictCluster_HoldsForEveryCache verifies that an evicted path is recorded
+// once for all caches, and that one which is created later does not cache it
+// either. A shard has well over a thousand caches, so a record in each of them
+// adds up to tens of kilobytes for every deleted logical cluster.
+//
+//nolint:paralleltest // asserts on the global set of evicted paths; cannot tolerate other tests running concurrently.
+func TestEvictCluster_HoldsForEveryCache(t *testing.T) {
+	var builds atomic.Int64
+	caches := []any{newFakeCache(t, &builds), newFakeCache(t, &builds), newFakeCache(t, &builds)}
+	path := logicalcluster.NewPath("ws-once")
+	t.Cleanup(func() {
+		evictedMu.Lock()
+		defer evictedMu.Unlock()
+		delete(evicted, path)
+	})
+
+	before := evictedSize()
+	EvictCluster(path)
+	if got := evictedSize() - before; got != 1 {
+		t.Fatalf("expected one record for %d caches, got %d", len(caches), got)
+	}
+
+	late := newFakeCache(t, &builds)
+	first, _ := late.Cluster(path)
+	second, _ := late.Cluster(path)
+	if first == second {
+		t.Fatalf("expected a cache that is created after the eviction not to cache, got the cached client")
+	}
+}
+
+func evictedSize() int {
+	evictedMu.RLock()
+	defer evictedMu.RUnlock()
+	return len(evicted)
+}
+
 // TestRegistry_PrunesGCdCaches verifies that caches dropped by their owners
 // don't pin themselves alive through the registry. We can't directly force a
 // weak pointer to nil, so we drop the strong references, force GC, trigger

@@ -55,7 +55,34 @@ type evictorRef struct {
 var (
 	evictorsMu sync.Mutex
 	evictors   []weak.Pointer[evictorRef]
+
+	// evicted records cluster paths that have been signalled as gone, once for
+	// all caches: a shard has well over a thousand of them, because every typed
+	// client of every clientset has its own. Once a path appears here, Cluster()
+	// returns freshly-built clients to any in-flight caller but never re-caches
+	// them — caching for a deleted cluster would reintroduce the leak this whole
+	// mechanism exists to fix.
+	//
+	// Entries are never deleted, so the map grows with the lifetime set of
+	// evicted paths. Per entry: ~16B string header + ~16-32B path bytes +
+	// ~26B map-bucket overhead ≈ ~60B. 100k churned workspaces ≈ ~6MB,
+	// which is bounded and not worth GCing.
+	evictedMu sync.RWMutex
+	evicted   = map[logicalcluster.Path]struct{}{}
 )
+
+func markEvicted(clusterPath logicalcluster.Path) {
+	evictedMu.Lock()
+	defer evictedMu.Unlock()
+	evicted[clusterPath] = struct{}{}
+}
+
+func isEvicted(clusterPath logicalcluster.Path) bool {
+	evictedMu.RLock()
+	defer evictedMu.RUnlock()
+	_, ok := evicted[clusterPath]
+	return ok
+}
 
 // registerEvictor adds ref to the weak registry. The registry must not hold
 // a strong reference to ref — that would re-introduce the leak this whole
@@ -108,7 +135,6 @@ func NewCache[R any](cfg *rest.Config, client *http.Client, constructor *Constru
 
 		RWMutex:              &sync.RWMutex{},
 		clientsByClusterPath: map[logicalcluster.Path]R{},
-		evicted:              map[logicalcluster.Path]struct{}{},
 	}
 	c.evictRef = &evictorRef{evict: c.Evict}
 	registerEvictor(c.evictRef)
@@ -122,17 +148,6 @@ type clientCache[R any] struct {
 
 	*sync.RWMutex
 	clientsByClusterPath map[logicalcluster.Path]R
-	// evicted records cluster paths that have been signalled as gone. Once
-	// a path appears here, Cluster() returns freshly-built clients to any
-	// in-flight caller but never re-caches them — caching for a deleted
-	// cluster would reintroduce the leak this whole mechanism exists to
-	// fix.
-	//
-	// Entries are never deleted, so the map grows with the lifetime set of
-	// evicted paths. Per entry: ~16B string header + ~16-32B path bytes +
-	// ~26B map-bucket overhead ≈ ~60B. 100k churned workspaces ≈ ~6MB,
-	// which is bounded and not worth GCing.
-	evicted map[logicalcluster.Path]struct{}
 
 	// evictRef anchors the entry registered in the package-level evictor
 	// registry. The registry holds it weakly, so this field is what keeps
@@ -176,7 +191,6 @@ func (c *clientCache[R]) ClusterOrDie(clusterPath logicalcluster.Path) R {
 func (c *clientCache[R]) Cluster(clusterPath logicalcluster.Path) (R, error) {
 	c.RLock()
 	cachedClient, exists := c.clientsByClusterPath[clusterPath]
-	_, evicted := c.evicted[clusterPath]
 	c.RUnlock()
 	if exists {
 		return cachedClient, nil
@@ -199,7 +213,7 @@ func (c *clientCache[R]) Cluster(clusterPath logicalcluster.Path) (R, error) {
 		var result R
 		return result, err
 	}
-	if evicted {
+	if isEvicted(clusterPath) {
 		// The cluster has been signalled as gone. Hand the freshly-built
 		// client to the in-flight caller so its request can complete, but
 		// don't resurrect cached state for a deleted cluster.
@@ -212,7 +226,7 @@ func (c *clientCache[R]) Cluster(clusterPath logicalcluster.Path) (R, error) {
 	if exists {
 		return cachedClient, nil
 	}
-	if _, evicted := c.evicted[clusterPath]; evicted {
+	if isEvicted(clusterPath) {
 		// An Evict raced with this build, or completed between our RUnlock
 		// and Lock. Same handling as above — return without caching.
 		return instance, nil
@@ -224,10 +238,12 @@ func (c *clientCache[R]) Cluster(clusterPath logicalcluster.Path) (R, error) {
 }
 
 // Evict drops the cached client for clusterPath, if any, and records the
-// path so future Cluster() calls do not re-cache for it.
+// path so future Cluster() calls of any cache do not re-cache for it.
 func (c *clientCache[R]) Evict(clusterPath logicalcluster.Path) {
+	// The path is marked first: a Cluster() call that has not seen the mark
+	// caches its client before the delete below, and not after it.
+	markEvicted(clusterPath)
 	c.Lock()
 	defer c.Unlock()
 	delete(c.clientsByClusterPath, clusterPath)
-	c.evicted[clusterPath] = struct{}{}
 }
