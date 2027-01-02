@@ -127,6 +127,20 @@ kcp workspaces across multiple shards, but also to ensure that shard pods are di
 availability zones. The same advice for etcd applies to kcp as well: Use anti-affinities to ensure
 pods are scheduled properly.
 
+### Front-Proxy Certificate Rotation
+
+Certificates that are renewed in place, e.g. by cert-manager, are picked up by the front-proxy
+without a restart. As in Kubernetes API servers, its serving certificate (`--tls-cert-file` and
+`--tls-private-key-file`) and its client CA (`--client-ca-file`) are reloaded when their files
+change. The files named in its mapping file (`--mapping-file`) are read again as well:
+
+* A renewed client certificate and key (`proxy_client_cert` and `proxy_client_key`) are used for
+  new connections to the backends within a second. Connections made with the old certificate are
+  closed within five minutes.
+* A changed CA bundle (`backend_server_ca`) is used within five minutes. When rotating the CA of
+  the shards, add the new CA to the bundle and give the front-proxy time to pick it up before the
+  shards serve certificates signed by it.
+
 ### Backups
 
 All kcp data is stored in etcd, there is no need to perform a dedicated kcp backup.

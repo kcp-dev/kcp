@@ -26,4 +26,7 @@ limitations under the License.
 //     backend_server_ca: certs/kcp-ca-cert.pem
 //     proxy_client_cert: certs/proxy-client-cert.pem
 //     proxy_client_key: certs/proxy-client-key.pem
+//
+// The certificate, key and CA files of a mapping are read again when they
+// change, so that they can be rotated without a restart, see NewTransport.
 package proxy
