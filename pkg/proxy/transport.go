@@ -18,32 +18,42 @@ package proxy
 
 import (
 	"crypto/tls"
-	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/http"
-	"os"
+
+	"k8s.io/client-go/transport"
 )
 
 // NewTransport returns the transport to a backend of a mapping.
+//
+// The files are read again when they change, so that they can be rotated
+// without restarting the front-proxy. The transport is made by client-go and
+// rotates like the one of a kubeconfig naming the files: a changed client
+// certificate and key are used for new connections within a second, and the
+// connections made with the old ones are closed within five minutes. A changed
+// CA bundle is used within five minutes (client-go feature gate
+// ClientsAllowCARotation, on by default).
 func NewTransport(clientCert, clientKeyFile, caFile string) (http.RoundTripper, error) {
-	caCert, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read CA file %q: %w", caFile, err)
+	// client-go trusts the system roots without a CA file and loads the key
+	// pair only to connect, so a broken mapping is refused here, at startup.
+	if caFile == "" {
+		return nil, errors.New("no backend server CA file")
 	}
-
-	caCertPool := x509.NewCertPool()
-	caCertPool.AppendCertsFromPEM(caCert)
-
-	cert, err := tls.LoadX509KeyPair(clientCert, clientKeyFile)
-	if err != nil {
+	if _, err := tls.LoadX509KeyPair(clientCert, clientKeyFile); err != nil {
 		return nil, fmt.Errorf("failed to load client certificate %q or key %q: %w", clientCert, clientKeyFile, err)
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      caCertPool,
+	rt, err := transport.New(&transport.Config{
+		TLS: transport.TLSConfig{
+			CAFile:   caFile,
+			CertFile: clientCert,
+			KeyFile:  clientKeyFile,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to load CA file %q: %w", caFile, err)
 	}
 
-	return transport, nil
+	return rt, nil
 }
